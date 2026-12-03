@@ -33,14 +33,35 @@ struct MCPRegistryTests {
         #expect(!first.server.version.isEmpty, "Server version must be present")
 
         // 2. Search by query
-        let searchResults = try await client.search(query: "mcp")
+        let query = "mcp"
+        let searchResults = try await client.search(query: query)
         #expect(!searchResults.isEmpty, "Search for 'mcp' must match registry entries")
         for item in searchResults {
-            let matched = item.server.name.lowercased().contains("mcp") ||
-                          (item.server.title?.lowercased().contains("mcp") ?? false) ||
-                          item.server.description.lowercased().contains("mcp")
-            #expect(matched, "Search result should match query term")
+            let matched = item.server.name.lowercased().contains(query) ||
+                          (item.server.title?.lowercased().contains(query) ?? false) ||
+                          item.server.description.lowercased().contains(query) ||
+                          (item.server.packages?.contains { $0.identifier.lowercased().contains(query) } ?? false)
+            #expect(matched, "Search result must match the query in a documented field")
         }
+    }
+
+    @Test func testOfflineRegistrySearchFindsPackageOnlyMatchAndExcludesNonmatch() async throws {
+        // Port zero is not a listening endpoint. The real URLSession request
+        // fails locally and production fetchServers uses its bundled registry data.
+        let endpoint = try #require(URL(string: "http://127.0.0.1:0"))
+        let client = MCPRegistryClient(baseURL: endpoint)
+        let entries = try await client.fetchServers()
+        let match = try #require(entries.first { $0.server.name == "agency.extremely/agency" })
+        let different = try #require(entries.first { $0.server.name == "io.modelcontextprotocol/everything" })
+        let packageID = "@extremely-agency/mcp"
+        #expect(match.server.packages?.contains { $0.identifier == packageID } == true)
+        #expect(!match.server.name.lowercased().contains(packageID))
+        #expect(!(match.server.title ?? "").lowercased().contains(packageID))
+        #expect(!match.server.description.lowercased().contains(packageID))
+
+        let results = try await client.search(query: "  @EXTREMELY-AGENCY/MCP  ")
+        #expect(results.map(\.server.name) == [match.server.name])
+        #expect(!results.contains { $0.server.name == different.server.name })
     }
 
     // MARK: - 2. One-Click Install Writes Real Entry
