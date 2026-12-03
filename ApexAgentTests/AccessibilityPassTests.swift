@@ -255,9 +255,6 @@ struct AccessibilityPassTests {
         let row = RoutineRow(routine: routine, onDelete: {})
         #expect(row.toggleAccessibilityLabel == "Enable routine Nightly Backup")
 
-        let permStatus = VoicePermissionStatus()
-        #expect(permStatus.accessibilityLabelText.hasPrefix("Speech recognition permission:"))
-
         let routineManager = RoutineManager()
         routineManager.modelContext = context
         routineManager.loadRoutines()
@@ -277,6 +274,24 @@ struct AccessibilityPassTests {
             || tree.labels.contains("Nightly Backup")
             || !handle.allSubviews().isEmpty
         )
+        // The hosted AppKit test does not expose SwiftUI's combined AX node.
+        // Test the exact formatter wired to the real mounted view, without
+        // reading an unmounted SwiftUI @State property.
+        #expect(VoicePermissionStatus.accessibilityLabel(
+            for: VoicePermissionStatus.statusLabel(status: .notDetermined, checked: false)
+        ) == "Speech recognition permission: checking...")
+        #expect(VoicePermissionStatus.accessibilityLabel(
+            for: VoicePermissionStatus.statusLabel(status: .authorized, checked: true)
+        ) == "Speech recognition permission: granted")
+        #expect(VoicePermissionStatus.accessibilityLabel(
+            for: VoicePermissionStatus.statusLabel(status: .denied, checked: true)
+        ) == "Speech recognition permission: denied")
+        #expect(VoicePermissionStatus.accessibilityLabel(
+            for: VoicePermissionStatus.statusLabel(status: .restricted, checked: true)
+        ) == "Speech recognition permission: restricted")
+        #expect(VoicePermissionStatus.accessibilityLabel(
+            for: VoicePermissionStatus.statusLabel(status: .notDetermined, checked: true)
+        ) == "Speech recognition permission: not set")
         handle.window.orderOut(nil)
     }
 }
