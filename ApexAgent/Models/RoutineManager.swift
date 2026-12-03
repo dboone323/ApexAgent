@@ -32,16 +32,19 @@ final class RoutineManager: Observable {
 
     var recentRuns: [RoutineRun] = []
     private static let maxRunsRetained = 200
-    private static var runsFileURL: URL {
+    private static var defaultRunsFileURL: URL {
         ApexAgentStoragePaths.directory("routine_runs").appendingPathComponent("runs.json")
     }
 
-    init() {
+    private let runsFileURL: URL
+
+    init(runsFileURL: URL? = nil) {
+        self.runsFileURL = runsFileURL ?? Self.defaultRunsFileURL
         loadRuns()
     }
 
     func loadRuns() {
-        let file = Self.runsFileURL
+        let file = runsFileURL
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         do {
             let data = try Data(contentsOf: file)
@@ -53,7 +56,7 @@ final class RoutineManager: Observable {
     }
 
     func saveRuns() {
-        let file = Self.runsFileURL
+        let file = runsFileURL
         let dir = file.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         do {
@@ -162,7 +165,7 @@ final class RoutineManager: Observable {
     ///
     /// - Parameter routine: the routine to run.
     /// - Returns: the assistant's response text, or `nil` if execution failed.
-    func execute(_ routine: Routine) async -> String? {
+    func execute(_ routine: Routine, origin: RoutineRunOrigin? = nil) async -> String? {
         guard let botManager = botManager else {
             AppLog.error(.routine, "⚠️ No BotManager — cannot execute routine '\(routine.name)'")
             let failedRun = RoutineRun(
@@ -170,6 +173,7 @@ final class RoutineManager: Observable {
                 routineName: routine.name,
                 prompt: routine.descriptionText,
                 trigger: routine.trigger,
+                origin: origin,
                 status: .failed,
                 startedAt: Date(),
                 finishedAt: Date(),
@@ -205,6 +209,7 @@ final class RoutineManager: Observable {
                 prompt: "",
                 botId: targetBot.id,
                 trigger: routine.trigger,
+                origin: origin,
                 status: .failed,
                 startedAt: Date(),
                 finishedAt: Date(),
@@ -221,6 +226,7 @@ final class RoutineManager: Observable {
             prompt: prompt,
             botId: targetBot.id,
             trigger: routine.trigger,
+            origin: origin,
             status: .running,
             startedAt: Date()
         )
@@ -243,7 +249,7 @@ final class RoutineManager: Observable {
     }
 
     func runNow(_ routine: Routine) async {
-        _ = await execute(routine)
+        _ = await execute(routine, origin: .manual)
     }
 
     // MARK: - Scheduled execution
@@ -306,7 +312,7 @@ final class RoutineManager: Observable {
     func executeCronRoutine(named name: String) async {
         guard let routine = routines.first(where: { $0.name == name && $0.enabled }) else { return }
         lastRunTimes[routine.name] = Date()
-        _ = await execute(routine)
+        _ = await execute(routine, origin: .cron)
     }
 
     private func evaluateHeartbeat() {
@@ -318,14 +324,14 @@ final class RoutineManager: Observable {
                 let lastRun = lastRunTimes[routine.name] ?? Date.distantPast
                 if now.timeIntervalSince(lastRun) >= interval {
                     lastRunTimes[routine.name] = now
-                    Task { _ = await self.execute(routine) }
+                    Task { _ = await self.execute(routine, origin: .interval) }
                 }
             } else if routine.trigger == .cron {
                 guard let cronExpr = routine.cronExpression,
                       let schedule = try? CronSchedule(expression: cronExpr) else { continue }
                 if schedule.matches(date: now) {
                     lastRunTimes[routine.name] = now
-                    Task { _ = await self.execute(routine) }
+                    Task { _ = await self.execute(routine, origin: .cron) }
                 }
             }
         }
@@ -339,7 +345,7 @@ final class RoutineManager: Observable {
     func dispatchReaction(signal: RoutineTrigger, contextMessage: String) async {
         let candidates = routines.filter { $0.enabled && $0.trigger == signal }
         for routine in candidates {
-            _ = await execute(routine)
+            _ = await execute(routine, origin: .reaction)
         }
     }
 
@@ -358,7 +364,7 @@ final class RoutineManager: Observable {
                 let matches = trimmed.localizedCaseInsensitiveContains(filter)
                 if !matches { continue }
             }
-            if let out = await execute(routine) {
+            if let out = await execute(routine, origin: .message) {
                 outputs.append(out)
             }
         }
@@ -379,7 +385,7 @@ final class RoutineManager: Observable {
             AppLog.error(.routine, "⚠️ No enabled .webhook routine named '\(routineName)'")
             return nil
         }
-        return await execute(routine)
+        return await execute(routine, origin: .webhook)
     }
 
     // MARK: - Helpers

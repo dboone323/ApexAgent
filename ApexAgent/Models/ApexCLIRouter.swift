@@ -1136,7 +1136,7 @@ RoutineManager.shared.loadRoutines()
         guard let match = RoutineManager.shared.routines.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
             return ("Routine '\(name)' not found.", 1)
         }
-        let output = await RoutineManager.shared.execute(match) ?? "Routine executed."
+        let output = await RoutineManager.shared.execute(match, origin: .commandLine) ?? "Routine executed."
         return (output, 0)
     }
 
