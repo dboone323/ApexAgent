@@ -220,7 +220,7 @@ struct RunTraceUsageTests {
         #expect(historical.unclassifiedModelEventCount == 1)
     }
 
-    @Test func skillContextIDsComeFromActivatedDiskManifestsNotTheCatalogListing() throws {
+    @Test func skillContextIDsComeFromActivatedDiskManifestsNotTheCatalogListing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let nonce = UUID().uuidString.lowercased()
@@ -239,6 +239,18 @@ struct RunTraceUsageTests {
             )
         }
 
+        let approvals = SkillCatalog.workspaceSkillsForReview(workspacePath: root.path)
+        #expect(approvals.count == 2)
+        #expect(SkillCatalog.instructionContext(
+            for: "unique activate \(nonce)", workspacePath: root.path
+        ).activatedIDs.isEmpty)
+        await MainActor.run { for entry in approvals { entry.setApproved(true) } }
+        defer {
+            let prior = Set(approvals.map(\.id))
+            let keys = UserDefaults.standard.stringArray(forKey: WorkspaceSkillApproval.defaultsKey) ?? []
+            UserDefaults.standard.set(keys.filter { !prior.contains($0) }, forKey: WorkspaceSkillApproval.defaultsKey)
+        }
+
         let matched = SkillCatalog.instructionContext(for: "unique activate \(nonce)", workspacePath: root.path)
         #expect(matched.activatedIDs == [activated])
         #expect(matched.text.contains("Follow the localized workflow for \(activated)."))
@@ -248,6 +260,12 @@ struct RunTraceUsageTests {
         #expect(noMatch.activatedIDs.isEmpty)
         #expect(noMatch.text.contains(listed))
         #expect(!noMatch.text.contains("Follow the localized workflow"))
+
+        let document = root.appendingPathComponent(".agents/skills/\(activated)/SKILL.md")
+        try "Updated workspace instructions, not yet approved.".write(to: document, atomically: true, encoding: .utf8)
+        #expect(SkillCatalog.instructionContext(
+            for: "unique activate \(nonce)", workspacePath: root.path
+        ).activatedIDs.isEmpty)
     }
 
     @Test func privateSpaceRecorderScopesMetricsAndDoesNotPersistContentOrEmptyRuns() async throws {
@@ -307,6 +325,20 @@ struct RunTraceUsageTests {
             #expect(trace.events.first?.modelAttribution?.activatedSkillIDs == [skill])
             #expect(trace.events.first?.tokenCounts?.totalTokens == tokens)
             #expect(!((try String(contentsOf: local, encoding: .utf8)).contains("private")))
+        }
+    }
+
+    @Test @MainActor func privateContextDoesNotFollowHostedFallbackOrNetworkAliases() {
+        let publicText = "Ordinary instructions"
+        let privateText = publicText + "\nWorkspace skill and recalled Space context"
+        for provider in ModelProvider.allCases {
+            let selected = ProviderFallbackExecutor.instructionsForAttempt(
+                provider: provider, local: privateText, hosted: publicText
+            )
+            let local = provider == .appleOnDevice || provider == .fmCLI
+            #expect(selected == (local ? privateText : publicText))
+            let candidates = AgentRequestRouter.privateSpaceCandidates(preferred: provider)
+            #expect(candidates.map(\.provider) == [provider == .fmCLI ? .fmCLI : .appleOnDevice])
         }
     }
 

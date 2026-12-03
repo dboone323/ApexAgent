@@ -138,6 +138,7 @@ public actor AFMCallSerializer {
 struct NativeAppleEngine: AgentEngine {
     let orchestrator: AgentOrchestrator
     var customSession: LanguageModelSession?
+    var customSessionCarriesInstructions = false
     var timeoutOverride: TimeInterval? = nil
     var customResponder: (@Sendable (Prompt, GenerationOptions) async throws -> String)? = nil
     @MainActor static var testResponder: (@Sendable (Prompt, GenerationOptions) async throws -> String)? = nil
@@ -177,6 +178,7 @@ struct NativeAppleEngine: AgentEngine {
             )
         } else if let customSession {
             session = customSession
+            if customSessionCarriesInstructions { RunTraceSkillReceipt.noteSentContext(instructions) }
         } else if let defaultSession = orchestrator.session {
             session = defaultSession
         } else {

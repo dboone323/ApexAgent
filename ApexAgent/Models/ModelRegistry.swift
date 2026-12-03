@@ -763,12 +763,16 @@ public struct ModelRegistry: Sendable {
         modelName: String? = nil,
         bot: BotProfile? = nil,
         session: LanguageModelSession? = nil,
+        customSessionCarriesInstructions: Bool = false,
         allowedTools: [String]? = nil,
         orchestrator: AgentOrchestrator
     ) -> any AgentEngine {
         switch provider {
         case .appleOnDevice, .applePCC:
-            return NativeAppleEngine(orchestrator: orchestrator, customSession: session)
+            return NativeAppleEngine(
+                orchestrator: orchestrator, customSession: session,
+                customSessionCarriesInstructions: customSessionCarriesInstructions
+            )
         case .fmCLI:
             return FMCLIAgentEngine(orchestrator: orchestrator, backend: .system)
         case .cloudGemini:

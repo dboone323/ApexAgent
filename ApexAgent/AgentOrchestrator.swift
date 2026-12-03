@@ -1355,6 +1355,7 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
                 bot: targetBot,
                 history: historyMessages,
                 instructions: finalInstructions,
+                hostedIngressInstructions: self.agentInstructions,
                 orchestrator: self,
                 onEvent: { event in
                     switch event {

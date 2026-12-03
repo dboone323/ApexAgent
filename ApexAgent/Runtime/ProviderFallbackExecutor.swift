@@ -44,6 +44,8 @@ public final class ProviderFallbackExecutor {
         history: [ChatMessage] = [],
         instructions: String = "",
         toolCallingMode: AgentToolCallingMode = .auto,
+        hostedInstructions: String? = nil,
+        privateSpace: Bool = false,
         bot: BotProfile? = nil,
         session: LanguageModelSession? = nil,
         allowedTools: [String]? = nil,
@@ -54,7 +56,8 @@ public final class ProviderFallbackExecutor {
         onEvent: (@Sendable (RuntimeEvent) -> Void)? = nil,
         onUpdate: (@Sendable (String) -> Void)? = nil
     ) async -> RuntimeTerminalState {
-        let activeCandidates = ModelCircuitBreaker.shared.filterAvailableCandidates(candidates: candidates)
+        let eligible = privateSpace ? candidates.filter { Self.canReceivePrivateContext($0.provider) } : candidates
+        let activeCandidates = ModelCircuitBreaker.shared.filterAvailableCandidates(candidates: eligible)
         guard !activeCandidates.isEmpty else {
             return .fallbackExhausted(errors: ["No provider candidates available"])
         }
@@ -79,11 +82,38 @@ public final class ProviderFallbackExecutor {
             var accumulatedText = ""
             let attemptStartedAt = ContinuousClock.now
 
+            let sendPrivateInstructions = Self.canReceivePrivateContext(candidate.provider)
+            let attemptInstructions = Self.instructionsForAttempt(
+                provider: candidate.provider, local: instructions, hosted: hostedInstructions
+            )
+            let explicitNativeContext = candidate.provider == .appleOnDevice
+                && (privateSpace || (hostedInstructions != nil && attemptInstructions != hostedInstructions))
+            let attemptSession: LanguageModelSession?
+            if explicitNativeContext {
+                let profile = SpecializedAgentProfile(
+                    instructions: attemptInstructions,
+                    model: SystemLanguageModel.default,
+                    toolCallingMode: toolCallingMode == .disabled ? .disallowed : .allowed,
+                    orchestrator: orchestrator,
+                    allowedTools: allowedTools ?? []
+                )
+                let transcript = orchestrator.sessionCoordinator.buildRehydratedTranscript(
+                    messages: history, instructions: attemptInstructions
+                )
+                attemptSession = LanguageModelSession(profile: profile, history: transcript)
+            } else if hostedInstructions != nil && !sendPrivateInstructions {
+                // An inherited session may already hold private context.
+                attemptSession = nil
+            } else {
+                attemptSession = session
+            }
+
             let engine = ModelRegistry.engine(
                 for: candidate.provider,
                 modelName: candidate.modelName,
                 bot: bot,
-                session: session,
+                session: attemptSession,
+                customSessionCarriesInstructions: explicitNativeContext,
                 allowedTools: allowedTools ?? [],
                 orchestrator: orchestrator
             )
@@ -95,7 +125,7 @@ public final class ProviderFallbackExecutor {
                         prompt: prompt,
                         attachments: attachments,
                         history: history,
-                        instructions: instructions,
+                        instructions: attemptInstructions,
                         toolCallingMode: toolCallingMode,
                         onUpdate: { partial in
                             accumulatedText = partial
@@ -165,6 +195,14 @@ public final class ProviderFallbackExecutor {
         let terminal = RuntimeTerminalState.fallbackExhausted(errors: attemptedErrors)
         onEvent?(.completed(requestId: requestId, state: terminal))
         return terminal
+    }
+
+    static func instructionsForAttempt(provider: ModelProvider, local: String, hosted: String?) -> String {
+        canReceivePrivateContext(provider) ? local : (hosted ?? local)
+    }
+
+    static func canReceivePrivateContext(_ provider: ModelProvider) -> Bool {
+        provider == .appleOnDevice || provider == .fmCLI
     }
 
     private func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Double {

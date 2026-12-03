@@ -37,6 +37,7 @@ public final class AgentRequestRouter {
         session: LanguageModelSession? = nil,
         history: [ChatMessage] = [],
         instructions: String = "",
+        hostedIngressInstructions: String? = nil,
         orchestrator: AgentOrchestrator,
         onEvent: (@Sendable (RuntimeEvent) -> Void)? = nil,
         onUpdate: (@Sendable (String) -> Void)? = nil
@@ -73,16 +74,34 @@ public final class AgentRequestRouter {
             globalProvider: ModelRegistry.activeProvider()
         )
 
+        let inheritedSpaceID = RunTraceContext.current?.usageSpaceID
+        if let requested = request.spaceID, let inheritedSpaceID, requested != inheritedSpaceID {
+            return .failed(error: "The request is not in its owning Space.", isRetryable: false)
+        }
+        let owningSpaceID = request.spaceID ?? inheritedSpaceID
+        let owningSpace = owningSpaceID.flatMap { id in SpaceManager.shared.spaces.first { $0.id == id } }
+        if owningSpaceID != nil && owningSpace == nil {
+            return .failed(error: "The owning Space is not available.", isRetryable: false)
+        }
+        let workspacePath = owningSpace?.workspacePath ?? orchestrator.currentWorkspacePath
+        let hostedBase = hostedIngressInstructions.map {
+            AgentPrecedenceResolver.resolve(
+                bot: bot, archetypeName: archetypeName, globalInstructions: $0,
+                globalProvider: resolvedContext.effectiveProvider ?? ModelRegistry.activeProvider()
+            ).effectiveInstructions
+        } ?? resolvedContext.effectiveInstructions
+        let hostedInstructions = Self.applyingDirectAddressPolicy(
+            base: AgentExecutionVerification.applyingDirective(to: hostedBase),
+            isDirectMention: request.isDirectMention
+        )
         var baseInstructions = resolvedContext.effectiveInstructions
-        let workspacePath = await MainActor.run { orchestrator.currentWorkspacePath }
         let skillContext = SkillCatalog.instructionContext(for: request.prompt, workspacePath: workspacePath)
         if !skillContext.text.isEmpty && !baseInstructions.contains(skillContext.text) {
             baseInstructions += "\n\n" + skillContext.text
         }
 
         let memoryTiers = await MainActor.run {
-            let activeSpace = SpaceManager.shared.activeSpace
-            return SpaceMemoryTierManager.shared.buildComposedMemoryInstructions(space: activeSpace, workspacePath: workspacePath)
+            SpaceMemoryTierManager.shared.buildComposedMemoryInstructions(space: owningSpace, workspacePath: workspacePath)
         }
         if !memoryTiers.isEmpty {
             let sections = memoryTiers.components(separatedBy: "\n\n===")
@@ -97,11 +116,10 @@ public final class AgentRequestRouter {
         }
 
         let retrievedContext = await MainActor.run {
-            let activeSpace = SpaceManager.shared.activeSpace
             let query = request.intentText.isEmpty ? request.prompt : request.intentText
             return SpaceMemoryTierManager.shared.retrieveRelevantContext(
                 query: query,
-                space: activeSpace,
+                space: owningSpace,
                 workspacePath: workspacePath,
                 limit: 3
             )
@@ -154,7 +172,9 @@ public final class AgentRequestRouter {
         }
 
         // 3. Build candidate chain
-        let candidates = ModelRegistry.buildCandidateChain(
+        let candidates = owningSpaceID != nil
+            ? Self.privateSpaceCandidates(preferred: effectiveProvider ?? .autoPicker)
+            : ModelRegistry.buildCandidateChain(
             preferred: effectiveProvider,
             bot: bot,
             prompt: sanitizedPrompt,
@@ -172,12 +192,14 @@ public final class AgentRequestRouter {
             history: sanitizedHistory,
             instructions: sanitizedInstructions,
             toolCallingMode: effectiveToolCallingMode,
+            hostedInstructions: SecretRedactor.redact(text: hostedInstructions),
+            privateSpace: owningSpaceID != nil,
             bot: bot,
             session: session,
             allowedTools: effectiveAllowedTools,
             orchestrator: orchestrator,
             requestId: request.id,
-            traceAttribution: RunTraceModelAttribution(spaceID: request.spaceID, activatedSkillIDs: skillContext.activatedIDs),
+            traceAttribution: RunTraceModelAttribution(spaceID: owningSpaceID, activatedSkillIDs: skillContext.activatedIDs),
             activatedSkillBlock: skillContext.activatedIDs.isEmpty ? "" : SecretRedactor.redact(text: skillContext.text),
             onEvent: { [weak self] event in
                 Task { @MainActor [weak self] in
@@ -197,6 +219,13 @@ public final class AgentRequestRouter {
         SessionLifecycleManager.shared.unregister(sessionId: request.conversationId)
 
         return terminalState
+    }
+
+    /// Full Space turns contain a private transcript before provider selection;
+    /// they must never fall back to a hosted or configurable network endpoint.
+    static func privateSpaceCandidates(preferred: ModelProvider) -> [ProviderCandidate] {
+        let provider: ModelProvider = preferred == .fmCLI ? .fmCLI : .appleOnDevice
+        return [ProviderCandidate(provider: provider, reason: "Private Space: on-device only", priority: 1)]
     }
 
     // MARK: - Direct-Address Policy (extracted for unit testing)
