@@ -2,6 +2,9 @@ import AppIntents
 import Foundation
 import SwiftData
 
+/// Packages ApexAgentCore’s existing actions and entities for consuming app bundles.
+public struct ApexAgentCoreIntentsPackage: AppIntentsPackage {}
+
 // MARK: - TriggerRoutineIntent
 
 @available(macOS 13.0, *)
