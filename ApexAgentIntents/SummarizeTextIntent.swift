@@ -1,5 +1,8 @@
 import AppIntents
 
+/// Makes the existing on-device summarization action available to the app bundle.
+public struct ApexAgentTextIntentsPackage: AppIntentsPackage {}
+
 /// Summarize arbitrary text using the on-device Apple Foundation Model, exposed
 /// to Siri and Shortcuts through ApexAgent.
 struct SummarizeTextIntent: AppIntent {
