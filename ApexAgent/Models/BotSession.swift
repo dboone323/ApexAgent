@@ -293,7 +293,7 @@ final class BotSession {
                 session: session,
                 history: messages.dropLast(), // exclude the empty assistant placeholder
                 instructions: systemInstructions,
-                hostedIngressInstructions: bot.systemInstructions,
+                hostedIngressInstructions: bot.hostedSystemInstructions,
                 orchestrator: orch,
                 onEvent: { _ in
                     // Granular events can be logged or reflected in UI

@@ -84,12 +84,15 @@ public final class AgentRequestRouter {
             return .failed(error: "The owning Space is not available.", isRetryable: false)
         }
         let workspacePath = owningSpace?.workspacePath ?? orchestrator.currentWorkspacePath
-        let hostedBase = hostedIngressInstructions.map {
-            AgentPrecedenceResolver.resolve(
-                bot: bot, archetypeName: archetypeName, globalInstructions: $0,
-                globalProvider: resolvedContext.effectiveProvider ?? ModelRegistry.activeProvider()
-            ).effectiveInstructions
-        } ?? resolvedContext.effectiveInstructions
+        // Do not infer that a caller's full composed instructions are public.
+        // A new or omitted ingress gets only the bot persona (or no shared context).
+        let hostedBase = AgentPrecedenceResolver.resolve(
+            bot: bot,
+            archetypeName: archetypeName,
+            globalInstructions: hostedIngressInstructions ?? bot?.hostedSystemInstructions ?? "",
+            globalProvider: resolvedContext.effectiveProvider ?? ModelRegistry.activeProvider(),
+            includeBotMemory: false
+        ).effectiveInstructions
         let hostedInstructions = Self.applyingDirectAddressPolicy(
             base: AgentExecutionVerification.applyingDirective(to: hostedBase),
             isDirectMention: request.isDirectMention

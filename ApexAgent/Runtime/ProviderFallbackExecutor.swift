@@ -83,6 +83,7 @@ public final class ProviderFallbackExecutor {
             let attemptStartedAt = ContinuousClock.now
 
             let sendPrivateInstructions = Self.canReceivePrivateContext(candidate.provider)
+            let attemptHistory = Self.historyForAttempt(provider: candidate.provider, history: history)
             let attemptInstructions = Self.instructionsForAttempt(
                 provider: candidate.provider, local: instructions, hosted: hostedInstructions
             )
@@ -98,10 +99,23 @@ public final class ProviderFallbackExecutor {
                     allowedTools: allowedTools ?? []
                 )
                 let transcript = orchestrator.sessionCoordinator.buildRehydratedTranscript(
-                    messages: history, instructions: attemptInstructions
+                    messages: attemptHistory, instructions: attemptInstructions
                 )
                 attemptSession = LanguageModelSession(profile: profile, history: transcript)
-            } else if hostedInstructions != nil && !sendPrivateInstructions {
+            } else if candidate.provider == .applePCC, let hostedInstructions {
+                let profile = SpecializedAgentProfile(
+                    instructions: hostedInstructions,
+                    model: PrivateCloudComputeLanguageModel(),
+                    toolCallingMode: toolCallingMode == .disabled ? .disallowed : .allowed,
+                    orchestrator: orchestrator,
+                    allowedTools: allowedTools ?? [],
+                    usePrivateCloudIfAvailable: true
+                )
+                let transcript = orchestrator.sessionCoordinator.buildRehydratedTranscript(
+                    messages: attemptHistory, instructions: hostedInstructions
+                )
+                attemptSession = LanguageModelSession(profile: profile, history: transcript)
+            } else if !sendPrivateInstructions {
                 // An inherited session may already hold private context.
                 attemptSession = nil
             } else {
@@ -124,7 +138,7 @@ public final class ProviderFallbackExecutor {
                     try await engine.streamResponse(
                         prompt: prompt,
                         attachments: attachments,
-                        history: history,
+                        history: attemptHistory,
                         instructions: attemptInstructions,
                         toolCallingMode: toolCallingMode,
                         onUpdate: { partial in
@@ -198,7 +212,13 @@ public final class ProviderFallbackExecutor {
     }
 
     static func instructionsForAttempt(provider: ModelProvider, local: String, hosted: String?) -> String {
-        canReceivePrivateContext(provider) ? local : (hosted ?? local)
+        canReceivePrivateContext(provider) ? local : (hosted ?? "")
+    }
+
+    static func historyForAttempt(provider: ModelProvider, history: [ChatMessage]) -> [ChatMessage] {
+        // System history includes automatic local compaction summaries. Preserve
+        // explicit conversation messages but never forward those system records.
+        canReceivePrivateContext(provider) ? history : history.filter { $0.role != .system }
     }
 
     static func canReceivePrivateContext(_ provider: ModelProvider) -> Bool {

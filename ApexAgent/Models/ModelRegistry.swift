@@ -723,7 +723,7 @@ public struct ModelRegistry: Sendable {
         allowedTools: [String] = [],
         orchestrator: AgentOrchestrator
     ) -> LanguageModelSession? {
-        let instructions = bot?.systemInstructions ?? orchestrator.agentInstructions
+        let instructions = bot?.hostedSystemInstructions ?? orchestrator.agentInstructions
         let rawModel = self.model(for: .explicit(provider))
 
         func makeCustomSession<M: LanguageModel>(_ m: M) -> LanguageModelSession {

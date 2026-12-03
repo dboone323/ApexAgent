@@ -47,6 +47,7 @@ struct AskApexAgentIntent: AppIntent {
             request,
             history: orchestrator.messages,
             instructions: orchestrator.agentInstructions,
+            hostedIngressInstructions: orchestrator.agentInstructions,
             orchestrator: orchestrator
         )
 

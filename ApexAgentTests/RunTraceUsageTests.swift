@@ -342,6 +342,24 @@ struct RunTraceUsageTests {
         }
     }
 
+    @Test @MainActor func hostedBotPersonaDoesNotInheritDurableMemoryOrAnUnclassifiedBaseline() {
+        let bot = BotProfile(name: "Reviewer", title: "Code review", descriptionText: "Check the diff.", memory: "Private remembered detail.")
+        let publicPersona = bot.hostedSystemInstructions
+        let hosted = AgentPrecedenceResolver.resolve(
+            bot: bot, globalInstructions: publicPersona, globalProvider: .cloudGemini, includeBotMemory: false
+        )
+        #expect(hosted.effectiveInstructions.contains("Check the diff."))
+        #expect(!hosted.effectiveInstructions.contains(bot.memory))
+        #expect(bot.systemInstructions.contains(bot.memory))
+        #expect(ProviderFallbackExecutor.instructionsForAttempt(provider: .cloudGemini, local: bot.systemInstructions, hosted: nil).isEmpty)
+        let history = [
+            ChatMessage(role: .system, content: "Local-only compacted context"),
+            ChatMessage(role: .user, content: "Please review the diff.")
+        ]
+        #expect(ProviderFallbackExecutor.historyForAttempt(provider: .cloudGemini, history: history).map(\.role) == [.user])
+        #expect(ProviderFallbackExecutor.historyForAttempt(provider: .appleOnDevice, history: history).map(\.role) == [.system, .user])
+    }
+
     @Test @MainActor func nativeSkillReceiptRequiresTheSubmittedContext() {
         let base = "Apex local instructions"
         let skillBlock = "## Activated skill: Release Notes\nSummarize changes in release notes."
