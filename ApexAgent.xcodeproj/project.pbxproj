@@ -4326,6 +4326,8 @@
 				COPY_PHASE_STRIP = NO;
 				CODE_SIGN_ENTITLEMENTS = "ApexAgent/ApexAgent-Debug.entitlements";
 				ENABLE_APPINTENTS_METADATA_PROCESSING = NO;
+				/* App Intents extraction scans the bundled executable, not a Debug stub. */
+				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = ApexAgent/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
