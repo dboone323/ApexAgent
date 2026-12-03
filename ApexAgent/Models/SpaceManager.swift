@@ -1147,7 +1147,8 @@ public final class SpaceManager {
             intentText: Self.originatingHumanMessage(in: channel, threadParentId: threadParentId)
                 ?? promptContext,
             isDirectMention: isDirectMention,
-            toolCallingMode: toolMode
+            toolCallingMode: toolMode,
+            spaceID: spaceId
         )
 
         var instructions = bot.systemInstructions + "\n\n" + buildSpaceSystemInstructions(for: bot, in: space, channel: channel)
@@ -1156,25 +1157,33 @@ public final class SpaceManager {
             isDirectMention: isDirectMention
         )
 
-        let terminalState = await AgentRequestRouter.shared.route(
-            request,
-            bot: bot,
-            session: botSession.session,
-            history: [],
-            instructions: instructions,
-            orchestrator: orchestrator,
-            onUpdate: { [weak self] partial in
-                let redacted = SecretRedactor.redact(text: partial)
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if let sp = self.spaces.first(where: { $0.id == spaceId }),
-                       let ch = sp.channels.first(where: { $0.id == channelId }),
-                       let msg = ch.messages.first(where: { $0.id == placeholderId }) {
-                        msg.content = redacted
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: spaceId)
+        let terminalState = await RunTraceContext.$current.withValue(recorder) {
+            await AgentRequestRouter.shared.route(
+                request,
+                bot: bot,
+                session: botSession.session,
+                history: [],
+                instructions: instructions,
+                orchestrator: orchestrator,
+                onUpdate: { [weak self] partial in
+                    let redacted = SecretRedactor.redact(text: partial)
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if let sp = self.spaces.first(where: { $0.id == spaceId }),
+                           let ch = sp.channels.first(where: { $0.id == channelId }),
+                           let msg = ch.messages.first(where: { $0.id == placeholderId }) {
+                            msg.content = redacted
+                        }
                     }
                 }
-            }
-        )
+            )
+        }
+        if case .cancelled = terminalState {
+            recorder.finish(status: "cancelled")
+        } else {
+            recorder.finish(status: terminalState.isSuccess ? "completed" : "failed")
+        }
 
         // Allow queued MainActor streaming updates to flush
         await Task.yield()

@@ -29,6 +29,7 @@ public final class ProviderFallbackExecutor {
         allowedTools: [String]? = nil,
         orchestrator: AgentOrchestrator,
         requestId: UUID = UUID(),
+        traceAttribution: RunTraceModelAttribution? = nil,
         onEvent: (@Sendable (RuntimeEvent) -> Void)? = nil,
         onUpdate: (@Sendable (String) -> Void)? = nil
     ) async -> RuntimeTerminalState {
@@ -92,7 +93,8 @@ public final class ProviderFallbackExecutor {
                         prompt: prompt,
                         tokenCounts: capturedTokenCounts,
                         durationMs: elapsedMs,
-                        origin: .confirmedExecution
+                        origin: .confirmedExecution,
+                        attribution: traceAttribution
                     )
 
                     // Record actual spend at execution time for billed model calls (#181 Round 11)

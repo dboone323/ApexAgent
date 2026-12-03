@@ -25,6 +25,7 @@ struct RunTraceUsageView: View {
                 }
                 .accessibilityIdentifier("runTraceModelBreakdown")
             }
+            attributionBreakdowns
             if usage.unclassifiedModelEventCount > 0 {
                 Text("Unclassified model events: \(usage.unclassifiedModelEventCount). Their timing is unavailable in the execution summary.")
                     .font(.caption)
@@ -50,6 +51,50 @@ struct RunTraceUsageView: View {
             }
         }
         .accessibilityIdentifier("runTraceUsage")
+    }
+
+    @ViewBuilder
+    private var attributionBreakdowns: some View {
+        if !usage.spaceBreakdown.isEmpty {
+            attributionGroup("By Space", rows: usage.spaceBreakdown) { group in
+                attributionRow(group.spaceID?.uuidString ?? "Space unavailable", summary: group.summary)
+            }
+            .accessibilityIdentifier("runTraceSpaceBreakdown")
+        }
+        if !usage.skillContextBreakdown.isEmpty {
+            attributionGroup("By activated skill set", rows: usage.skillContextBreakdown) { group in
+                let label = group.activatedSkillIDs.map {
+                    $0.isEmpty ? "No skills activated" : $0.joined(separator: ", ")
+                } ?? "Skill context unavailable"
+                attributionRow(label, summary: group.summary)
+            }
+            .accessibilityIdentifier("runTraceSkillBreakdown")
+        }
+    }
+
+    private func attributionGroup<Row: Identifiable, RowView: View>(
+        _ title: LocalizedStringKey,
+        rows: [Row],
+        @ViewBuilder row: @escaping (Row) -> RowView
+    ) -> some View {
+        DisclosureGroup(title) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(rows, content: row)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 175)
+        }
+    }
+
+    private func attributionRow(_ label: String, summary: RunTraceUsage.Summary) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .textSelection(.enabled)
+            summaryView(summary)
+        }
     }
 
     private func summaryView(_ summary: RunTraceUsage.Summary) -> some View {
@@ -106,5 +151,29 @@ struct RunTraceUsageView: View {
         }
         .font(.caption)
         .accessibilityElement(children: .combine)
+    }
+}
+
+
+/// Keeps the original workspace verification entry available in a Space.
+struct SpaceRunVerificationScope: View {
+    let workspacePath: String
+    let spaceID: UUID
+    @State private var showingSpaceUsage = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Run source", selection: $showingSpaceUsage) {
+                Text("Workspace runs").tag(false)
+                Text("This Space’s model usage").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .padding(8)
+
+            RunVerificationView(
+                workspacePath: showingSpaceUsage ? RunTraceStorage.spaceUsagePath(spaceID: spaceID) : workspacePath
+            )
+            .id(showingSpaceUsage)
+        }
     }
 }

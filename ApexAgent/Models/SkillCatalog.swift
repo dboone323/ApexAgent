@@ -459,27 +459,36 @@ enum SkillCatalog {
     /// Evaluates prompt against all available skills (user ~/.apex/skills and workspace .agents/skills)
     /// and formats instructional context to inject into an agent's turn.
     static func skillInstructions(for prompt: String, workspacePath: String? = nil) -> String {
+        instructionContext(for: prompt, workspacePath: workspacePath).text
+    }
+
+    static func instructionContext(
+        for prompt: String,
+        workspacePath: String? = nil
+    ) -> (text: String, activatedIDs: [String]) {
         let skills = discoverAllSkills(workspacePath: workspacePath)
-        guard !skills.isEmpty else { return "" }
+        guard !skills.isEmpty else { return ("", []) }
 
         let matching = matchingSkills(prompt: prompt, skills: skills)
         if !matching.isEmpty {
             var section = "### 🛠️ Activated Skills for this Turn\n"
             section += "The following skills match the current user intent. Follow their workflows and principles strictly:\n\n"
+            var activatedIDs: [String] = []
             for m in matching {
                 if let entry = skills.first(where: { $0.manifest.id == m.id }) {
                     section += "#### Skill: \(m.name) (`\(m.id)` v\(m.version))\n"
                     section += entry.instructions + "\n\n"
+                    activatedIDs.append(m.id)
                 }
             }
-            return section.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (section.trimmingCharacters(in: .whitespacesAndNewlines), activatedIDs)
         } else {
             var summary = "### 🧩 Available Skills Catalog\n"
             summary += "You have access to the following specialized skills if needed for this project:\n"
             for skill in skills {
                 summary += "- **\(skill.manifest.name)** (`\(skill.manifest.id)`): \(skill.manifest.description)\n"
             }
-            return summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (summary.trimmingCharacters(in: .whitespacesAndNewlines), [])
         }
     }
 

@@ -219,4 +219,130 @@ struct RunTraceUsageTests {
         #expect(historical.summary.callCount == 0)
         #expect(historical.unclassifiedModelEventCount == 1)
     }
+
+    @Test func skillContextIDsComeFromActivatedDiskManifestsNotTheCatalogListing() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let nonce = UUID().uuidString.lowercased()
+        let activated = "apex-activated-\(nonce)"
+        let listed = "apex-listed-\(nonce)"
+        for (id, trigger) in [(activated, "unique activate \(nonce)"), (listed, "unique list \(nonce)")] {
+            let directory = root.appendingPathComponent(".agents/skills/\(id)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let manifest = SkillManifest(
+                id: id, name: id, version: "1.0.0", description: "Local workflow",
+                defaultEnabled: true, triggerTerms: [trigger], requiredCapabilities: []
+            )
+            try SkillCatalog.saveManifest(manifest, to: directory.appendingPathComponent("manifest.json"))
+            try "Follow the localized workflow for \(id).".write(
+                to: directory.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8
+            )
+        }
+
+        let matched = SkillCatalog.instructionContext(for: "unique activate \(nonce)", workspacePath: root.path)
+        #expect(matched.activatedIDs == [activated])
+        #expect(matched.text.contains("Follow the localized workflow for \(activated)."))
+        #expect(!matched.text.contains(listed))
+
+        let noMatch = SkillCatalog.instructionContext(for: "No workflow requested \(nonce)", workspacePath: root.path)
+        #expect(noMatch.activatedIDs.isEmpty)
+        #expect(noMatch.text.contains(listed))
+        #expect(!noMatch.text.contains("Follow the localized workflow"))
+    }
+
+    @Test func privateSpaceRecorderScopesMetricsAndDoesNotPersistContentOrEmptyRuns() async throws {
+        let a = UUID()
+        let b = UUID()
+        let first = RunTraceRecorder.spaceUsage(spaceID: a)
+        let second = RunTraceRecorder.spaceUsage(spaceID: b)
+        let empty = RunTraceRecorder.spaceUsage(spaceID: a)
+        let pathA = RunTraceStorage.spaceUsagePath(spaceID: a)
+        let pathB = RunTraceStorage.spaceUsagePath(spaceID: b)
+        defer {
+            try? FileManager.default.removeItem(atPath: pathA)
+            try? FileManager.default.removeItem(atPath: pathB)
+        }
+        let emptyURL = RunTraceStorage.traceFileURL(for: empty.runId, workspacePath: pathA)
+        #expect(!FileManager.default.fileExists(atPath: emptyURL.path))
+        empty.finish(status: "cancelled")
+        #expect(!FileManager.default.fileExists(atPath: emptyURL.path))
+
+        await withTaskGroup(of: Void.self) { group in
+            for (recorder, id, other, skill, tokens) in [
+                (first, a, b, "skill-a", 5), (second, b, a, "skill-b", 12)
+            ] {
+                group.addTask {
+                    await RunTraceContext.$current.withValue(recorder) {
+                        await Task.yield()
+                        let manager = RunTraceManager.shared
+                        manager.recordToolCall(
+                            toolName: "test-local-tool", arguments: "private arguments", result: "private result"
+                        )
+                        manager.recordModelCall(model: "Local", prompt: "private routing", origin: .routingDecision)
+                        manager.recordModelCall(
+                            model: "Local", prompt: "private other Space", origin: .confirmedExecution,
+                            attribution: .init(spaceID: other, activatedSkillIDs: ["other-skill"])
+                        )
+                        manager.recordModelCall(
+                            model: "Local", prompt: "private Space prompt", tokenCounts: TokenCountInfo(totalTokens: tokens),
+                            durationMs: 20, origin: .confirmedExecution,
+                            attribution: .init(spaceID: id, activatedSkillIDs: [skill])
+                        )
+                        recorder.finish()
+                    }
+                }
+            }
+        }
+
+        for (recorder, path, id, skill, tokens) in [
+            (first, pathA, a, "skill-a", 5), (second, pathB, b, "skill-b", 12)
+        ] {
+            let local = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: path)
+            let global = RunTraceStorage.traceFileURL(for: recorder.runId)
+            #expect(!FileManager.default.fileExists(atPath: global.path))
+            let trace = try RunTraceStorage.loadTrace(from: local)
+            #expect(trace.status == "completed")
+            #expect(trace.events.count == 1)
+            #expect(trace.events.first?.modelAttribution?.spaceID == id)
+            #expect(trace.events.first?.modelAttribution?.activatedSkillIDs == [skill])
+            #expect(trace.events.first?.tokenCounts?.totalTokens == tokens)
+            #expect(!((try String(contentsOf: local, encoding: .utf8)).contains("private")))
+        }
+    }
+
+    @Test func partitionsSkillsWithoutDoubleCountingAndStripsAttributionFromGlobalMirror() throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let a = UUID()
+        let b = UUID()
+        let trace = RunTrace(events: [
+            .modelCall(sequence: 1, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 23),
+                       durationMs: 15, origin: .confirmedExecution,
+                       attribution: .init(spaceID: a, activatedSkillIDs: ["skill-two", "skill-one", "skill-one"])),
+            .modelCall(sequence: 2, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 2),
+                       durationMs: 25, origin: .confirmedExecution,
+                       attribution: .init(spaceID: b, activatedSkillIDs: ["skill-one", "skill-two"])),
+            .modelCall(sequence: 3, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 6),
+                       origin: .confirmedExecution, attribution: .init(activatedSkillIDs: [])),
+            .modelCall(sequence: 4, model: "Legacy", prompt: "", origin: .confirmedExecution)
+        ])
+        let global = RunTraceStorage.traceFileURL(for: trace.id)
+        defer {
+            try? FileManager.default.removeItem(at: workspace)
+            try? FileManager.default.removeItem(at: global)
+        }
+        try RunTraceStorage.saveTrace(trace, workspacePath: workspace.path)
+        let localURL = RunTraceStorage.traceFileURL(for: trace.id, workspacePath: workspace.path)
+        let local = RunTraceUsage(trace: try RunTraceStorage.loadTrace(from: localURL))
+        let mirror = try RunTraceStorage.loadTrace(from: global)
+
+        #expect(local.skillContextBreakdown.map(\.activatedSkillIDs) == [[], ["skill-one", "skill-two"], nil])
+        #expect(local.skillContextBreakdown.map { $0.summary.callCount } == [1, 2, 1])
+        #expect(local.skillContextBreakdown.map { $0.summary.totalReportedTokens } == [6, 25, nil])
+        #expect(local.spaceBreakdown.first(where: { $0.spaceID == a })?.summary.totalReportedTokens == 23)
+        #expect(local.spaceBreakdown.first(where: { $0.spaceID == b })?.summary.totalReportedTokens == 2)
+        #expect(local.spaceBreakdown.first(where: { $0.spaceID == nil })?.summary.callCount == 2)
+        #expect(mirror.events.allSatisfy { $0.modelAttribution == nil })
+        #expect(RunTraceUsage(trace: mirror).summary == local.summary)
+    }
+
 }

@@ -75,9 +75,9 @@ public final class AgentRequestRouter {
 
         var baseInstructions = resolvedContext.effectiveInstructions
         let workspacePath = await MainActor.run { orchestrator.currentWorkspacePath }
-        let skillContext = SkillCatalog.skillInstructions(for: request.prompt, workspacePath: workspacePath)
-        if !skillContext.isEmpty && !baseInstructions.contains(skillContext) {
-            baseInstructions += "\n\n" + skillContext
+        let skillContext = SkillCatalog.instructionContext(for: request.prompt, workspacePath: workspacePath)
+        if !skillContext.text.isEmpty && !baseInstructions.contains(skillContext.text) {
+            baseInstructions += "\n\n" + skillContext.text
         }
 
         let memoryTiers = await MainActor.run {
@@ -177,6 +177,7 @@ public final class AgentRequestRouter {
             allowedTools: effectiveAllowedTools,
             orchestrator: orchestrator,
             requestId: request.id,
+            traceAttribution: RunTraceModelAttribution(spaceID: request.spaceID, activatedSkillIDs: skillContext.activatedIDs),
             onEvent: { [weak self] event in
                 Task { @MainActor [weak self] in
                     self?.broadcast(event)
