@@ -96,6 +96,50 @@ final class SpaceManagerTests: XCTestCase {
         XCTAssertGreaterThan(host.hosting.fittingSize.height, 0)
     }
 
+    func testTeammatePresenceRequiresLiveEvidenceForTheExactSpaceParticipant() throws {
+        let container = try makeInMemoryContainer()
+        let context = ModelContext(container)
+        let space = SpaceModel(name: "First Space")
+        let other = SpaceModel(name: "Second Space")
+        let local = SpaceParticipant(displayName: "Reviewer", kind: .botProfile, role: .agentTeammate)
+        let remote = SpaceParticipant(displayName: "Remote", kind: .remoteA2AAgent, role: .agentTeammate)
+        let current = SpaceChannel(name: "General")
+        let elsewhere = SpaceChannel(name: "Other")
+        context.insert(space)
+        context.insert(other)
+        context.insert(local)
+        context.insert(remote)
+        context.insert(current)
+        context.insert(elsewhere)
+        current.space = space
+        elsewhere.space = other
+        local.space = space
+        remote.space = space
+
+        XCTAssertEqual(SpaceTeammatePresence.project(local, in: space, runningChannels: [:]), .configured)
+        XCTAssertEqual(SpaceTeammatePresence.project(remote, in: space, runningChannels: [:]), .unverified)
+        local.presenceState = .offline
+        XCTAssertEqual(SpaceTeammatePresence.project(local, in: space, runningChannels: [:]), .offline)
+
+        local.presenceState = .generating
+        let message = SpaceMessage(
+            senderParticipantId: local.id, senderName: local.displayName, senderHandle: local.handle,
+            senderKind: .bot, content: "Draft", isStreaming: true
+        )
+        context.insert(message)
+        message.channel = current
+        try context.save()
+
+        XCTAssertEqual(SpaceTeammatePresence.project(local, in: space, runningChannels: [:]), .idle)
+        XCTAssertEqual(SpaceTeammatePresence.project(local, in: space, runningChannels: [elsewhere.id: true]), .idle)
+        XCTAssertEqual(
+            SpaceTeammatePresence.project(local, in: space, runningChannels: [current.id: true]), .responding
+        )
+        XCTAssertEqual(SpaceTeammatePresence.project(local, in: other, runningChannels: [current.id: true]), .unverified)
+        message.isStreaming = false
+        XCTAssertEqual(SpaceTeammatePresence.project(local, in: space, runningChannels: [current.id: true]), .idle)
+    }
+
     func testSpaceSeedingAndParticipantSync() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)

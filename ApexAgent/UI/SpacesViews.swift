@@ -1112,6 +1112,9 @@ private struct SpaceInspectorDrawer: View {
                     }
 
                     ForEach(space.agentParticipants) { agent in
+                        let presence = SpaceTeammatePresence.project(
+                            agent, in: space, runningChannels: spaceManager.channelGenerating
+                        )
                         HStack(spacing: 8) {
                             Image(systemName: agent.avatarSymbol)
                                 .foregroundStyle(AppTheme.Palette.accent)
@@ -1126,9 +1129,10 @@ private struct SpaceInspectorDrawer: View {
                                     .lineLimit(1)
                             }
                             Spacer()
-                            Circle()
-                                .fill(agent.presenceState == .generating ? Color.orange : Color.green)
-                                .frame(width: 7, height: 7)
+                            Text(presence.rawValue)
+                                .font(.caption2)
+                                .foregroundStyle(presence == .responding ? Color.orange : Color.secondary)
+                                .accessibilityLabel("Teammate presence: \(presence.rawValue)")
                         }
                         .padding(6)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.03)))
