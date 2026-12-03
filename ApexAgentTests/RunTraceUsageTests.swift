@@ -66,6 +66,66 @@ struct RunTraceUsageTests {
         #expect(try Data(contentsOf: file) == original)
     }
 
+    @Test func summaryTotalsCompleteCallsAndAveragesLatencyWithoutUsingRunDuration() {
+        let trace = RunTrace(events: [
+            .modelCall(sequence: 1, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 9), durationMs: 100),
+            .toolCall(sequence: 2, toolName: "read_file", arguments: "{}", result: "ok", durationMs: 1_000),
+            .modelCall(sequence: 3, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 3), durationMs: 200)
+        ])
+
+        let summary = RunTraceUsage(trace: trace).summary
+        #expect(summary.callCount == 2)
+        #expect(summary.totalReportedTokens == 12)
+        #expect(summary.averageCallLatencyMilliseconds == 150)
+        #expect(summary.tokenCallCount == 2)
+        #expect(summary.latencyCallCount == 2)
+        #expect(!summary.hasPartialTokenTotal)
+    }
+
+    @Test func summaryReportsPartialTotalsWithIndependentCoverageAndPreservesZeros() {
+        let trace = RunTrace(events: [
+            .modelCall(sequence: 1, model: "Local", prompt: "", tokenCounts: TokenCountInfo(), durationMs: 0),
+            .modelCall(sequence: 2, model: "Local", prompt: "", durationMs: 60),
+            .modelCall(sequence: 3, model: "Local", prompt: "", durationMs: 90)
+        ])
+
+        let summary = RunTraceUsage(trace: trace).summary
+        #expect(summary.totalReportedTokens == 0)
+        #expect(summary.averageCallLatencyMilliseconds == 50)
+        #expect(summary.tokenCallCount == 1)
+        #expect(summary.latencyCallCount == 3)
+        #expect(summary.callCount == 3)
+        #expect(summary.hasPartialTokenTotal)
+    }
+
+    @Test func summaryUsesOnlyMeasuredLatenciesAndPreservesAZeroAverage() {
+        let trace = RunTrace(events: [
+            .modelCall(sequence: 1, model: "Local", prompt: "", durationMs: 0),
+            .modelCall(sequence: 2, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 13)),
+            .modelCall(sequence: 3, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 7), durationMs: -.infinity)
+        ])
+
+        let summary = RunTraceUsage(trace: trace).summary
+        #expect(summary.totalReportedTokens == 20)
+        #expect(summary.averageCallLatencyMilliseconds == 0)
+        #expect(summary.tokenCallCount == 2)
+        #expect(summary.latencyCallCount == 1)
+        #expect(summary.hasPartialTokenTotal)
+    }
+
+    @Test func summaryLeavesUnreportedMetricsUnavailableForMissingOrEmptyRuns() {
+        let missing = RunTrace(events: [.modelCall(sequence: 1, model: "Local", prompt: "")])
+        for (trace, callCount) in [(missing, 1), (RunTrace(), 0)] {
+            let summary = RunTraceUsage(trace: trace).summary
+            #expect(summary.callCount == callCount)
+            #expect(summary.totalReportedTokens == nil)
+            #expect(summary.averageCallLatencyMilliseconds == nil)
+            #expect(summary.tokenCallCount == 0)
+            #expect(summary.latencyCallCount == 0)
+            #expect(!summary.hasPartialTokenTotal)
+        }
+    }
+
     @Test func emptyTraceHasNoRowsAndInvalidLatencyIsNotAMeasurement() throws {
         #expect(RunTraceUsage(trace: RunTrace()).calls.isEmpty)
         let trace = RunTrace(events: [

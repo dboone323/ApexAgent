@@ -19,9 +19,47 @@ struct RunTraceUsage: Sendable, Equatable {
         }
     }
 
+    struct Summary: Sendable, Equatable {
+        let callCount: Int
+        let tokenCallCount: Int
+        let latencyCallCount: Int
+        let totalReportedTokens: Decimal?
+        let averageCallLatencyMilliseconds: Double?
+
+        var hasPartialTokenTotal: Bool {
+            tokenCallCount > 0 && tokenCallCount < callCount
+        }
+
+        fileprivate init(calls: [Call]) {
+            var tokenTotal: Decimal = 0
+            var tokensReported = 0
+            var latencyAverage = 0.0
+            var latenciesRecorded = 0
+            for call in calls {
+                if let tokens = call.reportedTokens {
+                    tokensReported += 1
+                    tokenTotal += Decimal(tokens.totalTokens)
+                }
+                if let latency = call.latencyMilliseconds {
+                    latenciesRecorded += 1
+                    // Update the mean without summing all the durations first.
+                    latencyAverage += (latency - latencyAverage) / Double(latenciesRecorded)
+                }
+            }
+            callCount = calls.count
+            tokenCallCount = tokensReported
+            latencyCallCount = latenciesRecorded
+            totalReportedTokens = tokensReported == 0 ? nil : tokenTotal
+            averageCallLatencyMilliseconds = latenciesRecorded == 0 ? nil : latencyAverage
+        }
+    }
+
     let calls: [Call]
+    let summary: Summary
 
     init(trace: RunTrace) {
-        calls = trace.events.compactMap { $0.kind == .modelCall ? Call(event: $0) : nil }
+        let calls = trace.events.compactMap { $0.kind == .modelCall ? Call(event: $0) : nil }
+        self.calls = calls
+        summary = Summary(calls: calls)
     }
 }
