@@ -156,7 +156,8 @@ public final class RunTraceRecorder: @unchecked Sendable {
     private let lock = NSLock()
     public private(set) var trace: RunTrace
     public let workspacePath: String?
-    private let usageSpaceID: UUID?
+    /// Authoritative only for a Space-owned, task-local metrics scope.
+    let usageSpaceID: UUID?
 
     public var runId: String { trace.id }
 

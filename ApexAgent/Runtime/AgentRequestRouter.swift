@@ -178,6 +178,7 @@ public final class AgentRequestRouter {
             orchestrator: orchestrator,
             requestId: request.id,
             traceAttribution: RunTraceModelAttribution(spaceID: request.spaceID, activatedSkillIDs: skillContext.activatedIDs),
+            activatedSkillBlock: skillContext.activatedIDs.isEmpty ? "" : SecretRedactor.redact(text: skillContext.text),
             onEvent: { [weak self] event in
                 Task { @MainActor [weak self] in
                     self?.broadcast(event)

@@ -310,6 +310,59 @@ struct RunTraceUsageTests {
         }
     }
 
+    @Test @MainActor func nativeSkillReceiptRequiresTheSubmittedContext() {
+        let base = "Apex local instructions"
+        let skillBlock = "## Activated skill: Release Notes\nSummarize changes in release notes."
+        let configured = base + "\n\n" + skillBlock
+
+        for (instructions, toolsDisabled, forwarded) in [
+            (configured, true, false), (configured, false, true), ("Different instructions " + skillBlock, false, false)
+        ] {
+            let receipt = RunTraceSkillReceipt(expectedBlock: skillBlock)
+            RunTraceSkillReceipt.$current.withValue(receipt) {
+                let actual = NativeAppleEngine.submittedSemanticContext(
+                    instructions: instructions, baseInstructions: base, explicitlyNoTools: toolsDisabled
+                )
+                RunTraceSkillReceipt.noteSentContext(actual)
+            }
+            #expect(receipt.didForwardBlock == forwarded)
+        }
+    }
+
+    @Test func delegatedRequestsInheritOnlyTheirTaskLocalOwningSpace() async throws {
+        let id = UUID()
+        let other = UUID()
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: id)
+        let path = RunTraceStorage.spaceUsagePath(spaceID: id)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+
+        let delegated = DelegateTaskTool.delegatedRequest(agentType: .developer, prompt: "Local task")
+        #expect(delegated.spaceID == nil)
+        await RunTraceContext.$current.withValue(recorder) {
+            await Task.yield()
+            let request = DelegateTaskTool.delegatedRequest(agentType: .developer, prompt: "Local task")
+            #expect(request.spaceID == id)
+            #expect(request.prompt == "Local task")
+            #expect(request.toolCallingMode == .auto)
+
+            for spaceID in [Optional(other), request.spaceID] {
+                RunTraceManager.shared.recordModelCall(
+                    model: "Local", prompt: "Private text", tokenCounts: TokenCountInfo(totalTokens: 7),
+                    origin: .confirmedExecution, attribution: .init(spaceID: spaceID, activatedSkillIDs: [])
+                )
+            }
+            recorder.finish()
+        }
+
+        let receipt = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: path)
+        let trace = try RunTraceStorage.loadTrace(from: receipt)
+        #expect(trace.events.count == 1)
+        #expect(trace.events.first?.modelAttribution?.spaceID == id)
+        #expect(trace.events.first?.tokenCounts?.totalTokens == 7)
+        #expect(!(try String(contentsOf: receipt, encoding: .utf8)).contains("Private text"))
+        #expect(!FileManager.default.fileExists(atPath: RunTraceStorage.traceFileURL(for: recorder.runId).path))
+    }
+
     @Test func partitionsSkillsWithoutDoubleCountingAndStripsAttributionFromGlobalMirror() throws {
         let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let a = UUID()

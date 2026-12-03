@@ -125,6 +125,7 @@ final class OllamaAgentEngine: AgentEngine {
         let effectiveInstructions = instructions.isEmpty ? (bot?.systemInstructions ?? "") : instructions
         let cleanInstructions = SecretRedactor.redact(text: effectiveInstructions)
         if !cleanInstructions.isEmpty {
+            RunTraceSkillReceipt.noteSentContext(cleanInstructions)
             messages.append([
                 "role": "system",
                 "content": cleanInstructions

@@ -3,6 +3,26 @@ import AppKit
 import FoundationModels
 import os
 
+/// Records whether the current attempt forwarded the activated skill block.
+/// The context stays in memory and is never written into the trace.
+@MainActor
+final class RunTraceSkillReceipt {
+    @TaskLocal static var current: RunTraceSkillReceipt?
+    private let expectedBlock: String
+    private(set) var didForwardBlock = false
+
+    init(expectedBlock: String) {
+        self.expectedBlock = expectedBlock
+    }
+
+    static func noteSentContext(_ context: String) {
+        guard let receipt = current, !receipt.expectedBlock.isEmpty else { return }
+        if context.contains(receipt.expectedBlock) {
+            receipt.didForwardBlock = true
+        }
+    }
+}
+
 // MARK: - Provider Fallback Executor
 //
 // Bounded runtime fallback executor that traverses candidate providers,
@@ -30,6 +50,7 @@ public final class ProviderFallbackExecutor {
         orchestrator: AgentOrchestrator,
         requestId: UUID = UUID(),
         traceAttribution: RunTraceModelAttribution? = nil,
+        activatedSkillBlock: String = "",
         onEvent: (@Sendable (RuntimeEvent) -> Void)? = nil,
         onUpdate: (@Sendable (String) -> Void)? = nil
     ) async -> RuntimeTerminalState {
@@ -67,22 +88,24 @@ public final class ProviderFallbackExecutor {
                 orchestrator: orchestrator
             )
 
-            var capturedTokenCounts: TokenCountInfo? = nil
+            let skillReceipt = activatedSkillBlock.isEmpty ? nil : RunTraceSkillReceipt(expectedBlock: activatedSkillBlock)
             do {
-                capturedTokenCounts = try await engine.streamResponse(
-                    prompt: prompt,
-                    attachments: attachments,
-                    history: history,
-                    instructions: instructions,
-                    toolCallingMode: toolCallingMode,
-                    onUpdate: { partial in
-                        accumulatedText = partial
-                        if !partial.hasPrefix("⚠️ The on-device model returned no output") || index == activeCandidates.count - 1 {
-                            onUpdate?(partial)
-                            onEvent?(.streamingDelta(requestId: requestId, delta: partial))
+                let capturedTokenCounts = try await RunTraceSkillReceipt.$current.withValue(skillReceipt) {
+                    try await engine.streamResponse(
+                        prompt: prompt,
+                        attachments: attachments,
+                        history: history,
+                        instructions: instructions,
+                        toolCallingMode: toolCallingMode,
+                        onUpdate: { partial in
+                            accumulatedText = partial
+                            if !partial.hasPrefix("⚠️ The on-device model returned no output") || index == activeCandidates.count - 1 {
+                                onUpdate?(partial)
+                                onEvent?(.streamingDelta(requestId: requestId, delta: partial))
+                            }
                         }
-                    }
-                )
+                    )
+                }
 
                 let trimmed = accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty && !trimmed.hasPrefix("⚠️ The on-device model returned no output") {
@@ -94,7 +117,13 @@ public final class ProviderFallbackExecutor {
                         tokenCounts: capturedTokenCounts,
                         durationMs: elapsedMs,
                         origin: .confirmedExecution,
-                        attribution: traceAttribution
+                        attribution: traceAttribution.map { attribution in
+                            guard let matched = attribution.activatedSkillIDs else { return attribution }
+                            return RunTraceModelAttribution(
+                                spaceID: attribution.spaceID,
+                                activatedSkillIDs: skillReceipt?.didForwardBlock == true ? matched : []
+                            )
+                        }
                     )
 
                     // Record actual spend at execution time for billed model calls (#181 Round 11)
