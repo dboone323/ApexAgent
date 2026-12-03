@@ -234,7 +234,8 @@ public final class RunTraceManager: @unchecked Sendable {
         model: String,
         prompt: String,
         tokenCounts: TokenCountInfo? = nil,
-        durationMs: Double? = nil
+        durationMs: Double? = nil,
+        origin: ModelCallOrigin? = nil
     ) -> RunTraceEvent? {
         guard let recorder = activeRecorder else { return nil }
         return recorder.appendEvent { seq in
@@ -243,7 +244,8 @@ public final class RunTraceManager: @unchecked Sendable {
                 model: model,
                 prompt: prompt,
                 tokenCounts: tokenCounts,
-                durationMs: durationMs
+                durationMs: durationMs,
+                origin: origin
             )
         }
     }

@@ -7,8 +7,14 @@ struct RunTraceUsageView: View {
     var body: some View {
         DisclosureGroup("Model Usage") {
             summaryView
+            if usage.unclassifiedModelEventCount > 0 {
+                Text("Unclassified model events: \(usage.unclassifiedModelEventCount). Their timing is unavailable in the execution summary.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 6)
+            }
             if usage.calls.isEmpty {
-                Text("No model calls were recorded for this run.")
+                Text("No confirmed model calls were recorded for this run.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.top, 6)
@@ -41,7 +47,7 @@ struct RunTraceUsageView: View {
                 } else {
                     Text("Total reported tokens: Unavailable")
                 }
-                Text("Tokens reported for \(summary.tokenCallCount) of \(summary.callCount) calls")
+                Text("Tokens reported for \(summary.tokenCallCount) of \(summary.callCount) confirmed calls")
                     .foregroundStyle(.secondary)
             }
             .accessibilityElement(children: .combine)
@@ -52,7 +58,7 @@ struct RunTraceUsageView: View {
                 } else {
                     Text("Average recorded call latency: Unavailable")
                 }
-                Text("Latency recorded for \(summary.latencyCallCount) of \(summary.callCount) calls")
+                Text("Latency recorded for \(summary.latencyCallCount) of \(summary.callCount) confirmed calls")
                     .foregroundStyle(.secondary)
             }
             .accessibilityElement(children: .combine)

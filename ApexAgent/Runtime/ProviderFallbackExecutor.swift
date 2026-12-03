@@ -91,7 +91,8 @@ public final class ProviderFallbackExecutor {
                         model: candidate.provider.displayName,
                         prompt: prompt,
                         tokenCounts: capturedTokenCounts,
-                        durationMs: elapsedMs
+                        durationMs: elapsedMs,
+                        origin: .confirmedExecution
                     )
 
                     // Record actual spend at execution time for billed model calls (#181 Round 11)

@@ -55,11 +55,21 @@ struct RunTraceUsage: Sendable, Equatable {
     }
 
     let calls: [Call]
+    let unclassifiedModelEventCount: Int
     let summary: Summary
 
     init(trace: RunTrace) {
-        let calls = trace.events.compactMap { $0.kind == .modelCall ? Call(event: $0) : nil }
+        var calls: [Call] = []
+        var unclassified = 0
+        for event in trace.events where event.kind == .modelCall {
+            switch event.modelCallOrigin {
+            case .confirmedExecution: calls.append(Call(event: event))
+            case .routingDecision: break
+            case nil: unclassified += 1
+            }
+        }
         self.calls = calls
+        unclassifiedModelEventCount = unclassified
         summary = Summary(calls: calls)
     }
 }

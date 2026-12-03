@@ -13,6 +13,12 @@ public enum RunTraceEventKind: String, Codable, Sendable, CaseIterable {
     case reviewCheckpoint = "reviewCheckpoint"
 }
 
+/// Describes what a recorded model timing measured. Older traces omit this field.
+public enum ModelCallOrigin: String, Codable, Sendable {
+    case routingDecision
+    case confirmedExecution
+}
+
 // MARK: - Token Count Information
 
 public struct TokenCountInfo: Codable, Sendable, Equatable {
@@ -39,6 +45,7 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
     public let model: String?
     public let promptSummary: String?
     public let tokenCounts: TokenCountInfo?
+    public let modelCallOrigin: ModelCallOrigin?
     public let durationMs: Double?
 
     // Tool Call details
@@ -78,6 +85,7 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
         promptSummary: String? = nil,
         tokenCounts: TokenCountInfo? = nil,
         durationMs: Double? = nil,
+        modelCallOrigin: ModelCallOrigin? = nil,
         toolName: String? = nil,
         argumentsSummary: String? = nil,
         resultSummary: String? = nil,
@@ -104,6 +112,7 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
         self.model = model
         self.promptSummary = promptSummary.map { Self.sanitizeSummary($0) }
         self.tokenCounts = tokenCounts
+        self.modelCallOrigin = modelCallOrigin
         self.durationMs = durationMs
         self.toolName = toolName
         self.argumentsSummary = argumentsSummary.map { Self.sanitizeSummary($0) }
@@ -148,7 +157,8 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
         model: String,
         prompt: String,
         tokenCounts: TokenCountInfo? = nil,
-        durationMs: Double? = nil
+        durationMs: Double? = nil,
+        origin: ModelCallOrigin? = nil
     ) -> RunTraceEvent {
         RunTraceEvent(
             sequence: sequence,
@@ -156,7 +166,8 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
             model: model,
             promptSummary: sanitizeSummary(prompt),
             tokenCounts: tokenCounts,
-            durationMs: durationMs
+            durationMs: durationMs,
+            modelCallOrigin: origin
         )
     }
 

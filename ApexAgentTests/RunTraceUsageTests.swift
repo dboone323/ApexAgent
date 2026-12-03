@@ -3,15 +3,26 @@ import Testing
 @testable import ApexAgentCore
 
 struct RunTraceUsageTests {
+    private func confirmedCall(
+        sequence: Int,
+        model: String,
+        prompt: String,
+        tokenCounts: TokenCountInfo? = nil,
+        durationMs: Double? = nil
+    ) -> RunTraceEvent {
+        .modelCall(sequence: sequence, model: model, prompt: prompt, tokenCounts: tokenCounts,
+                   durationMs: durationMs, origin: .confirmedExecution)
+    }
+
     @Test func projectsOnlyModelCallsWithoutCombiningTheirMetrics() {
-        let first = RunTraceEvent.modelCall(
+        let first = confirmedCall(
             sequence: 1, model: "Apple on-device", prompt: "First call",
             tokenCounts: TokenCountInfo(promptTokens: 6, completionTokens: 2), durationMs: 18.25
         )
         let tool = RunTraceEvent.toolCall(
             sequence: 2, toolName: "read_file", arguments: "{}", result: "Read a file", durationMs: 600
         )
-        let second = RunTraceEvent.modelCall(
+        let second = confirmedCall(
             sequence: 3, model: "Apple on-device", prompt: "Second call",
             tokenCounts: TokenCountInfo(promptTokens: 4, completionTokens: 1), durationMs: 30
         )
@@ -35,13 +46,13 @@ struct RunTraceUsageTests {
 
         let file = directory.appendingPathComponent("trace.json")
         let trace = RunTrace(events: [
-            RunTraceEvent(sequence: 1, kind: .modelCall, model: " \n "),
-            .modelCall(sequence: 2, model: "Apple", prompt: "Timed but not metered", durationMs: 80),
-            .modelCall(
+            confirmedCall(sequence: 1, model: " \n ", prompt: ""),
+            confirmedCall(sequence: 2, model: "Apple", prompt: "Timed but not metered", durationMs: 80),
+            confirmedCall(
                 sequence: 3, model: "Reported without timer", prompt: "Metered but not timed",
                 tokenCounts: TokenCountInfo(promptTokens: 3, completionTokens: 2)
             ),
-            .modelCall(
+            confirmedCall(
                 sequence: 4, model: "Explicit measurement", prompt: "Measured zeros",
                 tokenCounts: TokenCountInfo(), durationMs: 0
             )
@@ -68,9 +79,9 @@ struct RunTraceUsageTests {
 
     @Test func summaryTotalsCompleteCallsAndAveragesLatencyWithoutUsingRunDuration() {
         let trace = RunTrace(events: [
-            .modelCall(sequence: 1, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 9), durationMs: 100),
+            confirmedCall(sequence: 1, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 9), durationMs: 100),
             .toolCall(sequence: 2, toolName: "read_file", arguments: "{}", result: "ok", durationMs: 1_000),
-            .modelCall(sequence: 3, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 3), durationMs: 200)
+            confirmedCall(sequence: 3, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 3), durationMs: 200)
         ])
 
         let summary = RunTraceUsage(trace: trace).summary
@@ -84,9 +95,9 @@ struct RunTraceUsageTests {
 
     @Test func summaryReportsPartialTotalsWithIndependentCoverageAndPreservesZeros() {
         let trace = RunTrace(events: [
-            .modelCall(sequence: 1, model: "Local", prompt: "", tokenCounts: TokenCountInfo(), durationMs: 0),
-            .modelCall(sequence: 2, model: "Local", prompt: "", durationMs: 60),
-            .modelCall(sequence: 3, model: "Local", prompt: "", durationMs: 90)
+            confirmedCall(sequence: 1, model: "Local", prompt: "", tokenCounts: TokenCountInfo(), durationMs: 0),
+            confirmedCall(sequence: 2, model: "Local", prompt: "", durationMs: 60),
+            confirmedCall(sequence: 3, model: "Local", prompt: "", durationMs: 90)
         ])
 
         let summary = RunTraceUsage(trace: trace).summary
@@ -100,9 +111,9 @@ struct RunTraceUsageTests {
 
     @Test func summaryUsesOnlyMeasuredLatenciesAndPreservesAZeroAverage() {
         let trace = RunTrace(events: [
-            .modelCall(sequence: 1, model: "Local", prompt: "", durationMs: 0),
-            .modelCall(sequence: 2, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 13)),
-            .modelCall(sequence: 3, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 7), durationMs: -.infinity)
+            confirmedCall(sequence: 1, model: "Local", prompt: "", durationMs: 0),
+            confirmedCall(sequence: 2, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 13)),
+            confirmedCall(sequence: 3, model: "Local", prompt: "", tokenCounts: TokenCountInfo(totalTokens: 7), durationMs: -.infinity)
         ])
 
         let summary = RunTraceUsage(trace: trace).summary
@@ -114,7 +125,7 @@ struct RunTraceUsageTests {
     }
 
     @Test func summaryLeavesUnreportedMetricsUnavailableForMissingOrEmptyRuns() {
-        let missing = RunTrace(events: [.modelCall(sequence: 1, model: "Local", prompt: "")])
+        let missing = RunTrace(events: [confirmedCall(sequence: 1, model: "Local", prompt: "")])
         for (trace, callCount) in [(missing, 1), (RunTrace(), 0)] {
             let summary = RunTraceUsage(trace: trace).summary
             #expect(summary.callCount == callCount)
@@ -129,12 +140,59 @@ struct RunTraceUsageTests {
     @Test func emptyTraceHasNoRowsAndInvalidLatencyIsNotAMeasurement() throws {
         #expect(RunTraceUsage(trace: RunTrace()).calls.isEmpty)
         let trace = RunTrace(events: [
-            .modelCall(sequence: 1, model: "Local", prompt: "", durationMs: -1),
-            .modelCall(sequence: 2, model: "Local", prompt: "", durationMs: .infinity)
+            confirmedCall(sequence: 1, model: "Local", prompt: "", durationMs: -1),
+            confirmedCall(sequence: 2, model: "Local", prompt: "", durationMs: .infinity)
         ])
 
         let rows = RunTraceUsage(trace: trace).calls
         try #require(rows.count == 2)
         #expect(rows.allSatisfy { $0.latencyMilliseconds == nil })
+    }
+
+    @Test @MainActor func savedMixedTraceSeparatesExecutionAndHostsRunVerification() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let trace = RunTrace(id: "usage-origin-smoke", status: "completed", events: [
+            .modelCall(sequence: 1, model: "Route A", prompt: "Selection", durationMs: 2, origin: .routingDecision),
+            confirmedCall(sequence: 2, model: "Local", prompt: "Provider execution",
+                          tokenCounts: TokenCountInfo(totalTokens: 19), durationMs: 100),
+            .modelCall(sequence: 3, model: "Legacy", prompt: "Unclassified",
+                       tokenCounts: TokenCountInfo(totalTokens: 90), durationMs: 700),
+            confirmedCall(sequence: 4, model: "Local", prompt: "Provider execution", durationMs: 200)
+        ])
+        // Write only inside the temporary workspace; saveTrace would also mirror globally.
+        let file = RunTraceStorage.traceFileURL(for: trace.id, workspacePath: directory.path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let saved = try encoder.encode(trace)
+        try saved.write(to: file)
+        let raw = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        let events = try #require(raw["events"] as? [[String: Any]])
+        #expect(events[2]["modelCallOrigin"] == nil)
+
+        let viewModel = RunVerificationViewModel(workspacePath: directory.path, initialRunId: trace.id)
+        let loaded = try #require(viewModel.currentTrace)
+        #expect(loaded.events.map(\.modelCallOrigin) == [.routingDecision, .confirmedExecution, nil, .confirmedExecution])
+        let usage = RunTraceUsage(trace: loaded)
+        #expect(usage.calls.map(\.sequence) == [2, 4])
+        #expect(usage.unclassifiedModelEventCount == 1)
+        #expect(usage.summary.callCount == 2)
+        #expect(usage.summary.averageCallLatencyMilliseconds == 150)
+        #expect(usage.summary.totalReportedTokens == 19)
+        #expect(usage.summary.tokenCallCount == 1)
+        #expect(usage.summary.latencyCallCount == 2)
+        #expect(usage.summary.hasPartialTokenTotal)
+
+        let hosted = ViewHost.hostWithHandle(RunVerificationView(workspacePath: directory.path, runId: trace.id))
+        defer { hosted.window.close() }
+        #expect(hosted.hosting.window === hosted.window)
+        #expect(hosted.hosting.fittingSize.width >= 640)
+        #expect(try Data(contentsOf: file) == saved)
+        let historical = RunTraceUsage(trace: RunTrace(events: [loaded.events[2]]))
+        #expect(historical.summary.averageCallLatencyMilliseconds == nil)
+        #expect(historical.summary.callCount == 0)
+        #expect(historical.unclassifiedModelEventCount == 1)
     }
 }
