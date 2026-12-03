@@ -3,6 +3,58 @@ import Darwin
 
 // MARK: - Durable Long Run Checkpoint Store (Issue #77)
 
+struct LongRunAudit: Encodable, Sendable {
+    struct Entry: Encodable, Sendable {
+        enum State: String, Encodable, Sendable {
+            case queued, paused, interrupted, completed, failed, budgetExceeded
+            case processPresentUnverified, processAbsent, processUnverified
+            case unreadable
+        }
+
+        let runId: UUID
+        let state: State
+        let savedAt: Date?
+        let sequence: Int?
+        let budgetType: LongRunBudgetType?
+    }
+
+    let readComplete: Bool
+    let entries: [Entry]
+}
+
+private struct LongRunAuditCheckpoint: Decodable {
+    struct Status: Decodable {
+        let kind: String
+        let budgetType: LongRunBudgetType?
+    }
+
+    let runId: UUID
+    let status: Status
+    let sequenceNumber: Int
+    let savedAt: Date
+    let processId: Int32
+
+    var auditState: LongRunAudit.Entry.State {
+        switch status.kind {
+        case "queued": .queued
+        case "paused": .paused
+        case "interrupted": .interrupted
+        case "completed": .completed
+        case "failed": .failed
+        case "budgetExceeded": status.budgetType == nil ? .unreadable : .budgetExceeded
+        case "running": processState
+        default: .unreadable
+        }
+    }
+
+    private var processState: LongRunAudit.Entry.State {
+        guard processId > 0 else { return .processUnverified }
+        // A PID can be reused; existence alone never verifies that the run owns it.
+        if Darwin.kill(processId, 0) == 0 { return .processPresentUnverified }
+        return errno == ESRCH ? .processAbsent : .processUnverified
+    }
+}
+
 /// Actor responsible for persisting, indexing, and recovering long run checkpoints.
 public actor LongRunCheckpointStore {
     public static let shared = LongRunCheckpointStore()
@@ -127,6 +179,59 @@ public actor LongRunCheckpointStore {
         }
 
         return results.sorted { $0.savedAt > $1.savedAt }
+    }
+
+    /// Reads checkpoint status only. Does not recover, rewrite, or start any run.
+    func audit() throws -> LongRunAudit {
+        let paths: [URL]
+        do {
+            paths = try FileManager.default.contentsOfDirectory(
+                at: baseDirectory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]
+            )
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain
+            && [CocoaError.fileReadNoSuchFile.rawValue, CocoaError.fileNoSuchFile.rawValue].contains(error.code) {
+            return LongRunAudit(readComplete: true, entries: [])
+        }
+
+        let maxCheckpointBytes = 32 * 1024 * 1024
+        let entries = paths.compactMap { path -> LongRunAudit.Entry? in
+            guard let id = UUID(uuidString: path.lastPathComponent) else { return nil }
+            let unreadable = LongRunAudit.Entry(
+                runId: id, state: .unreadable, savedAt: nil, sequence: nil, budgetType: nil
+            )
+            let file = path.appendingPathComponent("checkpoint.json")
+            guard let directory = try? path.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  directory.isDirectory == true, directory.isSymbolicLink == false,
+                  let metadata = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  metadata.isRegularFile == true, metadata.isSymbolicLink == false,
+                  let bytes = metadata.fileSize, (1...maxCheckpointBytes).contains(bytes),
+                  let data = Self.readAuditBytes(at: file, limit: maxCheckpointBytes),
+                  let checkpoint = try? decoder.decode(LongRunAuditCheckpoint.self, from: data),
+                  checkpoint.runId == id, checkpoint.sequenceNumber >= 0
+            else { return unreadable }
+            let state = checkpoint.auditState
+            if state == .unreadable { return unreadable }
+            return LongRunAudit.Entry(
+                runId: id, state: state, savedAt: checkpoint.savedAt, sequence: checkpoint.sequenceNumber,
+                budgetType: state == .budgetExceeded ? checkpoint.status.budgetType : nil
+            )
+        }.sorted { $0.runId.uuidString < $1.runId.uuidString }
+
+        return LongRunAudit(readComplete: entries.allSatisfy { $0.state != .unreadable }, entries: entries)
+    }
+
+    private static func readAuditBytes(at url: URL, limit: Int) -> Data? {
+        // Refuse direct symlinks and bound the bytes even if the file grows after stat.
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var attributes = stat()
+        guard Darwin.fstat(fd, &attributes) == 0,
+              attributes.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              let bytes = try? file.read(upToCount: limit + 1), !bytes.isEmpty, bytes.count <= limit
+        else { return nil }
+        return bytes
     }
 
     /// Discovers runs that were left in `.running` state when process crashed or machine slept.

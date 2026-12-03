@@ -12,6 +12,67 @@ struct LongRunTests {
         return tempDir
     }
 
+    @Test("Read-only audit distinguishes queued work, limits, failures and unverified running owners")
+    func testReadOnlyAuditFromSavedCheckpoints() async throws {
+        let dir = try createTempDirectory(prefix: "apex-long-run-audit")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LongRunCheckpointStore(baseDirectory: dir)
+        let statuses: [(LongRunStatus, LongRunAudit.Entry.State)] = [
+            (.queued, .queued), (.running, .processPresentUnverified), (.paused, .paused),
+            (.failed(reason: "Private task details"), .failed), (.budgetExceeded(type: .tokens, limit: 8, actual: 9), .budgetExceeded)
+        ]
+        var expected: [UUID: LongRunAudit.Entry.State] = [:]
+        var before: [URL: Data] = [:]
+        for (status, auditState) in statuses {
+            let id = UUID()
+            let spec = LongRunSpec(id: id, name: "Private run name", steps: [])
+            let checkpoint = LongRunCheckpoint(runId: id, spec: spec, sequenceNumber: 2, status: status)
+            try await store.save(checkpoint: checkpoint)
+            expected[id] = auditState
+            let file = await store.latestCheckpointURL(for: id)
+            before[file] = try Data(contentsOf: file)
+        }
+
+        let audit = try await store.audit()
+        #expect(audit.readComplete)
+        #expect(audit.entries.count == statuses.count)
+        for entry in audit.entries {
+            #expect(entry.state == expected[entry.runId])
+            #expect(entry.sequence == 2)
+            #expect(entry.budgetType == (entry.state == .budgetExceeded ? .tokens : nil))
+        }
+        let json = String(decoding: try JSONEncoder().encode(audit), as: UTF8.self)
+        #expect(!json.contains("Private"))
+        for (file, bytes) in before {
+            #expect(try Data(contentsOf: file) == bytes)
+        }
+    }
+
+    @Test("Read-only audit never mistakes unreadable run records for an empty store")
+    func testReadOnlyAuditCountsUnreadableCheckpoints() async throws {
+        let dir = try createTempDirectory(prefix: "apex-long-run-audit-incomplete")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LongRunCheckpointStore(baseDirectory: dir)
+        let empty = try await store.audit()
+        #expect(empty.readComplete && empty.entries.isEmpty)
+
+        let id = UUID()
+        let path = await store.runDirectory(for: id)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+        let missing = try await store.audit()
+        #expect(!missing.readComplete)
+        #expect(missing.entries.map(\.runId) == [id])
+        #expect(missing.entries.map(\.state) == [.unreadable])
+
+        let file = await store.latestCheckpointURL(for: id)
+        let corrupt = Data("not JSON".utf8)
+        try corrupt.write(to: file)
+        let audit = try await store.audit()
+        #expect(!audit.readComplete)
+        #expect(audit.entries.map(\.state) == [.unreadable])
+        #expect(try Data(contentsOf: file) == corrupt)
+    }
+
     // MARK: - 1. Checkpointed State Tests
 
     @Test("Checkpointed State: durable persistence, sequence numbering, and on-disk snapshotting")
