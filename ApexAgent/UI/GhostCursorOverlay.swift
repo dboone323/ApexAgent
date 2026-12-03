@@ -34,7 +34,7 @@ public final class GhostCursorController {
         }
         
         cursorPosition = point
-        overlayPanel?.makeKeyAndOrderFront(nil)
+        overlayPanel?.orderFrontRegardless()
         isVisible = true
         resetInactivityTimer()
     }
@@ -50,10 +50,16 @@ public final class GhostCursorController {
     
     private func resetInactivityTimer() {
         inactivityTask?.cancel()
-        inactivityTask = Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000) // 2 seconds
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(2))
+        inactivityTask = Task { [weak self] in
+            do {
+                try await clock.sleep(until: deadline)
+            } catch {
+                return
+            }
             guard !Task.isCancelled else { return }
-            self.hideCursor()
+            self?.hideCursor()
         }
     }
     

@@ -265,6 +265,9 @@ public enum RepoHygieneAuditor {
             ]
         }
 
+        // Literal lookup is equivalent for printable ASCII basenames in an ASCII
+        // project. Keep the Unicode-aware search for all other project data.
+        let asciiProject = pbxContent.utf8.allSatisfy { $0 < 0x80 } ? pbxContent as NSString : nil
         var findings: [RepoHygieneFinding] = []
         let sourceDirs = ["ApexAgent", "ApexAgentTests"]
         for dirName in sourceDirs {
@@ -277,7 +280,13 @@ public enum RepoHygieneAuditor {
 
             for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
                 let filename = fileURL.lastPathComponent
-                if !pbxContent.contains(filename) {
+                let isRegistered: Bool
+                if let asciiProject, filename.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) {
+                    isRegistered = asciiProject.range(of: filename, options: .literal).location != NSNotFound
+                } else {
+                    isRegistered = pbxContent.contains(filename)
+                }
+                if !isRegistered {
                     let canonicalFile = fileURL.resolvingSymlinksInPath().path
                     let relPath = canonicalFile.replacingOccurrences(of: canonicalRoot.path + "/", with: "")
                     findings.append(
