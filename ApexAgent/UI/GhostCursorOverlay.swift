@@ -34,7 +34,7 @@ public final class GhostCursorController {
         }
         
         cursorPosition = point
-        overlayPanel?.makeKeyAndOrderFront(nil)
+        overlayPanel?.orderFrontRegardless()
         isVisible = true
         resetInactivityTimer()
     }
