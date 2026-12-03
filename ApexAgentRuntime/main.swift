@@ -1,6 +1,15 @@
+import AppIntents
 import Foundation
 import ApexAgentCore
+import ApexAgentIntents
 import Darwin
+
+/// Associates the embedded frameworks’ App Intents metadata with ApexAgent.app.
+struct ApexAgentAppIntentsPackage: AppIntentsPackage {
+    static var includedPackages: [any AppIntentsPackage.Type] {
+        [ApexAgentCoreIntentsPackage.self, ApexAgentTextIntentsPackage.self]
+    }
+}
 
 setbuf(stdout, nil)
 setbuf(stderr, nil)
