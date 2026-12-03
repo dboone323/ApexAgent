@@ -149,6 +149,30 @@ struct RunTraceUsageTests {
         #expect(rows.allSatisfy { $0.latencyMilliseconds == nil })
     }
 
+    @Test func modelBreakdownUsesOnlyConfirmedCallsAndKeepsMissingLabelsSeparate() throws {
+        let trace = RunTrace(events: [
+            confirmedCall(sequence: 1, model: "Provider B", prompt: "", durationMs: 40),
+            confirmedCall(sequence: 2, model: "Model A", prompt: "",
+                          tokenCounts: TokenCountInfo(totalTokens: 8), durationMs: 10),
+            .modelCall(sequence: 3, model: "Model A", prompt: "", durationMs: 900, origin: .routingDecision),
+            confirmedCall(sequence: 4, model: "Model A", prompt: "", durationMs: 20),
+            .modelCall(sequence: 5, model: "Legacy", prompt: "", durationMs: 700),
+            confirmedCall(sequence: 6, model: "   ", prompt: "", tokenCounts: TokenCountInfo(), durationMs: 0)
+        ])
+        let groups = RunTraceUsage(trace: trace).modelBreakdown
+        #expect(groups.map(\.recordedLabel) == ["Model A", "Provider B", nil])
+        try #require(groups.count == 3)
+        #expect(groups[0].summary.averageCallLatencyMilliseconds == 15)
+        #expect(groups[0].summary.totalReportedTokens == 8)
+        #expect(groups[0].summary.callCount == 2)
+        #expect(groups[0].summary.hasPartialTokenTotal)
+        #expect(groups[1].summary.averageCallLatencyMilliseconds == 40)
+        #expect(groups[1].summary.totalReportedTokens == nil)
+        #expect(groups[2].summary.totalReportedTokens == 0)
+        #expect(groups[2].summary.averageCallLatencyMilliseconds == 0)
+        #expect(RunTraceUsage(trace: RunTrace()).modelBreakdown.isEmpty)
+    }
+
     @Test @MainActor func savedMixedTraceSeparatesExecutionAndHostsRunVerification() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

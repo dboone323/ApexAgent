@@ -6,7 +6,25 @@ struct RunTraceUsageView: View {
 
     var body: some View {
         DisclosureGroup("Model Usage") {
-            summaryView
+            summaryView(usage.summary)
+            if !usage.modelBreakdown.isEmpty {
+                DisclosureGroup("By recorded model or provider") {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(usage.modelBreakdown) { group in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(group.recordedLabel ?? "Model or provider unavailable")
+                                        .font(.subheadline.weight(.medium))
+                                    summaryView(group.summary)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 175)
+                }
+                .accessibilityIdentifier("runTraceModelBreakdown")
+            }
             if usage.unclassifiedModelEventCount > 0 {
                 Text("Unclassified model events: \(usage.unclassifiedModelEventCount). Their timing is unavailable in the execution summary.")
                     .font(.caption)
@@ -34,9 +52,8 @@ struct RunTraceUsageView: View {
         .accessibilityIdentifier("runTraceUsage")
     }
 
-    private var summaryView: some View {
-        let summary = usage.summary
-        return VStack(alignment: .leading, spacing: 6) {
+    private func summaryView(_ summary: RunTraceUsage.Summary) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
                 if let tokens = summary.totalReportedTokens {
                     if summary.hasPartialTokenTotal {

@@ -54,7 +54,16 @@ struct RunTraceUsage: Sendable, Equatable {
         }
     }
 
+    /// Uses labels already in the execution trace; some providers record only their own name.
+    struct ModelBreakdown: Identifiable, Sendable, Equatable {
+        let recordedLabel: String?
+        let summary: Summary
+
+        var id: String? { recordedLabel }
+    }
+
     let calls: [Call]
+    let modelBreakdown: [ModelBreakdown]
     let unclassifiedModelEventCount: Int
     let summary: Summary
 
@@ -69,6 +78,19 @@ struct RunTraceUsage: Sendable, Equatable {
             }
         }
         self.calls = calls
+        let byLabel = Dictionary(grouping: calls) { call -> String? in
+            guard let label = call.model, !label.hasPrefix("«redacted sensitive payload") else { return nil }
+            return label
+        }
+        modelBreakdown = byLabel.map { label, group in
+            ModelBreakdown(recordedLabel: label, summary: Summary(calls: group))
+        }.sorted { left, right in
+            switch (left.recordedLabel, right.recordedLabel) {
+            case let (lhs?, rhs?): lhs < rhs
+            case (_?, nil): true
+            default: false
+            }
+        }
         unclassifiedModelEventCount = unclassified
         summary = Summary(calls: calls)
     }
