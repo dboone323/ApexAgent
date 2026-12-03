@@ -6,22 +6,19 @@ struct VoicePermissionStatus: View {
     @State private var status: SFSpeechRecognizerAuthorizationStatus = .notDetermined
     @State private var checked = false
 
-    var accessibilityLabelText: String {
-        "Speech recognition permission: \(label)"
-    }
-
     var body: some View {
+        let statusLabel = Self.statusLabel(status: status, checked: checked)
         HStack(spacing: 4) {
             Circle()
                 .fill(color)
                 .frame(width: 8, height: 8)
                 .accessibilityHidden(true)
-            Text(label)
+            Text(statusLabel)
                 .font(.system(size: 11))
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("voicePermissionStatus")
-        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityLabel(Self.accessibilityLabel(for: statusLabel))
         .task {
             status = SFSpeechRecognizer.authorizationStatus()
             checked = true
@@ -37,7 +34,11 @@ struct VoicePermissionStatus: View {
         }
     }
 
-    private var label: String {
+    static func accessibilityLabel(for statusLabel: String) -> String {
+        "Speech recognition permission: \(statusLabel)"
+    }
+
+    static func statusLabel(status: SFSpeechRecognizerAuthorizationStatus, checked: Bool) -> String {
         if !checked { return "checking..." }
         switch status {
         case .authorized: return "granted"
