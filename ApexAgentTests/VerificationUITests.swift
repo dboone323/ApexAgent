@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import AppKit
 @testable import ApexAgentCore
 
 final class VerificationUITests: XCTestCase {
@@ -12,6 +13,57 @@ final class VerificationUITests: XCTestCase {
     override func tearDown() async throws {
         RunTraceManager.shared.reset()
         try await super.tearDown()
+    }
+
+    @MainActor
+    func testLocalCSVPreviewReadsRealFileAndRendersWithoutWritingIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("local.csv")
+        let contents = Data(("\u{FEFF}" + [
+            "Name,Value,Extra",
+            "\"A, B\",=1+2,",
+            "\"line 1\nline 2\",\"She said \"\"hi\"\"\"",
+            ""
+        ].joined(separator: "\r\n")).utf8)
+        try contents.write(to: file)
+        let preview = try await LocalCSVPreview.loadOffMain(from: file)
+        XCTAssertEqual(preview.fileName, "local.csv")
+        XCTAssertEqual(preview.columns, 3)
+        XCTAssertEqual(preview.rows, [
+            ["Name", "Value", "Extra"], ["A, B", "=1+2", ""], ["line 1\nline 2", "She said \"hi\""]
+        ])
+        let handle = ViewHost.hostWithHandle(LocalCSVPreviewSheet(preview: preview))
+        defer { handle.window.close() }
+        XCTAssertTrue(handle.hosting.window === handle.window)
+        XCTAssertGreaterThanOrEqual(handle.hosting.fittingSize.width, 640)
+        XCTAssertEqual(try Data(contentsOf: file), contents)
+    }
+
+    func testLocalCSVPreviewRejectsInvalidInputsAndLimitsWithoutTruncation() async throws {
+        let cases: [(Data, LocalCSVPreview.PreviewError)] = [
+            (Data(), .empty),
+            (Data([255]), .encoding),
+            (Data("\"unclosed".utf8), .malformed),
+            (Data("\"a\" after the closing quote".utf8), .malformed),
+            (Data(repeating: 97, count: LocalCSVPreview.byteLimit + 1), .limits),
+            (Data(repeating: 97, count: LocalCSVPreview.cellLimit + 1), .limits),
+            (Data(String(repeating: "x,", count: LocalCSVPreview.columnLimit).utf8), .limits),
+            (Data(String(repeating: "row\n", count: LocalCSVPreview.rowLimit + 1).utf8), .limits)
+        ]
+        for (data, expected) in cases {
+            XCTAssertThrowsError(try LocalCSVPreview.parse(data)) {
+                XCTAssertEqual($0 as? LocalCSVPreview.PreviewError, expected)
+            }
+        }
+        let remote = try XCTUnwrap(URL(string: "https://example.com/table.csv"))
+        do {
+            _ = try await LocalCSVPreview.loadOffMain(from: remote)
+            XCTFail("Expected the local-only reader to reject a network URL.")
+        } catch {
+            XCTAssertEqual(error as? LocalCSVPreview.PreviewError, .unsupportedFile)
+        }
     }
 
     // MARK: - Test 1: Artifact List Rendering from Real Run Trace

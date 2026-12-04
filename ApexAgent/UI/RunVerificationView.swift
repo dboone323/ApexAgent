@@ -1,5 +1,7 @@
 import SwiftUI
 import Accessibility
+import UniformTypeIdentifiers
+import Darwin
 
 // MARK: - Run Verification View Model
 
@@ -99,6 +101,11 @@ public final class RunVerificationViewModel: ObservableObject {
 public struct RunVerificationView: View {
     @StateObject private var viewModel: RunVerificationViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var choosingCSV = false
+    @State private var selectedCSV: URL?
+    @State private var csvPreview: LocalCSVPreview?
+    @State private var csvError = ""
+    @State private var showingCSVError = false
 
     public init(workspacePath: String? = nil, runId: String? = nil) {
         _viewModel = StateObject(wrappedValue: RunVerificationViewModel(workspacePath: workspacePath, initialRunId: runId))
@@ -146,6 +153,35 @@ public struct RunVerificationView: View {
         .background(AppTheme.Palette.windowBackground)
         .accessibilityIdentifier("runVerificationView")
         .accessibilityLabel("Run verification view")
+        .fileImporter(isPresented: $choosingCSV, allowedContentTypes: [.commaSeparatedText]) { result in
+            do {
+                selectedCSV = try result.get()
+            } catch {
+                csvError = error.localizedDescription
+                showingCSVError = true
+            }
+        }
+        .task(id: selectedCSV) {
+            guard let url = selectedCSV else { return }
+            do {
+                let preview = try await LocalCSVPreview.loadOffMain(from: url)
+                guard !Task.isCancelled, selectedCSV == url else { return }
+                csvPreview = preview
+            } catch {
+                guard !Task.isCancelled, selectedCSV == url else { return }
+                csvError = error.localizedDescription
+                showingCSVError = true
+            }
+            selectedCSV = nil
+        }
+        .sheet(item: $csvPreview) { preview in
+            LocalCSVPreviewSheet(preview: preview)
+        }
+        .alert("Cannot preview CSV", isPresented: $showingCSVError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: csvError)
+        }
     }
 
     // MARK: - Header Bar
@@ -181,6 +217,26 @@ public struct RunVerificationView: View {
             }
 
             Spacer()
+
+            if selectedCSV != nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Loading local CSV")
+                Button("Cancel CSV") {
+                    selectedCSV = nil
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Button {
+                choosingCSV = true
+            } label: {
+                Label("Preview CSV", systemImage: "tablecells")
+            }
+            .buttonStyle(.bordered)
+            .disabled(selectedCSV != nil)
+            .accessibilityIdentifier("verificationLocalCSVButton")
+            .help("Open a local CSV as a read-only table")
 
             Button {
                 viewModel.reload()
@@ -451,5 +507,182 @@ public struct RunVerificationView: View {
                 .accessibilityIdentifier("addCommentButton_\(artifact.id)")
             }
         }
+    }
+}
+
+// MARK: - Local CSV artifact preview
+
+struct LocalCSVPreview: Identifiable, Sendable {
+    static let byteLimit = 256 * 1024
+    static let rowLimit = 200
+    static let columnLimit = 32
+    static let cellLimit = 16 * 1024
+
+    let id = UUID()
+    let fileName: String
+    let rows: [[String]]
+
+    var columns: Int { rows.map(\.count).max() ?? 0 }
+
+    enum PreviewError: LocalizedError, Equatable {
+        case unsupportedFile, empty, encoding, malformed, limits
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedFile: "Choose a regular CSV file on a local volume."
+            case .empty: "The file contains no CSV records."
+            case .encoding: "The CSV must use UTF-8 text."
+            case .malformed: "The CSV contains an invalid quoted field."
+            case .limits: "Preview limits: 256 KB, 200 rows, 32 columns, and 16 KB per cell."
+            }
+        }
+    }
+
+    static func loadOffMain(from url: URL) async throws -> Self {
+        let worker = Task.detached(priority: .userInitiated) { try Self.load(from: url) }
+        return try await withTaskCancellationHandler {
+            let preview = try await worker.value
+            try Task.checkCancellation()
+            return preview
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private static func load(from url: URL) throws -> Self {
+        try Task.checkCancellation()
+        guard url.isFileURL else { throw PreviewError.unsupportedFile }
+        let hasScope = url.startAccessingSecurityScopedResource()
+        defer { if hasScope { url.stopAccessingSecurityScopedResource() } }
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw PreviewError.unsupportedFile }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var attributes = stat()
+        guard Darwin.fstat(fd, &attributes) == 0,
+              attributes.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
+        else { throw PreviewError.unsupportedFile }
+        // Check the opened object, not its pathname, before reading any data.
+        var volume = statfs()
+        guard Darwin.fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else {
+            throw PreviewError.unsupportedFile
+        }
+        guard attributes.st_size <= off_t(byteLimit) else { throw PreviewError.limits }
+        try Task.checkCancellation()
+        let bytes = try file.read(upToCount: byteLimit + 1) ?? Data()
+        return Self(fileName: url.lastPathComponent, rows: try parse(bytes))
+    }
+
+    static func parse(_ bytes: Data) throws -> [[String]] {
+        guard bytes.count <= byteLimit else { throw PreviewError.limits }
+        let data = Array(bytes)
+        var index = data.starts(with: [239, 187, 191]) ? 3 : 0
+        guard index < data.count else { throw PreviewError.empty }
+        guard String(bytes: data[index...], encoding: .utf8) != nil,
+              !data.contains(where: { $0 < 32 && $0 != 9 && $0 != 10 && $0 != 13 })
+        else { throw PreviewError.encoding }
+
+        enum State { case start, plain, quoted, closedQuote }
+        var state = State.start
+        var cell: [UInt8] = []
+        var row: [String] = []
+        var rows: [[String]] = []
+
+        func append(_ byte: UInt8) throws {
+            guard cell.count < cellLimit else { throw PreviewError.limits }
+            cell.append(byte)
+        }
+
+        func finishCell() throws {
+            guard row.count < columnLimit else { throw PreviewError.limits }
+            row.append(String(decoding: cell, as: UTF8.self))
+            cell.removeAll(keepingCapacity: true)
+            state = .start
+        }
+
+        func finishRow() throws {
+            try finishCell()
+            guard rows.count < rowLimit else { throw PreviewError.limits }
+            rows.append(row)
+            row.removeAll(keepingCapacity: true)
+        }
+
+        while index < data.count {
+            let byte = data[index]
+            index += 1
+            if state == .quoted {
+                if byte == 34 { state = .closedQuote } else { try append(byte) }
+                continue
+            }
+
+            if byte == 34 {
+                switch state {
+                case .start: state = .quoted
+                case .closedQuote:
+                    try append(byte)
+                    state = .quoted
+                case .plain, .quoted: throw PreviewError.malformed
+                }
+            } else if byte == 44 {
+                try finishCell()
+            } else if byte == 10 || byte == 13 {
+                try finishRow()
+                if byte == 13 && index < data.count && data[index] == 10 { index += 1 }
+            } else {
+                guard state != .closedQuote else { throw PreviewError.malformed }
+                try append(byte)
+                state = .plain
+            }
+        }
+
+        guard state != .quoted else { throw PreviewError.malformed }
+        if state != .start || !row.isEmpty { try finishRow() }
+        return rows
+    }
+}
+
+struct LocalCSVPreviewSheet: View {
+    let preview: LocalCSVPreview
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: preview.fileName).font(.headline)
+                    Text("\(preview.rows.count) rows, \(preview.columns) columns • Local, read-only")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            Divider()
+            ScrollView([.horizontal, .vertical]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(preview.rows.indices, id: \.self) { rowIndex in
+                        HStack(alignment: .top, spacing: 1) {
+                            Text("\(rowIndex + 1)").font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 35, alignment: .trailing)
+                                .accessibilityLabel("Row \(rowIndex + 1)")
+                            ForEach(0..<preview.columns, id: \.self) { column in
+                                let row = preview.rows[rowIndex]
+                                let value = row.indices.contains(column) ? row[column] : ""
+                                Text(verbatim: value)
+                                    .textSelection(.enabled)
+                                    .frame(width: 155, alignment: .leading)
+                                    .padding(5)
+                                    .accessibilityLabel(Text(verbatim: value))
+                            }
+                        }
+                        Divider()
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 640, minHeight: 420)
     }
 }
