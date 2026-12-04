@@ -166,6 +166,8 @@ targets:
       configs:
         Debug:
           CODE_SIGN_ENTITLEMENTS: ApexAgent/ApexAgent-Debug.entitlements
+          # Scan the linked executable, not the debug-dylib trampoline, for App Intents.
+          ENABLE_DEBUG_DYLIB: NO
         Release:
           CODE_SIGN_ENTITLEMENTS: ApexAgent/ApexAgent-Release.entitlements
           ENABLE_HARDENED_RUNTIME: YES

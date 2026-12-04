@@ -21,9 +21,12 @@ struct MCPRegistryTests {
     // MARK: - 1. Registry Fetch & Search Returns Real Entries
 
     @Test func testRegistryFetchAndSearchReturnsRealEntries() async throws {
-        let client = MCPRegistryClient.shared
+        // Use the production URLSession/fallback path with the bundled registry data,
+        // independent of changes in the public registry and CI network availability.
+        let endpoint = try #require(URL(string: "http://127.0.0.1:0"))
+        let client = MCPRegistryClient(baseURL: endpoint)
 
-        // 1. Fetch servers (queries live registry or hermetic real fixture if offline)
+        // 1. Fetch servers
         let servers = try await client.fetchServers(limit: 10)
         #expect(!servers.isEmpty, "Registry fetch must return server entries")
 
@@ -32,15 +35,43 @@ struct MCPRegistryTests {
         #expect(!first.server.description.isEmpty, "Server description must be present")
         #expect(!first.server.version.isEmpty, "Server version must be present")
 
-        // 2. Search by query
-        let searchResults = try await client.search(query: "mcp")
-        #expect(!searchResults.isEmpty, "Search for 'mcp' must match registry entries")
-        for item in searchResults {
-            let matched = item.server.name.lowercased().contains("mcp") ||
-                          (item.server.title?.lowercased().contains("mcp") ?? false) ||
-                          item.server.description.lowercased().contains("mcp")
-            #expect(matched, "Search result should match query term")
+        // 2. Independently exercise the original name/title/description contract.
+        // Each query is specific to its field and absent from every package identifier.
+        let queries = [
+            ("io.modelcontextprotocol/everything", "io.modelcontextprotocol/everything"),
+            ("mcp reference server", "io.modelcontextprotocol/everything"),
+            ("crm synchronization", "agency.extremely/agency"),
+        ]
+        for (query, expectedName) in queries {
+            let searchResults = try await client.search(query: query)
+            #expect(!searchResults.isEmpty, "Search must match registry entries")
+            for item in searchResults {
+                let matched = item.server.name.lowercased().contains(query) ||
+                              (item.server.title?.lowercased().contains(query) ?? false) ||
+                              item.server.description.lowercased().contains(query)
+                #expect(matched, "Search result must match the query in name, title, or description")
+            }
+            #expect(searchResults.map(\.server.name) == [expectedName])
         }
+    }
+
+    @Test func testOfflineRegistrySearchFindsPackageOnlyMatchAndExcludesNonmatch() async throws {
+        // Port zero is not a listening endpoint. The real URLSession request
+        // fails locally and production fetchServers uses its bundled registry data.
+        let endpoint = try #require(URL(string: "http://127.0.0.1:0"))
+        let client = MCPRegistryClient(baseURL: endpoint)
+        let entries = try await client.fetchServers()
+        let match = try #require(entries.first { $0.server.name == "agency.extremely/agency" })
+        let different = try #require(entries.first { $0.server.name == "io.modelcontextprotocol/everything" })
+        let packageID = "@extremely-agency/mcp"
+        #expect(match.server.packages?.contains { $0.identifier == packageID } == true)
+        #expect(!match.server.name.lowercased().contains(packageID))
+        #expect(!(match.server.title ?? "").lowercased().contains(packageID))
+        #expect(!match.server.description.lowercased().contains(packageID))
+
+        let results = try await client.search(query: "  @EXTREMELY-AGENCY/MCP  ")
+        #expect(results.map(\.server.name) == [match.server.name])
+        #expect(!results.contains { $0.server.name == different.server.name })
     }
 
     // MARK: - 2. One-Click Install Writes Real Entry

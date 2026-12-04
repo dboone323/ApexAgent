@@ -71,7 +71,7 @@ public final class ProactiveScheduler {
 
     public init(
         handoffsProvider: @escaping @Sendable () async -> [TaskResult] = {
-            await AgentRegistry.shared.recentHandoffs()
+            AgentRegistry.shared.recentHandoffs()
         }
     ) {
         self.handoffsProvider = handoffsProvider

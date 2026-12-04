@@ -7,14 +7,22 @@ import AppIntents
 @Suite("Batch 5: ApexAgentIntents Tests", .serialized)
 struct ApexAgentIntentsTests {
 
-    @Test("Summarize prompt formatting formats input into bullet point request")
-    func testSummarizePromptFormatting() {
-        let inputText = "Swift 6 strict concurrency provides data race safety at compile time."
-        let expectedPrompt = "Summarize the following text in 3 bullet points:\n\n\(inputText)"
-        
-        // Verify format structure expected by SummarizeTextIntent
-        #expect(expectedPrompt.contains("Summarize the following text in 3 bullet points:"))
-        #expect(expectedPrompt.contains(inputText))
+    @Test("Summarize separates trusted instructions from arbitrary document data")
+    func testSummarizePromptFormatting() throws {
+        let text = "Swift 6 strict concurrency provides data race safety at compile time."
+        let plain = try SummarizeTextIntent.summaryRequest(for: text)
+        let markedText = "--example-label\nA quote: \"hello\" and JSON-like text: {}"
+        let marked = try SummarizeTextIntent.summaryRequest(for: markedText)
+        #expect(plain.instructions.contains("3 bullet points"))
+        #expect(plain.instructions == marked.instructions)
+        #expect(!plain.instructions.contains(text))
+        #expect(!marked.instructions.contains(markedText))
+        for (value, payload) in [(text, plain.payload), (markedText, marked.payload)] {
+            let json = try #require(
+                JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: String]
+            )
+            #expect(json == ["sourceText": value])
+        }
     }
 
     @Test("SummarizeTextIntent fallback value returns default when output is empty")
