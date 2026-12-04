@@ -49,6 +49,12 @@ public struct SSRFGuard: Sendable {
     ]
 
     public static func validate(url: URL, config: WebReaderConfiguration) -> (allowed: Bool, reason: String?) {
+        // This reader is for public pages: never hand URL account credentials
+        // to the HTTP client, or include them in a validation error.
+        guard url.user == nil, url.password == nil else {
+            return (false, "Credentials in web URLs are not allowed")
+        }
+
         guard let scheme = url.scheme?.lowercased(), config.allowedSchemes.contains(scheme) else {
             return (false, "Scheme '\(url.scheme ?? "")' is not in allowed schemes \(config.allowedSchemes)")
         }
@@ -289,7 +295,7 @@ public struct WebReaderTool: Tool {
 
     public func call(arguments: Arguments) async throws -> String {
         guard let url = URL(string: arguments.url) else {
-            return "Error: Invalid URL '\(arguments.url)'"
+            return "Error: Invalid URL."
         }
 
         let (allowed, reason) = SSRFGuard.validate(url: url, config: configuration)
