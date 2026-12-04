@@ -198,6 +198,7 @@ struct SpaceWorkspaceView: View {
         case roster = "Members"
         case pages = "Pages"
         case memory = "Memory"
+        case activity = "Activity"
         case thread = "Thread"
 
         var id: String { rawValue }
@@ -897,6 +898,48 @@ private struct MentionChipButton: View {
     }
 }
 
+// MARK: - Local Workspace Activity Inspector
+
+struct SpaceActivityInspectorView: View {
+    let space: SpaceModel
+
+    var body: some View {
+        let entries = SpaceActivityEntry.recent(in: space)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Recent activity")
+                    .font(.headline)
+                Text("From this Space’s local records. Page entries show the latest editor only.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if entries.isEmpty {
+                    Text("No recorded activity in this Space.")
+                        .foregroundStyle(.secondary)
+                }
+
+                ForEach(entries) { entry in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(entry.kind.rawValue, systemImage: entry.kind.icon)
+                            .font(.caption.weight(.semibold))
+                        Text(entry.subject)
+                        Text(entry.actor.isEmpty ? "Actor not recorded" : entry.actor)
+                            .font(.caption)
+                        Text(entry.timestamp.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    Divider()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        }
+        .accessibilityIdentifier("spaceActivityInspector")
+    }
+}
+
 // MARK: - Right Inspector Drawer (Members Roster | Shared Space Pages | Thread Replies)
 
 private struct SpaceInspectorDrawer: View {
@@ -930,6 +973,8 @@ private struct SpaceInspectorDrawer: View {
                 pagesTabContent
             case .memory:
                 memoryTabContent
+            case .activity:
+                SpaceActivityInspectorView(space: space)
             case .thread:
                 threadTabContent
             }
