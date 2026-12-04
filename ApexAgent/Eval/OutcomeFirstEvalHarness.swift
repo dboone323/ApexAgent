@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SharedModels
 
@@ -165,4 +166,124 @@ public final class OutcomeFirstEvalHarness: Sendable {
             return judge
         }
     }
+}
+
+
+// MARK: - Local eval feedback intake
+
+/// A coarse eval candidate, not a replayable copy of a user's run.
+/// The schema has no fields for text, identifiers, timestamps, arguments, or paths.
+struct EvalFeedbackCandidate: Codable, Sendable, Hashable {
+    enum Source: String, Codable, Sendable {
+        case negativeFeedback
+        case failedRun
+    }
+
+    enum Outcome: String, Codable, Sendable {
+        case completed
+        case failed
+        case cancelled
+    }
+
+    let source: Source
+    let outcome: Outcome
+    let hasConfirmedModelCall: Bool
+    let hasToolCall: Bool
+    let hasReviewCheckpoint: Bool
+
+    init?(trace: RunTrace, source: Source) {
+        guard let outcome = Outcome(rawValue: trace.status),
+              source != .failedRun || outcome == .failed else { return nil }
+        self.source = source
+        self.outcome = outcome
+        hasConfirmedModelCall = trace.events.contains {
+            $0.kind == .modelCall && $0.modelCallOrigin == .confirmedExecution
+        }
+        hasToolCall = trace.events.contains { $0.kind == .toolCall }
+        hasReviewCheckpoint = trace.events.contains { $0.kind == .reviewCheckpoint }
+    }
+
+    var sortKey: String {
+        [source.rawValue, outcome.rawValue, String(hasConfirmedModelCall),
+         String(hasToolCall), String(hasReviewCheckpoint)].joined(separator: ":")
+    }
+}
+
+/// Owner-initiated, local-only intake. Candidates are deduplicated by shape;
+/// no per-run tracking key or raw trace copy is kept alongside the dataset.
+actor LocalEvalFeedbackDataset {
+    static let shared = LocalEvalFeedbackDataset(directory: ApexAgentStoragePaths.directory("eval-feedback"))
+
+    private let directory: URL
+    private let byteLimit = 16_384
+
+    enum DatasetError: Error {
+        case unsafeLocation
+        case invalidDataset
+    }
+
+    init(directory: URL) {
+        self.directory = directory
+    }
+
+    func candidates() throws -> [EvalFeedbackCandidate] {
+        guard directory.isFileURL else { throw DatasetError.unsafeLocation }
+        var location = stat()
+        if lstat(directory.path, &location) == -1, errno == ENOENT { return [] }
+        try verifyDirectory()
+        let file = directory.appendingPathComponent("candidates-v1.json")
+        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd == -1, errno == ENOENT { return [] }
+        guard fd >= 0 else { throw DatasetError.unsafeLocation }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        var volume = statfs()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              fstatfs(fd, &volume) == 0, (volume.f_flags & UInt32(MNT_LOCAL)) != 0 else {
+            throw DatasetError.unsafeLocation
+        }
+        guard info.st_size <= byteLimit,
+              let data = try handle.read(upToCount: byteLimit + 1),
+              data.count <= byteLimit else { throw DatasetError.invalidDataset }
+        let rows = try JSONDecoder().decode([EvalFeedbackCandidate].self, from: data)
+        guard rows.count <= 32, Set(rows).count == rows.count,
+              rows.allSatisfy({ $0.source != .failedRun || $0.outcome == .failed }) else {
+            throw DatasetError.invalidDataset
+        }
+        return rows
+    }
+
+    /// Returns true when a distinct candidate was added to the dataset.
+    @discardableResult
+    func insert(_ candidate: EvalFeedbackCandidate) throws -> Bool {
+        guard directory.isFileURL else { throw DatasetError.unsafeLocation }
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        try verifyDirectory()
+        var rows = try candidates()
+        guard !rows.contains(candidate) else { return false }
+        rows.append(candidate)
+        rows.sort { $0.sortKey < $1.sortKey }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let bytes = try encoder.encode(rows)
+        guard bytes.count <= byteLimit else { throw DatasetError.invalidDataset }
+        let file = directory.appendingPathComponent("candidates-v1.json")
+        try bytes.write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        return true
+    }
+
+    private func verifyDirectory() throws {
+        var info = stat()
+        var volume = statfs()
+        guard lstat(directory.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == geteuid(), (info.st_mode & 0o077) == 0,
+              statfs(directory.path, &volume) == 0, (volume.f_flags & UInt32(MNT_LOCAL)) != 0 else {
+            throw DatasetError.unsafeLocation
+        }
+    }
+
 }

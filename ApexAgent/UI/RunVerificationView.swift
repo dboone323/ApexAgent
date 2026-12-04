@@ -16,11 +16,43 @@ public final class RunVerificationViewModel: ObservableObject {
     @Published public var statusMessage: String?
     @Published public var isLoading: Bool = false
 
-    public let workspacePath: String?
+    @Published private(set) var isSavingEvalFeedback = false
 
-    public init(workspacePath: String? = nil, initialRunId: String? = nil) {
+    public let workspacePath: String?
+    private let evalFeedbackDataset: LocalEvalFeedbackDataset
+
+    public convenience init(workspacePath: String? = nil, initialRunId: String? = nil) {
+        self.init(workspacePath: workspacePath, initialRunId: initialRunId, evalFeedbackDataset: .shared)
+    }
+
+    init(workspacePath: String?, initialRunId: String?, evalFeedbackDataset: LocalEvalFeedbackDataset) {
         self.workspacePath = workspacePath
+        self.evalFeedbackDataset = evalFeedbackDataset
         loadAvailableRuns(selectRunId: initialRunId)
+    }
+
+    func canSaveEvalFeedback(_ source: EvalFeedbackCandidate.Source) -> Bool {
+        guard let trace = currentTrace, trace.id == selectedRunId else { return false }
+        return EvalFeedbackCandidate.Outcome(rawValue: trace.status) != nil
+            && (source != .failedRun || trace.status == "failed")
+    }
+
+    func saveEvalFeedback(_ source: EvalFeedbackCandidate.Source) async {
+        guard !isSavingEvalFeedback, canSaveEvalFeedback(source), let trace = currentTrace,
+              let candidate = EvalFeedbackCandidate(trace: trace, source: source) else { return }
+        isSavingEvalFeedback = true
+        defer { isSavingEvalFeedback = false }
+
+        do {
+            let inserted = try await evalFeedbackDataset.insert(candidate)
+            guard selectedRunId == trace.id else { return }
+            statusMessage = inserted
+                ? "Saved a redacted candidate to the local eval dataset."
+                : "An equivalent candidate is already in the local eval dataset."
+        } catch {
+            guard selectedRunId == trace.id else { return }
+            statusMessage = "Couldn't save to the local eval dataset. No run content was exported."
+        }
     }
 
     /// Discovers all available run traces on disk and selects a target run.
@@ -136,6 +168,11 @@ public struct RunVerificationView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
 
+                if viewModel.canSaveEvalFeedback(.negativeFeedback) {
+                    evalFeedbackBar
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                }
                 Divider()
             }
 
@@ -192,6 +229,28 @@ public struct RunVerificationView: View {
         } message: {
             Text(verbatim: csvError)
         }
+    }
+
+    private var evalFeedbackBar: some View {
+        HStack {
+            Text("Eval feedback stays on this Mac. No run text or IDs are copied.")
+                .font(.caption)
+                .foregroundStyle(AppTheme.Palette.textSecondary)
+            Spacer()
+            Button {
+                Task { await viewModel.saveEvalFeedback(.negativeFeedback) }
+            } label: {
+                Label("Save negative feedback", systemImage: "hand.thumbsdown")
+            }
+            .accessibilityIdentifier("verificationSaveNegativeFeedback")
+            if viewModel.canSaveEvalFeedback(.failedRun) {
+                Button("Save failed run for eval") {
+                    Task { await viewModel.saveEvalFeedback(.failedRun) }
+                }
+                .accessibilityIdentifier("verificationSaveFailedRunForEval")
+            }
+        }
+        .disabled(viewModel.isSavingEvalFeedback)
     }
 
     // MARK: - Header Bar
