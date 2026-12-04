@@ -138,6 +138,73 @@ struct OAuthPKCEAuditorTests {
         #expect(report.violations.contains(where: { $0.code == "PKCE_CHALLENGE_MISMATCH" }))
     }
 
+    @Test func requestBuildersAndAuditAgreeOnSecureOAuthEndpoints() throws {
+        let pkce = OAuthPKCEAuditor.generatePKCEPair()
+        let callback = try #require(URL(string: "http://127.0.0.1:8080/callback"))
+        let secure = try #require(URL(string: "https://auth.example.com/oauth/token"))
+        let insecure = try #require(URL(string: "http://auth.example.com/oauth/token"))
+        let withFragment = try #require(URL(string: "https://auth.example.com/oauth/token#fragment"))
+        for endpoint in [insecure, withFragment] {
+            let config = OAuthAuthorizationURLConfig(
+                authorizationEndpoint: endpoint, clientId: "test-client",
+                redirectURI: callback, scopes: ["read"], state: "verified-state", pkce: pkce
+            )
+            #expect(OAuthPKCEAuditor.buildAuthorizationURL(config: config) == nil)
+            #expect(OAuthPKCEAuditor.buildTokenExchangeRequest(
+                tokenEndpoint: endpoint, clientId: "test-client", code: "sample",
+                redirectURI: callback, codeVerifier: pkce.verifier
+            ) == nil)
+            #expect(OAuthPKCEAuditor.buildTokenRefreshRequest(
+                tokenEndpoint: endpoint, clientId: "test-client", refreshToken: "sample"
+            ) == nil)
+            #expect(!OAuthPKCEAuditor.auditConfiguration(
+                authorizationEndpoint: endpoint, tokenEndpoint: secure, redirectURI: callback, pkcePair: pkce
+            ).passed)
+        }
+        #expect(OAuthPKCEAuditor.auditConfiguration(
+            authorizationEndpoint: secure, tokenEndpoint: secure, redirectURI: callback, pkcePair: pkce
+        ).passed)
+    }
+
+    @Test func callbackChecksDoNotBlockLoopbackButRejectUnsupportedRoutes() throws {
+        let endpoint = try #require(URL(string: "https://auth.example.com/authorize?audience=local"))
+        let pkce = OAuthPKCEAuditor.generatePKCEPair()
+        func configuration(_ callback: URL) -> OAuthAuthorizationURLConfig {
+            OAuthAuthorizationURLConfig(authorizationEndpoint: endpoint, clientId: "client",
+                                        redirectURI: callback, scopes: [], state: "verified-state", pkce: pkce)
+        }
+
+        let loopback = try #require(URL(string: "http://127.0.0.1:8080/callback"))
+        let url = try #require(OAuthPKCEAuditor.buildAuthorizationURL(config: configuration(loopback)))
+        #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(
+            URLQueryItem(name: "audience", value: "local")
+        ) == true)
+
+        for value in ["http://example.com/callback", "file:///tmp/callback", "https://example.com/callback#fragment"] {
+            let callback = try #require(URL(string: value))
+            #expect(OAuthPKCEAuditor.buildAuthorizationURL(config: configuration(callback)) == nil)
+            #expect(OAuthPKCEAuditor.buildTokenExchangeRequest(
+                tokenEndpoint: endpoint, clientId: "client", code: "ordinary",
+                redirectURI: callback, codeVerifier: pkce.verifier
+            ) == nil)
+            #expect(OAuthPKCEAuditor.auditConfiguration(
+                authorizationEndpoint: endpoint, tokenEndpoint: endpoint,
+                redirectURI: callback, pkcePair: pkce
+            ).violations.contains { $0.code == "INSECURE_REDIRECT_URI" })
+        }
+    }
+
+    @Test func formEncodedRefreshPreservesLiteralPlusSpacesAndUnicode() throws {
+        let endpoint = try #require(URL(string: "https://auth.example.com/token"))
+        let request = try #require(OAuthPKCEAuditor.buildTokenRefreshRequest(
+            tokenEndpoint: endpoint, clientId: "demo client", refreshToken: "part+two & é"
+        ))
+        let body = try #require(request.httpBody)
+        let text = String(decoding: body, as: UTF8.self)
+        #expect(text.contains("client_id=demo+client"))
+        #expect(text.contains("refresh_token=part%2Btwo+%26+%C3%A9"))
+    }
+
     @Test("formatOAuthAuditReportMarkdown renders markdown summary table")
     func testMarkdownFormatting() {
         let pkce = OAuthPKCEAuditor.generatePKCEPair()
