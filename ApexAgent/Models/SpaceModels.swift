@@ -417,6 +417,63 @@ public final class SpacePage {
     }
 }
 
+// MARK: - Local Workspace Activity
+
+struct SpaceActivityEntry: Identifiable {
+    enum Kind: String {
+        case message = "Message"
+        case reply = "Reply"
+        case pageEdit = "Latest page edit"
+        case pendingProposal = "Pending proposal"
+
+        var icon: String {
+            switch self {
+            case .message: "bubble"
+            case .reply: "arrowshape.turn.up.left"
+            case .pageEdit: "doc.text"
+            case .pendingProposal: "clock.badge"
+            }
+        }
+    }
+
+    let sourceID: UUID
+    let kind: Kind
+    let timestamp: Date
+    let actor: String
+    let subject: String
+    var id: String { "\(kind.rawValue):\(sourceID.uuidString)" }
+
+    @MainActor
+    static func recent(in space: SpaceModel, limit: Int = 30) -> [SpaceActivityEntry] {
+        guard limit > 0 else { return [] }
+
+        var entries = space.channels.flatMap { channel in
+            channel.messages.lazy.filter { !$0.isStreaming }.map { message in
+                SpaceActivityEntry(
+                    sourceID: message.id, kind: message.threadParentId == nil ? .message : .reply,
+                    timestamp: message.timestamp, actor: message.senderName, subject: "#\(channel.name)"
+                )
+            }
+        }
+        entries += space.pages.map { page in
+            SpaceActivityEntry(
+                sourceID: page.id, kind: .pageEdit, timestamp: page.updatedAt,
+                actor: page.lastEditedByName, subject: page.title
+            )
+        }
+        entries += space.proposals.lazy.filter { $0.state == .pending }.map { proposal in
+            SpaceActivityEntry(
+                sourceID: proposal.id, kind: .pendingProposal, timestamp: proposal.createdAt,
+                actor: proposal.authorName, subject: proposal.pageTitle
+            )
+        }
+
+        return Array(entries.sorted {
+            $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp
+        }.prefix(limit))
+    }
+}
+
 // MARK: - Space Page Proposal (Human-in-the-Loop Diff Staging)
 
 @Model

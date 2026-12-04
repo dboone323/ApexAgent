@@ -1,6 +1,7 @@
 import XCTest
 import Foundation
 import Network
+import SwiftData
 @testable import ApexAgentCore
 
 // MARK: - A2AProtocolTests: Real Functional Tests for A2A v1.0 + Peer Discovery + Debate
@@ -72,6 +73,34 @@ final class A2AProtocolTests: XCTestCase {
         XCTAssertFalse(card.url.isEmpty, "Agent card URL must not be empty")
         XCTAssertEqual(card.defaultInputModes, ["text"])
         XCTAssertEqual(card.defaultOutputModes, ["text"])
+    }
+
+    func testPublicAgentCardExcludesLocalBotMetadata() throws {
+        let container = try ModelContainer(
+            for: Schema([BotProfile.self, BotMemoryEntry.self, Conversation.self, Message.self]),
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        let bot = BotProfile(
+            name: "Private planning assistant", title: "Internal",
+            descriptionText: "Local-only project description", avatarName: "person.fill"
+        )
+        container.mainContext.insert(bot)
+        try container.mainContext.save()
+
+        let manager = BotManager(modelContext: container.mainContext)
+        XCTAssertTrue(manager.allBots.contains { $0.id == bot.id })
+        let server = A2AServer()
+        server.botManager = manager
+
+        let data = try JSONEncoder().encode(server.buildAgentCard())
+        let card = try JSONDecoder().decode(A2AAgentCard.self, from: data)
+        XCTAssertEqual(card.name, "ApexAgent")
+        XCTAssertEqual(card.defaultInputModes, ["text"])
+        XCTAssertTrue(card.skills.isEmpty)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(text.contains(bot.id.uuidString))
+        XCTAssertFalse(text.contains(bot.name))
+        XCTAssertFalse(text.contains(bot.descriptionText))
     }
 
     // MARK: - A2A JSON-RPC Request/Response

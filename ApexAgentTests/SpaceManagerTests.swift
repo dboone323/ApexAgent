@@ -22,6 +22,80 @@ final class SpaceManagerTests: XCTestCase {
         return try ModelContainer(for: schema, configurations: [config])
     }
 
+    func testLocalActivityUsesOnlySavedSpaceRecordsWithoutStreamingOrReviewedItems() throws {
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let container = try ModelContainer(
+            for: schema, configurations: [.init(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let context = ModelContext(container)
+        let active = SpaceModel(name: "Shipping")
+        let other = SpaceModel(name: "Private other Space")
+        let channel = SpaceChannel(name: "General")
+        let otherChannel = SpaceChannel(name: "Separate")
+        for space in [active, other] { context.insert(space) }
+        for currentChannel in [channel, otherChannel] { context.insert(currentChannel) }
+        channel.space = active
+        otherChannel.space = other
+
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        func message(_ name: String, at seconds: TimeInterval, in channel: SpaceChannel,
+                     replyingTo parent: UUID? = nil, streaming: Bool = false) -> SpaceMessage {
+            let item = SpaceMessage(
+                senderParticipantId: UUID(), senderName: name, senderHandle: "member",
+                senderKind: parent == nil ? .human : .bot, content: "Not listed in Activity",
+                timestamp: start.addingTimeInterval(seconds), threadParentId: parent, isStreaming: streaming
+            )
+            context.insert(item)
+            item.channel = channel
+            return item
+        }
+
+        let original = message("Recorded human", at: 1, in: channel)
+        let reply = message("Recorded agent", at: 2, in: channel, replyingTo: original.id)
+        let streaming = message("Still working", at: 60, in: channel, streaming: true)
+        let hidden = message("Other Space member", at: 70, in: otherChannel)
+        let page = SpacePage(title: "Runbook", markdownBody: "Private body", lastEditedByName: "Recorded editor")
+        context.insert(page)
+        page.space = active
+        page.updatedAt = start.addingTimeInterval(3)
+        let pending = SpacePageProposal(
+            pageId: page.id, pageTitle: page.title, authorName: "Recorded proposer",
+            summary: "Pending", originalContent: "", proposedContent: "Private proposal body"
+        )
+        let reviewed = SpacePageProposal(
+            pageId: page.id, pageTitle: page.title, authorName: "Different proposer",
+            summary: "Reviewed", originalContent: "", proposedContent: "", state: .approved
+        )
+        for proposal in [pending, reviewed] {
+            context.insert(proposal)
+            proposal.space = active
+        }
+        pending.createdAt = start.addingTimeInterval(4)
+        reviewed.createdAt = start.addingTimeInterval(100)
+
+        try context.save()
+        let activeID = active.id
+        let readback = ModelContext(container)
+        let restored = try XCTUnwrap(
+            readback.fetch(FetchDescriptor<SpaceModel>()).first { $0.id == activeID }
+        )
+        let entries = SpaceActivityEntry.recent(in: restored)
+        XCTAssertEqual(entries.map(\.sourceID), [pending.id, page.id, reply.id, original.id])
+        XCTAssertEqual(entries.map(\.kind.rawValue), ["Pending proposal", "Latest page edit", "Reply", "Message"])
+        XCTAssertEqual(entries.map(\.actor), ["Recorded proposer", "Recorded editor", "Recorded agent", "Recorded human"])
+        XCTAssertEqual(entries.map(\.subject), ["Runbook", "Runbook", "#general", "#general"])
+        XCTAssertFalse(entries.contains { [streaming.id, hidden.id, reviewed.id].contains($0.sourceID) })
+        XCTAssertEqual(SpaceActivityEntry.recent(in: restored, limit: 1).map(\.sourceID), [pending.id])
+        XCTAssertTrue(SpaceActivityEntry.recent(in: restored, limit: 0).isEmpty)
+        XCTAssertEqual(SpaceActivityEntry.recent(in: other).map(\.sourceID), [hidden.id])
+
+        let host = ViewHost.hostWithHandle(SpaceActivityInspectorView(space: restored))
+        defer { host.window.close() }
+        XCTAssertTrue(host.hosting.window === host.window)
+        XCTAssertGreaterThan(host.hosting.fittingSize.height, 0)
+    }
+
     func testSpaceSeedingAndParticipantSync() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)

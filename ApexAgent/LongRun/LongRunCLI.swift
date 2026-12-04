@@ -34,6 +34,8 @@ public enum LongRunCLI {
             return await handleStatus(arguments: subArgs)
         case "list":
             return await handleList(arguments: subArgs)
+        case "audit":
+            return await handleAudit(arguments: subArgs)
         case "recover":
             return await handleRecover(arguments: subArgs)
         case "verify":
@@ -58,6 +60,7 @@ public enum LongRunCLI {
           interrupt   Cleanly interrupt a long run mid-task
           status      Show status and checkpoint details of a run
           list        List all long runs in the durable store
+          audit       Read checkpoint states without recovering or starting runs
           recover     Discover and recover crashed or unclosed runs
           verify      Execute live verification test matrix (Issue #77)
 
@@ -215,6 +218,25 @@ public enum LongRunCLI {
             printOut("| `\(r.runId.uuidString.prefix(8))...` | \(r.spec.name) | \(r.status.badge) | \(r.completedStepIds.count)/\(r.spec.steps.count) | `\(r.sequenceNumber)` | `\(r.savedAt)` |")
         }
         return 0
+    }
+
+    private static func handleAudit(arguments: [String]) async -> Int32 {
+        guard arguments.isEmpty else {
+            printErr("Usage: ApexAgent longrun audit")
+            return 64
+        }
+        do {
+            let report = try await LongRunCheckpointStore.shared.audit()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            let json = try encoder.encode(report)
+            printOut(String(decoding: json, as: UTF8.self))
+            return report.readComplete ? 0 : 65
+        } catch {
+            printErr("Unable to audit the long-run checkpoint directory.")
+            return 74
+        }
     }
 
     private static func handleRecover(arguments: [String]) async -> Int32 {

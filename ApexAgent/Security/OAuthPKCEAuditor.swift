@@ -92,14 +92,11 @@ public enum OAuthPKCEAuditor {
     /// Generates a cryptographically secure random verifier and Base64URL-encoded SHA-256 challenge.
     public static func generatePKCEPair(verifierLength: Int = 64) -> PKCEPair {
         let clampedLength = max(43, min(128, verifierLength))
-        var randomBytes = [UInt8](repeating: 0, count: clampedLength)
-        _ = SecRandomCopyBytes(kSecRandomDefault, clampedLength, &randomBytes)
-
         let allowedChars = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        var verifier = ""
-        for b in randomBytes {
-            verifier.append(allowedChars[Int(b) % allowedChars.count])
-        }
+        var random = SystemRandomNumberGenerator()
+        let verifier = String((0..<clampedLength).map { _ in
+            allowedChars[Int.random(in: allowedChars.indices, using: &random)]
+        })
 
         let digest = SHA256.hash(data: Data(verifier.utf8))
         let challenge = base64URLEncode(Data(digest))
@@ -109,8 +106,7 @@ public enum OAuthPKCEAuditor {
 
     /// Verifies that code challenge matches Base64URL(SHA256(verifier)).
     public static func verifyPKCEChallenge(verifier: String, challenge: String) -> Bool {
-        guard !verifier.isEmpty, !challenge.isEmpty else { return false }
-        guard verifier.count >= 43 && verifier.count <= 128 else { return false }
+        guard !challenge.isEmpty, isValidVerifier(verifier) else { return false }
 
         let digest = SHA256.hash(data: Data(verifier.utf8))
         let computed = base64URLEncode(Data(digest))
@@ -120,7 +116,12 @@ public enum OAuthPKCEAuditor {
     // MARK: - Authorization URL Builder
 
     public static func buildAuthorizationURL(config: OAuthAuthorizationURLConfig) -> URL? {
-        guard var components = URLComponents(url: config.authorizationEndpoint, resolvingAgainstBaseURL: false) else {
+        guard isSecureEndpoint(config.authorizationEndpoint), isAllowedRedirect(config.redirectURI),
+              !config.clientId.isEmpty, !config.state.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              config.pkce.method == "S256",
+              verifyPKCEChallenge(verifier: config.pkce.verifier, challenge: config.pkce.challenge),
+              var components = URLComponents(url: config.authorizationEndpoint, resolvingAgainstBaseURL: false)
+        else {
             return nil
         }
 
@@ -136,7 +137,10 @@ public enum OAuthPKCEAuditor {
             items.append(URLQueryItem(name: "scope", value: config.scopes.joined(separator: " ")))
         }
 
-        components.queryItems = items
+        let configuredItems = components.queryItems ?? []
+        let managedNames = Set(items.map { $0.name.lowercased() }).union(["scope"])
+        guard !configuredItems.contains(where: { managedNames.contains($0.name.lowercased()) }) else { return nil }
+        components.queryItems = configuredItems + items
         return components.url
     }
 
@@ -149,22 +153,21 @@ public enum OAuthPKCEAuditor {
         redirectURI: URL,
         codeVerifier: String
     ) -> URLRequest? {
+        guard isSecureEndpoint(tokenEndpoint), isAllowedRedirect(redirectURI), isValidVerifier(codeVerifier),
+              !code.isEmpty, !clientId.isEmpty else { return nil }
         var req = URLRequest(url: tokenEndpoint)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("ApexAgent/1.0", forHTTPHeaderField: "User-Agent")
 
-        var bodyComponents = URLComponents()
-        bodyComponents.queryItems = [
+        req.httpBody = formEncoded([
             URLQueryItem(name: "grant_type", value: "authorization_code"),
             URLQueryItem(name: "client_id", value: clientId),
             URLQueryItem(name: "code", value: code),
             URLQueryItem(name: "redirect_uri", value: redirectURI.absoluteString),
             URLQueryItem(name: "code_verifier", value: codeVerifier)
-        ]
-
-        req.httpBody = bodyComponents.percentEncodedQuery?.data(using: .utf8)
+        ])
         return req
     }
 
@@ -173,20 +176,18 @@ public enum OAuthPKCEAuditor {
         clientId: String,
         refreshToken: String
     ) -> URLRequest? {
+        guard isSecureEndpoint(tokenEndpoint), !refreshToken.isEmpty, !clientId.isEmpty else { return nil }
         var req = URLRequest(url: tokenEndpoint)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("ApexAgent/1.0", forHTTPHeaderField: "User-Agent")
 
-        var bodyComponents = URLComponents()
-        bodyComponents.queryItems = [
+        req.httpBody = formEncoded([
             URLQueryItem(name: "grant_type", value: "refresh_token"),
             URLQueryItem(name: "client_id", value: clientId),
             URLQueryItem(name: "refresh_token", value: refreshToken)
-        ]
-
-        req.httpBody = bodyComponents.percentEncodedQuery?.data(using: .utf8)
+        ])
         return req
     }
 
@@ -200,12 +201,8 @@ public enum OAuthPKCEAuditor {
     ) -> OAuthAuditReport {
         var violations: [OAuthAuditViolation] = []
 
-        // 1. HTTPS validation for endpoints
-        let authScheme = authorizationEndpoint.scheme?.lowercased() ?? ""
-        let authHost = authorizationEndpoint.host?.lowercased() ?? ""
-        let isAuthLocal = (authHost == "localhost" || authHost == "127.0.0.1")
-
-        if authScheme != "https" && !isAuthLocal {
+        // Use the same endpoint requirements as the request builders.
+        if !isSecureEndpoint(authorizationEndpoint) {
             violations.append(OAuthAuditViolation(
                 code: "INSECURE_AUTHORIZATION_ENDPOINT",
                 message: "Authorization endpoint must use HTTPS transport security.",
@@ -213,11 +210,7 @@ public enum OAuthPKCEAuditor {
             ))
         }
 
-        let tokenScheme = tokenEndpoint.scheme?.lowercased() ?? ""
-        let tokenHost = tokenEndpoint.host?.lowercased() ?? ""
-        let isTokenLocal = (tokenHost == "localhost" || tokenHost == "127.0.0.1")
-
-        if tokenScheme != "https" && !isTokenLocal {
+        if !isSecureEndpoint(tokenEndpoint) {
             violations.append(OAuthAuditViolation(
                 code: "INSECURE_TOKEN_ENDPOINT",
                 message: "Token endpoint must use HTTPS transport security.",
@@ -226,14 +219,10 @@ public enum OAuthPKCEAuditor {
         }
 
         // 2. Redirect URI validation
-        let redScheme = redirectURI.scheme?.lowercased() ?? ""
-        let isLoopbackRedirect = (redirectURI.host == "localhost" || redirectURI.host == "127.0.0.1")
-        let isCustomScheme = !redScheme.hasPrefix("http") && !redScheme.isEmpty
-
-        if !isLoopbackRedirect && redScheme != "https" && !isCustomScheme {
+        if !isAllowedRedirect(redirectURI) {
             violations.append(OAuthAuditViolation(
                 code: "INSECURE_REDIRECT_URI",
-                message: "Redirect URI must be HTTPS, loopback localhost, or private app custom scheme.",
+                message: "Redirect URI must be HTTPS, HTTP loopback, or use the registered ApexAgent scheme.",
                 isFatal: true
             ))
         }
@@ -269,6 +258,51 @@ public enum OAuthPKCEAuditor {
             isPKCEVerified: isVerified,
             violations: violations
         )
+    }
+
+    private static func isSecureEndpoint(_ url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil, components.fragment == nil
+        else { return false }
+        return true
+    }
+
+    private static func isAllowedRedirect(_ url: URL) -> Bool {
+        if isSecureEndpoint(url) { return true }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              components.user == nil, components.password == nil, components.fragment == nil
+        else { return false }
+        if scheme == "apexagent" {
+            return !(components.host ?? "").isEmpty || !components.path.isEmpty
+        }
+        return scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(
+            components.host?.lowercased() ?? ""
+        )
+    }
+
+    private static func isUnreserved(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 45, 46, 48...57, 65...90, 95, 97...122, 126: true
+        default: false
+        }
+    }
+
+    private static func isValidVerifier(_ verifier: String) -> Bool {
+        (43...128).contains(verifier.utf8.count) && verifier.utf8.allSatisfy(isUnreserved)
+    }
+
+    private static func formEncoded(_ items: [URLQueryItem]) -> Data {
+        func encode(_ value: String) -> String {
+            value.utf8.map { byte in
+                if byte == 32 { return "+" }
+                if isUnreserved(byte) { return String(UnicodeScalar(byte)) }
+                return String(format: "%%%02X", byte)
+            }.joined()
+        }
+        return Data(items.map { "\(encode($0.name))=\(encode($0.value ?? ""))" }.joined(separator: "&").utf8)
     }
 
     // MARK: - Base64URL Encoding Helper

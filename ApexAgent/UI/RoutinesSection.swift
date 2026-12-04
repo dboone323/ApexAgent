@@ -280,7 +280,7 @@ struct RoutineRunRow: View {
                 }
 
                 HStack(spacing: 8) {
-                    Text(run.trigger.rawValue)
+                    Text(run.originLabel)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 
@@ -346,8 +346,11 @@ struct RoutineRunDetailSheet: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(run.routineName)
                                 .font(.title2.bold())
-                            Text("Trigger: \(run.trigger.rawValue) • Status: \(run.status.rawValue.capitalized)")
+                            Text("Configured trigger: \(run.trigger.rawValue) • Status: \(run.status.rawValue.capitalized)")
                                 .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Text("Started by: \(run.originLabel)")
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()

@@ -23,22 +23,28 @@ struct AppleShortcutsTool: Tool {
         var input: String?
     }
 
+    private enum Action: String {
+        case list
+        case run
+    }
+
     func call(arguments: Arguments) async throws -> String {
-        let riskDesc: String? = arguments.action == "run" ? "Running Apple Shortcut '\(arguments.shortcutName ?? "")'" : nil
-        
-        return try await executeWithLogging(arguments: arguments, orchestrator: orchestrator, riskDescription: riskDesc) {
-            
-            if arguments.action == "run" {
-                guard let name = arguments.shortcutName, !name.isEmpty else {
-                    return "ERROR: shortcutName is required for 'run' action."
-                }
+        guard let action = Action(rawValue: arguments.action) else {
+            return "ERROR: Unknown Shortcuts action. Use 'list' or 'run'."
+        }
+        if action == .run {
+            guard let name = arguments.shortcutName, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return "ERROR: shortcutName is required for 'run' action."
             }
-            
+        }
+        let riskDesc: String? = action == .run ? "Running Apple Shortcut '\(arguments.shortcutName ?? "")'" : nil
+
+        return try await executeWithLogging(arguments: arguments, orchestrator: orchestrator, riskDescription: riskDesc) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
             
-            var args = [arguments.action]
-            if arguments.action == "run", let name = arguments.shortcutName {
+            var args = [action.rawValue]
+            if action == .run, let name = arguments.shortcutName {
                 args.append(name)
                 if let input = arguments.input {
                     args.append(contentsOf: ["--input-type", "text", "--input", input])
@@ -56,7 +62,7 @@ struct AppleShortcutsTool: Tool {
                     let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     let raw = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if raw.isEmpty && arguments.action == "list" {
+                    if raw.isEmpty && action == .list {
                         return "No shortcuts installed or shortcuts service is empty."
                     }
                     return raw.isEmpty ? "(No output)" : raw
