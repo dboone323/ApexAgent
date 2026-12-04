@@ -18,12 +18,8 @@ import FoundationModels
 
 // MARK: - Multi-agent / Meeting Tool
 
-/// Runs `operation` with a hard wall-clock bound.
-///
-/// macOS 27 beta: a real `respond(to:)` round-trip can hang indefinitely, and
-/// `ConveneMeetingTool` fans out to one per participant. Without a bound this
-/// suite wedges the whole test run (observed: >700s, no output). Same racer
-/// pattern already used by `BenchmarkTests`.
+/// Requests cancellation at the deadline. If the native operation ignores
+/// cancellation, Swift Testing's outer time limit still records a real failure.
 func withBound<T: Sendable>(
     seconds: Int,
     _ operation: @escaping @Sendable () async throws -> T
@@ -58,29 +54,11 @@ struct AgentIntelligenceTests {
             participants: ["linter", "uiDesigner", "planner"]
         )
 
-        do {
-            let result = try await withBound(seconds: 40) {
-                try await tool.call(arguments: arguments)
-            }
-            #expect(!result.isEmpty, "ConveneMeetingTool should return a non-empty result")
-            // When the model is available the result contains a transcript header
-            #expect(
-                result.contains("Debate Transcript") || result.contains("ERROR"),
-                "Result should be a consensus transcript or a structured error. Got: \(result)"
-            )
-        } catch is CancellationError {
-            // The contract here is that the tool's invocation path runs, not that
-            // the on-device model is fast. On macOS 27 beta `respond(to:)` can
-            // exceed any sane bound; that is an environment condition, so report
-            // it as a known issue rather than failing the suite.
-            withKnownIssue("macOS 27 beta respond(to:) regression: ConveneMeetingTool exceeded 40s", isIntermittent: true) {
-                Issue.record("ConveneMeetingTool timed out after 40s")
-            }
-        } catch {
-            // Model unavailable (entitlement / PCC absent) — expected in CI
-            // Just confirm the error is non-nil to satisfy the real-code rule
-            #expect(error.localizedDescription.isEmpty == false)
+        let result = try await withBound(seconds: 40) {
+            try await tool.call(arguments: arguments)
         }
+        #expect(result.contains("Debate Transcript"), "The real meeting tool must produce a transcript.")
+        #expect(result.contains("- Planner:"), "The report must account for the requested planner.")
     }
 
     /// Verifies DelegateTaskTool reaches a real sub-agent session or reports a
@@ -96,17 +74,15 @@ struct AgentIntelligenceTests {
             taskDescription: "Explain strict concurrency in Swift 6"
         )
         
-        do {
-            let result = try await withBound(seconds: 40) {
-                try await tool.call(arguments: arguments)
-            }
-            #expect(!result.isEmpty, "DelegateTaskTool should return a non-empty result")
-            #expect(!result.contains("Mock delegation response"), "DelegateTaskTool must not use a mock response")
-        } catch is CancellationError {
-            withKnownIssue("macOS 27 beta respond(to:) regression: DelegateTaskTool exceeded 40s", isIntermittent: true) {
-                Issue.record("DelegateTaskTool timed out after 40s")
-            }
+        let result = try await withBound(seconds: 40) {
+            try await tool.call(arguments: arguments)
         }
+        let hasTerminalTrace = orchestrator.coordinationTraces.contains {
+            $0.action == "delegate_task" && $0.details.contains(arguments.taskDescription)
+        }
+        #expect(!result.isEmpty)
+        #expect(hasTerminalTrace || result.hasPrefix("Refused:"),
+                "A real delegation must produce a terminal trace or a governance refusal.")
     }
 }
 

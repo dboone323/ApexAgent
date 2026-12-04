@@ -1,4 +1,6 @@
+import Darwin
 import Testing
+import FoundationModels
 import Foundation
 import AppIntents
 @testable import ApexAgentCore
@@ -25,35 +27,42 @@ struct ApexAgentIntentsTests {
         }
     }
 
-    @Test("SummarizeTextIntent fallback value returns default when output is empty")
-    func testSummarizeFallbackValue() {
-        let emptyOutput = ""
-        let result = emptyOutput.isEmpty ? "No summary produced." : emptyOutput
-        #expect(result == "No summary produced.")
-
-        let validOutput = "• Bullet 1\n• Bullet 2\n• Bullet 3"
-        let validResult = validOutput.isEmpty ? "No summary produced." : validOutput
-        #expect(validResult == validOutput)
+    private func withExecutable<T>(
+        _ program: String,
+        _ operation: (URL) async throws -> T
+    ) async throws -> T {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("command")
+        try ("#!/bin/sh\n" + program).write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        return try await operation(file)
     }
 
-    @Test("FMIntentSupport command args construction")
-    func testFMIntentSupportArgsConstruction() {
-        let model = "system"
-        let prompt = "Explain quantum computing"
-        let instructions = "Be concise"
-
-        var args = ["respond", "--model", model, "--stream"]
-        if !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            args += ["--instructions", instructions]
+    @Test("SummarizeTextIntent returns the empty-output fallback through perform")
+    func testSummarizeFallbackValue() async throws {
+        try await withExecutable("exit 0") { executable in
+            try await FMIntentSupport.$executableURL.withValue(executable) {
+                let intent = SummarizeTextIntent()
+                intent.text = "A real request whose subprocess returns no response."
+                let result = try await intent.perform()
+                #expect(result.value == "No summary produced.")
+            }
         }
-        args.append(prompt)
+    }
 
-        #expect(args.contains("respond"))
-        #expect(args.contains("--model"))
-        #expect(args.contains("system"))
-        #expect(args.contains("--instructions"))
-        #expect(args.contains("Be concise"))
-        #expect(args.last == prompt)
+    @Test("FMIntentSupport passes literal arguments to the actual subprocess")
+    func testFMIntentSupportArgsConstruction() async throws {
+        try await withExecutable("printf '%s\\n' \"$@\"") { executable in
+            try await FMIntentSupport.$executableURL.withValue(executable) {
+                let prompt = "Explain quantum computing"
+                let result = try await FMIntentSupport.runFM(prompt: prompt, instructions: "Be concise")
+                #expect(result.split(separator: "\n").map(String.init) ==
+                        ["respond", "--model", "system", "--stream", "--instructions", "Be concise", prompt])
+            }
+        }
     }
 
     // ── Real Framework Integration Tests (Issue #119) ──
@@ -71,60 +80,120 @@ struct ApexAgentIntentsTests {
         #expect(intent.text == "Real input text for summarization.")
     }
 
-    @Test("FMIntentSupport runFM executes real CLI and propagates exit error when model is unavailable")
-    func testFMIntentSupportRealExecution() async {
-        do {
-            _ = try await FMIntentSupport.runFM(
-                prompt: "Say OK",
-                instructions: "Be brief",
-                model: "system"
-            )
-            #expect(true)
-        } catch let error as NSError {
-            #expect(error.domain == "FMIntentSupport")
-            #expect(error.code == -2 || error.code == -1)
-            #expect(error.localizedDescription.contains("fm exited") || error.localizedDescription.contains("fm CLI not found"))
+    @Test("FMIntentSupport rejects a nonzero exit even after partial output")
+    func testFMIntentSupportRealExecution() async throws {
+        try await withExecutable("printf 'partial output'; exit 7") { executable in
+            await FMIntentSupport.$executableURL.withValue(executable) {
+                do {
+                    _ = try await FMIntentSupport.runFM(prompt: "Check exit status")
+                    Issue.record("A failed process was accepted.")
+                } catch let error as FMIntentSupport.Failure {
+                    guard case .exited(let status) = error else {
+                        Issue.record("Wrong process error: \(error)")
+                        return
+                    }
+                    #expect(status == 7 << 8)
+                    #expect((error as NSError).domain == "FMIntentSupport")
+                } catch {
+                    Issue.record("Unexpected error: \(error)")
+                }
+            }
         }
     }
 
-    @Test("FMIntentSupport runFM executes without instructions parameter")
-    func testFMIntentSupportWithoutInstructions() async {
-        do {
-            _ = try await FMIntentSupport.runFM(prompt: "Ping")
-            #expect(true)
-        } catch let error as NSError {
-            #expect(error.domain == "FMIntentSupport")
-            #expect(error.code == -2 || error.code == -1)
+    @Test("FMIntentSupport omits the instructions flag for a blank value")
+    func testFMIntentSupportWithoutInstructions() async throws {
+        try await withExecutable("printf '%s\\n' \"$@\"") { executable in
+            try await FMIntentSupport.$executableURL.withValue(executable) {
+                let result = try await FMIntentSupport.runFM(prompt: "Ping")
+                #expect(result.split(separator: "\n").map(String.init) ==
+                        ["respond", "--model", "system", "--stream", "Ping"])
+            }
         }
     }
 
     @Test("FMIntentSupport handles task cancellation")
-    func testFMIntentSupportCancellation() async {
-        let task = Task {
-            try await FMIntentSupport.runFM(prompt: "Long running prompt")
-        }
-        task.cancel()
-        do {
-            _ = try await task.value
-        } catch {
-            #expect(error is CancellationError || (error as NSError).domain == "FMIntentSupport")
+    func testFMIntentSupportCancellation() async throws {
+        try await withExecutable("while :; do :; done") { executable in
+            let task = Task {
+                try await FMIntentSupport.$executableURL.withValue(executable) {
+                    try await FMIntentSupport.runFM(prompt: "Cancel the command")
+                }
+            }
+            task.cancel()
+            do {
+                _ = try await task.value
+                Issue.record("Cancellation was ignored.")
+            } catch is CancellationError {
+                // The actual cancelled call must propagate cancellation, not a model failure.
+            }
         }
     }
 
-    @Test("SummarizeTextIntent perform exercises real intent logic and invokes FMIntentSupport")
-    func testSummarizeTextIntentPerform() async {
+    @Test("SummarizeTextIntent perform passes the document through the real subprocess boundary")
+    func testSummarizeTextIntentPerform() async throws {
+        let input = "ApexAgent integrates on-device Foundation Models with AppIntents."
         let intent = SummarizeTextIntent()
-        intent.text = "ApexAgent integrates on-device Foundation Models with AppIntents."
-        do {
-            _ = try await intent.perform()
-            #expect(true)
-        } catch let error as NSError {
-            #expect(error.domain == "FMIntentSupport")
-            #expect(error.code == -2 || error.code == -1)
-            #expect(error.localizedDescription.contains("fm exited") || error.localizedDescription.contains("fm CLI not found"))
-        } catch {
-            Issue.record("Unexpected error: \(error)")
+        intent.text = input
+        let script = """
+        [ "$1" = respond ] && [ "$2" = --model ] && [ "$3" = system ] &&
+        [ "$4" = --stream ] && [ "$5" = --instructions ] || exit 17
+        case "$6" in *"sourceText"*"document data"*) ;; *) exit 18 ;; esac
+        printf '%s' "$7"
+        """
+        try await withExecutable(script) { executable in
+            try await FMIntentSupport.$executableURL.withValue(executable) {
+                let result = try await intent.perform()
+                let value = try #require(result.value)
+                let document = try JSONDecoder().decode([String: String].self, from: Data(value.utf8))
+                #expect(document == ["sourceText": input])
+            }
+            let missing = executable.deletingLastPathComponent().appendingPathComponent("absent")
+            await FMIntentSupport.$executableURL.withValue(missing) {
+                do {
+                    _ = try await intent.perform()
+                    Issue.record("An unavailable executable was accepted.")
+                } catch FMIntentSupport.Failure.unavailable {
+                    // This is a real filesystem absence, not a simulated model response.
+                } catch {
+                    Issue.record("Unexpected unavailable-path error: \(error)")
+                }
+            }
         }
+    }
+
+    @Test("FMIntentSupport force-stops and reaps a real child that ignores termination")
+    func testFMIntentSupportKillsHungProcess() async throws {
+        try await withExecutable("trap '' TERM; printf '%s' \"$$\" > \"$5\"; while :; do :; done") { executable in
+            let pidFile = executable.deletingLastPathComponent().appendingPathComponent("child-pid")
+            let clock = ContinuousClock()
+            let start = clock.now
+            await FMIntentSupport.$executableURL.withValue(executable) {
+                do {
+                    _ = try await FMIntentSupport.runFM(prompt: pidFile.path, timeoutSeconds: 1)
+                    Issue.record("A hung process was accepted.")
+                } catch FMIntentSupport.Failure.timeout {
+                    #expect(clock.now - start < .seconds(3))
+                } catch {
+                    Issue.record("Unexpected timeout-path error: \(error)")
+                }
+            }
+            let pid = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8)))
+            #expect(pid > 0)
+            var status: Int32 = 0
+            let reaped = waitpid(pid, &status, WNOHANG) == -1 && errno == ECHILD
+            #expect(reaped, "The helper must reap the exact child rather than leave it running.")
+        }
+    }
+
+    @Test("Real on-device fm smoke",
+          .enabled("Requires executable /usr/bin/fm and available Apple Intelligence model assets") {
+              FileManager.default.isExecutableFile(atPath: "/usr/bin/fm")
+                  && SystemLanguageModel.default.availability == .available
+          })
+    func testFMIntentSupportLiveOnDeviceSmoke() async throws {
+        let result = try await FMIntentSupport.runFM(prompt: "Reply with the word READY.", timeoutSeconds: 15)
+        #expect(result.localizedCaseInsensitiveContains("ready"))
     }
 
     @Test("AFMCallSerializer enforces strict mutual exclusion under concurrent contention")
