@@ -4,6 +4,39 @@ import XCTest
 @MainActor
 final class AgentAuditLoggerTests: XCTestCase {
 
+    func testDiskVerificationRequiresLatestObservedRecord() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-verification-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let file = directory.appendingPathComponent("audit.jsonl")
+        let logger = AgentAuditLogger(customFileURL: file)
+        let neverWritten = await logger.verifyFileIntegrity()
+        XCTAssertTrue(neverWritten.isValid)
+        XCTAssertEqual(neverWritten.totalRecords, 0)
+
+        await logger.logEvent(botId: "test", botName: "Test", eventType: "audit", actionName: "first",
+                              payloadSummary: "First completed operation", status: "success")
+        let firstWrite = try Data(contentsOf: file)
+        await logger.logEvent(botId: "test", botName: "Test", eventType: "audit", actionName: "second",
+                              payloadSummary: "Second completed operation", status: "success")
+        let complete = await logger.verifyFileIntegrity()
+        XCTAssertTrue(complete.isValid)
+        XCTAssertEqual(complete.totalRecords, 2)
+
+        try firstWrite.write(to: file, options: .atomic)
+        let incomplete = await logger.verifyFileIntegrity()
+        XCTAssertFalse(incomplete.isValid)
+        XCTAssertEqual(incomplete.totalRecords, 1)
+        XCTAssertEqual(incomplete.tamperedLine, 1)
+
+        try FileManager.default.moveItem(at: file, to: directory.appendingPathComponent("archived.jsonl"))
+        let missing = await logger.verifyFileIntegrity()
+        XCTAssertFalse(missing.isValid)
+        XCTAssertEqual(missing.totalRecords, 0)
+    }
+
     func testCryptographicAuditChainAndTamperVerification() async throws {
         let tempURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("test_audit_\(UUID().uuidString).jsonl")
         let logger = AgentAuditLogger(customFileURL: tempURL)

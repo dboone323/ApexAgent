@@ -120,7 +120,7 @@ public actor AgentAuditLogger {
     public static func verifyRecordSequenceIntegrity(_ records: [AgentAuditRecord]) -> (isValid: Bool, invalidIndex: Int?) {
         var expectedPrev = "GENESIS_HASH_APEX_AGENT_0000"
         for (index, record) in records.enumerated() {
-            if record.previousHash != expectedPrev {
+            if record.sequenceNumber != UInt64(index) + 1 || record.previousHash != expectedPrev {
                 return (false, index)
             }
             
@@ -136,11 +136,17 @@ public actor AgentAuditLogger {
         return (true, nil)
     }
 
-    /// Verifies cryptographic integrity of the on-disk JSONL log file, detecting any manual file tampering or truncation.
+    /// Verifies the saved chain and compares it with the latest record this
+    /// logger observed. Missing or unreadable evidence cannot verify prior
+    /// writes. A fresh logger has no independent anchor for historical tails.
     public func verifyFileIntegrity() -> (isValid: Bool, totalRecords: Int, tamperedLine: Int?) {
-        guard FileManager.default.fileExists(atPath: logFileURL.path),
-              let content = try? String(contentsOf: logFileURL, encoding: .utf8) else {
-            return (true, 0, nil)
+        let content: String
+        do {
+            content = try String(contentsOf: logFileURL, encoding: .utf8)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return (currentSequence == 0, 0, currentSequence == 0 ? nil : 0)
+        } catch {
+            return (false, 0, nil)
         }
         let lines = content.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         var records: [AgentAuditRecord] = []
@@ -152,7 +158,15 @@ public actor AgentAuditLogger {
             records.append(record)
         }
         let result = Self.verifyRecordSequenceIntegrity(records)
-        return (result.isValid, records.count, result.invalidIndex)
+        if !result.isValid { return (false, records.count, result.invalidIndex) }
+        if let expectedLast = inMemoryRecords.last {
+            let index = Int(expectedLast.sequenceNumber - 1)
+            guard records.indices.contains(index) else { return (false, records.count, records.count) }
+            guard records[index].recordHash == expectedLast.recordHash else {
+                return (false, records.count, index)
+            }
+        }
+        return (true, records.count, nil)
     }
 
     public func fetchRecentRecords(limit: Int = 50) -> [AgentAuditRecord] {
