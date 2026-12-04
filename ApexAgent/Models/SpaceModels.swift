@@ -70,6 +70,40 @@ public enum SpacePresenceState: String, Codable, CaseIterable, Sendable {
     case offline = "offline"
 }
 
+/// Roster wording distinguishes saved teammate availability from proof of a live turn.
+enum SpaceTeammatePresence: String {
+    case configured = "Configured"
+    case idle = "Idle"
+    case responding = "Responding"
+    case offline = "Offline"
+    case unverified = "Status unverified"
+
+    @MainActor
+    static func project(
+        _ participant: SpaceParticipant, in space: SpaceModel, runningChannels: [UUID: Bool]
+    ) -> Self {
+        guard space.participants.contains(where: { $0.id == participant.id }),
+              participant.kind.isAgent else { return .unverified }
+        if participant.presenceState == .offline { return .offline }
+        guard participant.kind == .botProfile else { return .unverified }
+
+        switch participant.presenceState {
+        case .online: return .configured
+        case .idle: return .idle
+        case .offline: return .offline
+        case .generating:
+            // Persisted "generating" is not enough after relaunch. Require live
+            // channel state and a streaming message by this exact participant.
+            let current = space.channels.contains { channel in
+                runningChannels[channel.id] == true && channel.messages.contains {
+                    $0.isStreaming && $0.senderParticipantId == participant.id && $0.senderKind == .bot
+                }
+            }
+            return current ? .responding : .idle
+        }
+    }
+}
+
 public enum SpaceChannelType: String, Codable, CaseIterable, Sendable {
     case chat = "chat"
     case playbookRun = "playbook_run"
