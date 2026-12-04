@@ -162,13 +162,15 @@ public actor TaskWorkspaceManager {
     // MARK: - Workspace Lifecycle
 
     /// Creates an isolated workspace for a given task.
-    /// Supports real git worktrees, ephemeral directories, or microVM sandboxes.
+    /// Creates real git worktrees or ephemeral directories. VM requests require
+    /// a live guest backend; a host directory never substitutes for one.
     public func createWorkspace(
         taskID: String,
         baseDirectory: String? = nil,
         isolationType: TaskIsolationType = .worktree(branch: nil),
         retentionPolicy: TaskWorkspaceRetentionPolicy = .cleanupAlways
     ) async throws -> TaskWorkspace {
+        guard isolationType != .microVM else { throw TaskWorkspaceError.microVMUnavailable }
         let sanitizedID = taskID
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: " ", with: "-")
@@ -219,7 +221,7 @@ public actor TaskWorkspaceManager {
             try createIsolatedDirectory(at: workspaceURL, copyingFrom: nil)
 
         case .microVM:
-            try createIsolatedDirectory(at: workspaceURL, copyingFrom: nil)
+            throw TaskWorkspaceError.microVMUnavailable
         }
 
         let workspace = TaskWorkspace(
