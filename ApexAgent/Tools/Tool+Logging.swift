@@ -92,8 +92,12 @@ extension Tool {
             }
         }
 
-        // Set status to running once approved
+        // Observe actual approved execution, not requested or denied calls.
         await orchestrator.orchestrator.updateToolStatus(name: toolName, status: .running)
+        let lifecycle = ToolLifecycleObservation(toolName: toolName)
+        lifecycle.recordStart()
+        var lifecycleOutcome = ToolLifecycleObservation.Outcome.failed
+        defer { lifecycle.recordEnd(Task.isCancelled ? .cancelled : lifecycleOutcome) }
 
         do {
             var result = try await body()
@@ -129,6 +133,7 @@ extension Tool {
                 return result
             }
 
+            lifecycleOutcome = .succeeded
             await orchestrator.orchestrator.logToolEnd(name: toolName, result: result, status: .success)
             await AgentAuditLog.shared.record(toolName: toolName, arguments: argsString, wasConfirmed: needsConfirm, status: "success")
             if !ToolTraceScope.isTraced {
@@ -136,6 +141,7 @@ extension Tool {
             }
             return result
         } catch {
+            if error is CancellationError { lifecycleOutcome = .cancelled }
             let errorMsg = SecretRedactor.redact(text: "ERROR: \(error.localizedDescription)")
             await orchestrator.orchestrator.logToolEnd(name: toolName, result: errorMsg, status: .failed(error.localizedDescription))
             await AgentAuditLog.shared.record(toolName: toolName, arguments: argsString, wasConfirmed: needsConfirm, status: "failed")
@@ -144,6 +150,39 @@ extension Tool {
             }
             return errorMsg
         }
+    }
+}
+
+/// Local observation only. No arguments, results, paths, commands, or approvals
+/// are given to a listener, and observing a tool does not cause another action.
+enum ToolLifecycleObservationScope {
+    @TaskLocal static var traceBus: TraceBus?
+}
+
+private struct ToolLifecycleObservation {
+    enum Outcome: String { case succeeded, failed, cancelled }
+
+    private let callId = UUID()
+    private let toolName: String
+    private let bus: TraceBus
+
+    init(toolName: String) {
+        self.toolName = SecretRedactor.redact(text: String(toolName.prefix(100)))
+        self.bus = ToolLifecycleObservationScope.traceBus ?? .shared
+    }
+
+    func recordStart() {
+        bus.append(TraceEvent(
+            source: "ToolLifecycle", operation: "before_execution", detail: toolName,
+            metadata: ["callId": callId.uuidString]
+        ))
+    }
+
+    func recordEnd(_ outcome: Outcome) {
+        bus.append(TraceEvent(
+            source: "ToolLifecycle", operation: "after_execution", detail: toolName,
+            metadata: ["callId": callId.uuidString, "outcome": outcome.rawValue]
+        ))
     }
 }
 
