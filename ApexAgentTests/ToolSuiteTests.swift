@@ -72,6 +72,45 @@ import SharedModels
     }
     
     @MainActor
+    @Test func actualFileReadEmitsPairedLocalMetadataWithoutContents() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let body = "A plain local file for the lifecycle test."
+        try Data(body.utf8).write(to: url)
+        let bus = TraceBus()
+        let tool = FileReadTool(orchestrator: orchestrator)
+        let result = try await ToolLifecycleObservationScope.$traceBus.withValue(bus) {
+            try await tool.call(arguments: FileReadTool.Arguments(path: url.path))
+        }
+        #expect(result.contains(body))
+        let events = bus.recentEvents()
+        #expect(events.map(\.operation) == ["before_execution", "after_execution"])
+        let start = try #require(events.first)
+        let finish = try #require(events.last)
+        #expect(start.detail == "read_file")
+        #expect(finish.detail == start.detail)
+        let callId = try #require(start.metadata?["callId"])
+        #expect(finish.metadata?["callId"] == callId)
+        #expect(finish.metadata?["outcome"] == "succeeded")
+        let encoded = String(decoding: try JSONEncoder().encode(events), as: UTF8.self)
+        #expect(!encoded.contains(body))
+        #expect(!encoded.contains(url.lastPathComponent))
+    }
+
+    @MainActor
+    @Test func disabledToolDoesNotEmitExecutionLifecycle() async throws {
+        orchestrator.toolCallingMode = .disabled
+        let bus = TraceBus()
+        let tool = FileReadTool(orchestrator: orchestrator)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let result = try await ToolLifecycleObservationScope.$traceBus.withValue(bus) {
+            try await tool.call(arguments: FileReadTool.Arguments(path: path))
+        }
+        #expect(result.contains("Tool calling mode is disabled"))
+        #expect(bus.recentEvents().isEmpty)
+    }
+
+    @MainActor
     @Test func testMemoryTools() async throws {
         let storeTool = StoreMemoryTool(orchestrator: orchestrator)
         let searchTool = SearchMemoryTool(orchestrator: orchestrator)
