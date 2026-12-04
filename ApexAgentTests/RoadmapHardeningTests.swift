@@ -140,6 +140,27 @@ struct RoadmapHardeningTests {
         #expect(browser.dataStore === WKWebsiteDataStore.default())
     }
 
+    @Test @MainActor
+    func testBrowserPrivacyPauseBlocksAccessAndDiscardsTheInMemoryDocument() async throws {
+        let browser = BrowserManager()
+        let page = "data:text/html,%3Cp%3EBenign%20local%20meeting%20notes%3C%2Fp%3E"
+        _ = try await browser.navigate(to: page)
+        #expect(try await browser.scrapePage() == "Benign local meeting notes")
+        let originalStore = browser.dataStore
+
+        browser.pauseAutomation()
+        #expect(browser.isAutomationPaused)
+        #expect(try await browser.scrapePage() == BrowserManager.pausedMessage)
+        #expect(try await browser.extractLinks() == BrowserManager.pausedMessage)
+        #expect(try await browser.navigate(to: page) == BrowserManager.pausedMessage)
+        #expect(browser.dataStore === originalStore)
+
+        browser.resumeAutomation()
+        #expect(!browser.isAutomationPaused)
+        #expect(try await browser.scrapePage().contains("Browser has not been opened yet"))
+        #expect(browser.dataStore === originalStore)
+    }
+
     // MARK: - Registered Tools Count
     @Test("AgentOrchestrator registers all 70 tools in allTools")
     @MainActor
