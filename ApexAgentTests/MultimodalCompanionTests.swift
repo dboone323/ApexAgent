@@ -135,15 +135,21 @@ final class MultimodalCompanionTests: XCTestCase {
         defer { ghost.hideCursor() }
         let clock = ContinuousClock()
 
+        let beforeShow = clock.now
         ghost.showCursor(at: CGPoint(x: 150, y: 150))
+        let afterShow = clock.now
         XCTAssertTrue(ghost.isVisible)
+        let scheduled = try XCTUnwrap(ghost.inactivityDeadline)
+        XCTAssertGreaterThanOrEqual(scheduled, beforeShow.advanced(by: .seconds(2)))
+        XCTAssertLessThanOrEqual(scheduled, afterShow.advanced(by: .seconds(2)))
 
-        // The main actor can deliver the real two-second hide after the test wakes.
-        let deadline = clock.now.advanced(by: .seconds(4))
+        // Measure the real configured deadline separately from main-actor delivery.
+        let deadline = afterShow.advanced(by: .seconds(4))
         while ghost.isVisible && clock.now < deadline {
             try await clock.sleep(for: .milliseconds(20))
         }
         XCTAssertFalse(ghost.isVisible, "Ghost cursor should automatically fade after inactivity")
+        XCTAssertNil(ghost.inactivityDeadline)
     }
 
     func testGhostCursorActivityReplacesPendingInactivityDeadline() async throws {

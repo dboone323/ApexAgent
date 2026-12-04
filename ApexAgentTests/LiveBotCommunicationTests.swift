@@ -37,11 +37,12 @@ struct LiveBotCommunicationTests {
     }
 
     @Test("specialist bot answers a direct hand-off through the live model",
-          .enabled("Requires a live Apple Intelligence session with downloaded on-device assets and APEX_LIVE_BOTS=1") {
+          .enabled("Requires a dedicated live lane (APEX_LIVE_BOTS=1) with on-device Apple Intelligence assets") {
               ProcessInfo.processInfo.environment["APEX_LIVE_BOTS"] == "1"
-                  && SystemLanguageModel.default.availability == .available
           })
     func specialistAnswersDirectHandoff() async throws {
+        try #require(SystemLanguageModel.default.availability == .available,
+                     "The enabled live lane needs a working on-device Apple Intelligence model.")
         let manager = BotManager(orchestrator: AgentOrchestrator(), computer: Computer())
         let writer = manager.createBot(
             name: "Writer",
@@ -59,11 +60,12 @@ struct LiveBotCommunicationTests {
     }
 
     @Test("peer-gated chief hand-off unblocks after approval and gets a reply",
-          .enabled("Requires a live Apple Intelligence session with downloaded on-device assets and APEX_LIVE_BOTS=1") {
+          .enabled("Requires a dedicated live lane (APEX_LIVE_BOTS=1) with on-device Apple Intelligence assets") {
               ProcessInfo.processInfo.environment["APEX_LIVE_BOTS"] == "1"
-                  && SystemLanguageModel.default.availability == .available
           })
     func peerGatedHandoffUnblocksAfterApproval() async throws {
+        try #require(SystemLanguageModel.default.availability == .available,
+                     "The enabled live lane needs a working on-device Apple Intelligence model.")
         let manager = BotManager(orchestrator: AgentOrchestrator(), computer: Computer())
         let chief = manager.createBot(name: "Chief", title: "Coordinator", descriptionText: "Coordinates work.")
         let researcher = manager.createBot(
@@ -96,11 +98,12 @@ struct LiveBotCommunicationTests {
     }
 
     @Test("bot check: specialist agents verify readiness and report status through the live model",
-          .enabled("Requires a live Apple Intelligence session with downloaded on-device assets and APEX_LIVE_BOTS=1") {
+          .enabled("Requires a dedicated live lane (APEX_LIVE_BOTS=1) with on-device Apple Intelligence assets") {
               ProcessInfo.processInfo.environment["APEX_LIVE_BOTS"] == "1"
-                  && SystemLanguageModel.default.availability == .available
           })
     func liveSpecialistBotReadinessCheck() async throws {
+        try #require(SystemLanguageModel.default.availability == .available,
+                     "The enabled live lane needs a working on-device Apple Intelligence model.")
         let orchestrator = AgentOrchestrator()
         let manager = BotManager(orchestrator: orchestrator, computer: Computer())
         let codex = manager.createBot(
