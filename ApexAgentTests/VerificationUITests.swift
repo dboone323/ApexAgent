@@ -66,6 +66,33 @@ final class VerificationUITests: XCTestCase {
         }
     }
 
+    func testLocalMeetingNotesExtractExplicitActionItemsInOrder() throws {
+        let notes = """
+        The team discussed release readiness.
+        - Action: Jamie will write the release notes.
+        Ignore narrative references to a TODO: they are not commitments.
+        * TODO: Check color contrast.
+        • Action item: Confirm the local test receipt.
+        Action:
+        """
+        XCTAssertEqual(try LocalMeetingNotes.actionItems(in: notes), [
+            "Jamie will write the release notes.",
+            "Check color contrast.",
+            "Confirm the local test receipt."
+        ])
+        XCTAssertTrue(try LocalMeetingNotes.actionItems(in: "No commitments were made.").isEmpty)
+    }
+
+    func testLocalMeetingNotesRejectsOverLimitInputRatherThanReturningPartialItems() throws {
+        XCTAssertThrowsError(try LocalMeetingNotes.actionItems(in: String(repeating: "é", count: 32_769))) {
+            XCTAssertEqual($0 as? LocalMeetingNotes.ParseError, .tooLong)
+        }
+        let oversizedList = String(repeating: "Action: Check the result.\n", count: 101)
+        XCTAssertThrowsError(try LocalMeetingNotes.actionItems(in: oversizedList)) {
+            XCTAssertEqual($0 as? LocalMeetingNotes.ParseError, .tooManyItems)
+        }
+    }
+
     // MARK: - Test 1: Artifact List Rendering from Real Run Trace
 
     func test_artifactList_rendersEveryArtifactFromRealRunTrace_withCorrectState() throws {
