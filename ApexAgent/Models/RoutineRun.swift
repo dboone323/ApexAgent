@@ -18,6 +18,16 @@ enum RoutineRunStatus: String, Codable, Sendable {
     var isActive: Bool { self == .queued || self == .running }
 }
 
+enum RoutineRunOrigin: String, Codable, Sendable {
+    case manual = "Run Now"
+    case commandLine = "Command line"
+    case interval = "Interval"
+    case cron = "Cron"
+    case reaction = "Outcome reaction"
+    case message = "Message"
+    case webhook = "Webhook"
+}
+
 /// A snapshot of one routine execution, keyed independently of the Routine so
 /// history survives edits/deletes. Lightweight — not currently backed by
 /// SwiftData (kept as a value type so tests and the UI can share it freely).
@@ -29,6 +39,7 @@ struct RoutineRun: Identifiable, Codable, Equatable, Sendable {
     let prompt: String
     let botId: UUID?
     let trigger: RoutineTrigger
+    let origin: RoutineRunOrigin?
     var status: RoutineRunStatus
     var startedAt: Date
     var finishedAt: Date?
@@ -42,6 +53,7 @@ struct RoutineRun: Identifiable, Codable, Equatable, Sendable {
         prompt: String,
         botId: UUID? = nil,
         trigger: RoutineTrigger = .manual,
+        origin: RoutineRunOrigin? = nil,
         status: RoutineRunStatus = .queued,
         startedAt: Date = Date(),
         finishedAt: Date? = nil,
@@ -54,12 +66,15 @@ struct RoutineRun: Identifiable, Codable, Equatable, Sendable {
         self.prompt = prompt
         self.botId = botId
         self.trigger = trigger
+        self.origin = origin
         self.status = status
         self.startedAt = startedAt
         self.finishedAt = finishedAt
         self.output = output
         self.error = error
     }
+
+    var originLabel: String { origin?.rawValue ?? "Not recorded" }
 
     var duration: TimeInterval? {
         guard let finishedAt else { return nil }
@@ -106,6 +121,7 @@ extension RoutineRun {
         md += "|---|---|\n"
         md += "| Status | \(status.badge) |\n"
         md += "| Trigger | `\(trigger.rawValue)` |\n"
+        md += "| Started by | \(originLabel) |\n"
         md += "| Started | `\(startedAt)` |\n"
         md += "| Duration | `\(formattedDuration)` |\n"
         if let out = output, !out.isEmpty {
