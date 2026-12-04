@@ -131,13 +131,19 @@ final class MultimodalCompanionTests: XCTestCase {
     }
 
     func testGhostCursorInactivityFade() async throws {
-        let ghost = GhostCursorController.shared
+        let ghost = GhostCursorController()
+        defer { ghost.hideCursor() }
+        let clock = ContinuousClock()
+
         ghost.showCursor(at: CGPoint(x: 150, y: 150))
         XCTAssertTrue(ghost.isVisible)
-        
-        // Wait 2.1s for inactivity auto-hide
-        try await Task.sleep(nanoseconds: 2_100_000_000)
-        XCTAssertFalse(ghost.isVisible, "Ghost cursor should automatically fade out after 2 seconds of inactivity")
+
+        // The main actor can deliver the real two-second hide after the test wakes.
+        let deadline = clock.now.advanced(by: .seconds(4))
+        while ghost.isVisible && clock.now < deadline {
+            try await clock.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(ghost.isVisible, "Ghost cursor should automatically fade after inactivity")
     }
 
     func testGhostCursorActivityReplacesPendingInactivityDeadline() async throws {
