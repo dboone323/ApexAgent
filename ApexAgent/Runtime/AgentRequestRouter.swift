@@ -144,7 +144,7 @@ public final class AgentRequestRouter {
         // scaffold whose boilerplate ("delegate", "meeting", teammate @handles)
         // would otherwise read as tool intent on every single turn and inject the
         // coordination pack regardless of what the human actually asked.
-        let effectiveToolCallingMode: AgentToolCallingMode = if request.toolCallingMode == .auto {
+        let requestedToolCallingMode: AgentToolCallingMode = if request.toolCallingMode == .auto {
             IntentToolSelector.shouldEnableTools(
                 for: request.intentText,
                 hasAttachments: !request.attachments.isEmpty
@@ -155,9 +155,14 @@ public final class AgentRequestRouter {
 
         let effectiveAllowedTools: [String]? = Self.resolveEffectiveAllowedTools(
             resolvedContext: resolvedContext,
-            toolCallingMode: effectiveToolCallingMode,
+            toolCallingMode: requestedToolCallingMode,
             intentText: request.intentText,
             isDirectMention: request.isDirectMention
+        )
+        let explicitAccessibilityOnly = IntentToolSelector.requestsAccessibilityOnly(request.intentText)
+        let effectiveToolCallingMode = Self.accessibilityOnlyToolMode(
+            isExplicit: explicitAccessibilityOnly,
+            requested: requestedToolCallingMode, allowedTools: effectiveAllowedTools
         )
 
         // Secrets hygiene: credentials never enter model context (issue #108).
@@ -175,17 +180,22 @@ public final class AgentRequestRouter {
         }
 
         // 3. Build candidate chain
-        let candidates = owningSpaceID != nil
-            ? Self.privateSpaceCandidates(preferred: effectiveProvider ?? .autoPicker)
-            : ModelRegistry.buildCandidateChain(
-            preferred: effectiveProvider,
-            bot: bot,
-            prompt: sanitizedPrompt,
-            history: sanitizedHistory,
-            instructions: sanitizedInstructions,
-            tools: effectiveAllowedTools ?? [],
-            hasAttachments: !request.attachments.isEmpty
-        )
+        let candidates: [ProviderCandidate]
+        if explicitAccessibilityOnly {
+            candidates = Self.accessibilityOnlyCandidates()
+        } else if owningSpaceID != nil {
+            candidates = Self.privateSpaceCandidates(preferred: effectiveProvider ?? .autoPicker)
+        } else {
+            candidates = ModelRegistry.buildCandidateChain(
+                preferred: effectiveProvider,
+                bot: bot,
+                prompt: sanitizedPrompt,
+                history: sanitizedHistory,
+                instructions: sanitizedInstructions,
+                tools: effectiveAllowedTools ?? [],
+                hasAttachments: !request.attachments.isEmpty
+            )
+        }
 
         // 4. Execute with bounded fallback
         let terminalState = await ProviderFallbackExecutor.shared.execute(
@@ -197,6 +207,7 @@ public final class AgentRequestRouter {
             toolCallingMode: effectiveToolCallingMode,
             hostedInstructions: SecretRedactor.redact(text: hostedInstructions),
             privateSpace: owningSpaceID != nil,
+            forceFreshOnDeviceSession: explicitAccessibilityOnly,
             bot: bot,
             session: session,
             allowedTools: effectiveAllowedTools,
@@ -222,6 +233,19 @@ public final class AgentRequestRouter {
         SessionLifecycleManager.shared.unregister(sessionId: request.conversationId)
 
         return terminalState
+    }
+
+    /// A turn explicitly scoped to macOS accessibility uses a fresh on-device
+    /// profile, never an inherited session or a backend that can widen its tool set.
+    static func accessibilityOnlyCandidates() -> [ProviderCandidate] {
+        [ProviderCandidate(provider: .appleOnDevice, reason: "Accessibility-only: on-device", priority: 1)]
+    }
+
+    static func accessibilityOnlyToolMode(
+        isExplicit: Bool, requested: AgentToolCallingMode, allowedTools: [String]?
+    ) -> AgentToolCallingMode {
+        if isExplicit && (allowedTools?.isEmpty ?? true) { return .disabled }
+        return requested
     }
 
     /// Full Space turns contain a private transcript before provider selection;
@@ -257,6 +281,15 @@ public final class AgentRequestRouter {
         intentText: String,
         isDirectMention: Bool
     ) -> [String]? {
+        if IntentToolSelector.requestsAccessibilityOnly(intentText) {
+            guard toolCallingMode != .disabled, !IntentToolSelector.isExplicitlyNoTools(intentText) else { return [] }
+            let configured = resolvedContext.effectiveAllowedTools
+            if !configured.isEmpty {
+                return IntentToolSelector.accessibilityOnly(from: configured)
+            }
+            return IntentToolSelector.selectRelevantToolNames(for: intentText, allSchemas: getParsedSchemas())
+        }
+
         var base: [String]
 
         switch resolvedContext.source {

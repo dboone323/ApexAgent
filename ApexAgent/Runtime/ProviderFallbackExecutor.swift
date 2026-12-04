@@ -46,6 +46,7 @@ public final class ProviderFallbackExecutor {
         toolCallingMode: AgentToolCallingMode = .auto,
         hostedInstructions: String? = nil,
         privateSpace: Bool = false,
+        forceFreshOnDeviceSession: Bool = false,
         bot: BotProfile? = nil,
         session: LanguageModelSession? = nil,
         allowedTools: [String]? = nil,
@@ -56,7 +57,12 @@ public final class ProviderFallbackExecutor {
         onEvent: (@Sendable (RuntimeEvent) -> Void)? = nil,
         onUpdate: (@Sendable (String) -> Void)? = nil
     ) async -> RuntimeTerminalState {
-        let eligible = privateSpace ? candidates.filter { Self.canReceivePrivateContext($0.provider) } : candidates
+        let eligible: [ProviderCandidate]
+        if forceFreshOnDeviceSession {
+            eligible = candidates.filter { $0.provider == .appleOnDevice }
+        } else {
+            eligible = privateSpace ? candidates.filter { Self.canReceivePrivateContext($0.provider) } : candidates
+        }
         let activeCandidates = ModelCircuitBreaker.shared.filterAvailableCandidates(candidates: eligible)
         guard !activeCandidates.isEmpty else {
             return .fallbackExhausted(errors: ["No provider candidates available"])
@@ -88,7 +94,7 @@ public final class ProviderFallbackExecutor {
                 provider: candidate.provider, local: instructions, hosted: hostedInstructions
             )
             let explicitNativeContext = candidate.provider == .appleOnDevice
-                && (privateSpace || (hostedInstructions != nil && attemptInstructions != hostedInstructions))
+                && (forceFreshOnDeviceSession || privateSpace || (hostedInstructions != nil && attemptInstructions != hostedInstructions))
             let attemptSession: LanguageModelSession?
             if explicitNativeContext {
                 let profile = SpecializedAgentProfile(

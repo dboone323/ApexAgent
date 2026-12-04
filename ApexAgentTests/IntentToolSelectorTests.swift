@@ -30,6 +30,17 @@ struct IntentToolSelectorTests {
         ) == true)
     }
 
+    @Test @MainActor func testExplicitAXOnlyUsesRegisteredAccessibilityToolsWithoutDisplayCapture() {
+        let tools = IntentToolSelector.selectRelevantToolNames(
+            for: "AX only: describe the window.", allSchemas: getParsedSchemas()
+        )
+        #expect(Set(tools) == ["control_accessibility", "ax_target_element"])
+        let noTools = IntentToolSelector.selectRelevantToolNames(
+            for: "AX only: no tools, just explain.", allSchemas: getParsedSchemas()
+        )
+        #expect(noTools.isEmpty)
+    }
+
     @Test("Domain pack selection scopes tool schemas and excludes heavy MCP tools unless requested")
     func testDomainPackSelectionAndMCPGating() {
         let sampleSchemas: [[String: Any]] = [
