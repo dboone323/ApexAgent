@@ -56,6 +56,25 @@ struct WebReaderToolTests {
         }
     }
 
+    @Test func testPublicReaderRejectsURLCredentialsWithoutEchoingThem() async throws {
+        let reader = WebReaderTool()
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "example.test"
+        components.path = "/public-document"
+        components.user = "preview-name"
+        components.password = "sample-value"
+        let url = try #require(components.url)
+
+        let decision = SSRFGuard.validate(url: url, config: WebReaderConfiguration())
+        #expect(!decision.allowed)
+        #expect(decision.reason == "Credentials in web URLs are not allowed")
+        let result = try await reader.call(arguments: .init(url: url.absoluteString))
+        #expect(result.hasPrefix("Security Error:"))
+        #expect(!result.contains("preview-name"))
+        #expect(!result.contains("sample-value"))
+    }
+
     @Test("WebContentSanitizer removes script, style, and hidden CSS injection tags")
     func testSanitizerRemovesHiddenAndDangerousTags() {
         let dirtyHTML = """
