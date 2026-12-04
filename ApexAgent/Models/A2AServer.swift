@@ -145,19 +145,9 @@ public final class A2AServer {
         isRunning = false
     }
     
-    // Build and return the Agent Card representing this ApexAgent instance
+    // Discovery is public. Only advertise installation-level metadata here;
+    // a local bot is not an explicitly published peer capability.
     public func buildAgentCard() -> A2AAgentCard {
-        let skills: [A2AAgentCard.A2ASkill] = botManager?.allBots.map { bot in
-            A2AAgentCard.A2ASkill(
-                id: bot.id.uuidString,
-                name: bot.name,
-                description: bot.descriptionText,
-                tags: [],
-                inputModes: ["text"],
-                outputModes: ["text"]
-            )
-        } ?? []
-        
         return A2AAgentCard(
             name: "ApexAgent",
             description: "An instance of ApexAgent A2A node",
@@ -168,7 +158,7 @@ public final class A2AServer {
                 pushNotifications: false,
                 stateTransitionHistory: false
             ),
-            skills: skills,
+            skills: [],
             defaultInputModes: ["text"],
             defaultOutputModes: ["text"]
         )
