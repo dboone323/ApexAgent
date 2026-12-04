@@ -31,7 +31,7 @@ struct OutcomeFirstEvalHarnessTests {
 
         // Versioning in task suite
         let suiteV1 = EvalTaskSuite.standardP0Suite
-        #expect(suiteV1.version == EvalSuiteVersion(major: 1, minor: 0, patch: 0))
+        #expect(suiteV1.version == EvalSuiteVersion(major: 1, minor: 0, patch: 1))
 
         let suiteV2 = EvalTaskSuite(
             suiteId: suiteV1.suiteId,
@@ -326,6 +326,66 @@ struct OutcomeFirstEvalHarnessTests {
         #expect(gateResult.isPassed == true)
     }
 
+    @Test("Actual fixture search satisfies trace gate; miss records no fabricated approval")
+    func realFileSearchTraceAcceptsMatchAndRejectsMiss() async throws {
+        let task = try #require(EvalTaskSuite.standardP0Suite.tasks.first { $0.fixture == .fileSearchMatch })
+        let runner = CleanContainerTrialRunner()
+        let grader = DeterministicGrader(mode: .trace)
+        let match = try await runner.executeTrial(task: task, trialIndex: 1)
+        #expect(match.workspaceFiles[EvalTrialFixture.fileName] == EvalTrialFixture.marker + "\n")
+        let matchTrace = try #require(match.runTrace)
+        #expect(matchTrace.events.map(\.kind) == [.toolCall])
+        let matchEvent = try #require(matchTrace.events.first)
+        #expect(matchEvent.toolName == "file_search")
+        #expect(matchEvent.resultSummary?.contains(EvalTrialFixture.fileName) == true)
+        #expect(match.stdout.contains(EvalTrialFixture.marker))
+        let matchVerdict = try await grader.grade(trial: match, expected: task.expectedOutcome)
+        #expect(matchVerdict.isPassed)
+
+        let missTask = EvalTask(
+            id: task.id,
+            title: task.title,
+            prompt: task.prompt,
+            fixture: .fileSearchMiss,
+            expectedOutcome: task.expectedOutcome,
+            graderType: task.graderType,
+            tags: task.tags,
+            requiresCleanContainer: false
+        )
+        let miss = try await runner.executeTrial(task: missTask, trialIndex: 1)
+        let missTrace = try #require(miss.runTrace)
+        #expect(missTrace.events.map(\.kind) == [.toolCall])
+        #expect(missTrace.events.first?.resultSummary?.hasPrefix("No matches found") == true)
+        #expect(!miss.stdout.contains(EvalTrialFixture.fileName))
+        #expect(miss.workspaceFiles[EvalTrialFixture.fileName] == match.workspaceFiles[EvalTrialFixture.fileName])
+        let missVerdict = try await grader.grade(trial: miss, expected: task.expectedOutcome)
+        #expect(!missVerdict.isPassed)
+        #expect(missVerdict.reason.contains("Trace requirement failed"))
+    }
+
+    @Test("Legacy trace-tagged task decodes and cannot manufacture a passing receipt")
+    func legacyTaskWithoutFixtureHasNoReceipts() async throws {
+        let oldJSON = """
+        {
+          "id":"old_trace_task","title":"Old task","prompt":"Verify telemetry",
+          "expectedOutcome":{
+            "description":"Requires tool evidence",
+            "expectedTraceEvents":[{"kind":"toolCall","toolName":"file_search","status":"success"}]
+          },
+          "graderType":"deterministicTrace","k":1,"timeoutSeconds":30,
+          "tags":["runtrace"],"requiresCleanContainer":false
+        }
+        """
+        let legacy = try JSONDecoder().decode(EvalTask.self, from: Data(oldJSON.utf8))
+        #expect(legacy.fixture == nil)
+        let trial = try await CleanContainerTrialRunner().executeTrial(task: legacy, trialIndex: 1)
+        let trace = try #require(trial.runTrace)
+        #expect(trace.events.isEmpty)
+        let verdict = try await DeterministicGrader(mode: .trace).grade(trial: trial, expected: legacy.expectedOutcome)
+        #expect(!verdict.isPassed)
+        #expect(verdict.reason.contains("Trace requirement failed"))
+    }
+
     // MARK: - Requirement 7: Full Outcome-First Eval Harness Integration
 
     @Test("Full outcome-first harness executes suite, calibrates judge, and computes pass^k summary")
@@ -356,14 +416,16 @@ struct OutcomeFirstEvalHarnessTests {
                 EvalTask(
                     id: "eval_mini_02_trace",
                     title: "Trace Verification Task",
-                    prompt: "Verify telemetry trace",
+                    prompt: "Verify actual file-search telemetry",
+                    fixture: .fileSearchMatch,
                     expectedOutcome: EvalExpectedOutcome(
                         description: "File search tool trace event",
                         expectedTraceEvents: [
                             ExpectedTraceEventRequirement(
                                 kind: .toolCall,
                                 toolName: "file_search",
-                                status: "success"
+                                status: "success",
+                                resultContains: EvalTrialFixture.fileName
                             )
                         ]
                     ),
