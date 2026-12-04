@@ -287,6 +287,45 @@ final class DirectMentionTests: XCTestCase {
         XCTAssertEqual(tools, [], "Disabled tool mode must produce an empty toolset")
     }
 
+    func testAccessibilityOnlyDoesNotExpandProfileOrFallBackToDesktopCapture() {
+        let context = ResolvedAgentContext(
+            name: "Local assistant",
+            effectiveInstructions: "persona",
+            effectiveProvider: .appleOnDevice,
+            effectiveAllowedTools: ["take_screenshot", "computer_use", "control_accessibility", "run_applescript"],
+            source: .botProfileOverride
+        )
+        let delegationOnly = ResolvedAgentContext(
+            name: "Delegation only",
+            effectiveInstructions: "persona",
+            effectiveProvider: .appleOnDevice,
+            effectiveAllowedTools: ["delegate_task"],
+            source: .botProfileOverride
+        )
+        XCTAssertEqual(AgentRequestRouter.resolveEffectiveAllowedTools(
+            resolvedContext: delegationOnly, toolCallingMode: .auto,
+            intentText: "AX only: describe the settings panel.", isDirectMention: false
+        ), [], "Filtering out delegation must not add AX to a restricted profile")
+        XCTAssertEqual(AgentRequestRouter.accessibilityOnlyCandidates().map(\.provider), [.appleOnDevice])
+        XCTAssertEqual(AgentRequestRouter.accessibilityOnlyToolMode(
+            isExplicit: true, requested: .required, allowedTools: []
+        ), .disabled)
+        XCTAssertEqual(AgentRequestRouter.accessibilityOnlyToolMode(
+            isExplicit: true, requested: .required, allowedTools: ["control_accessibility"]
+        ), .required)
+        let prompt = "Accessibility only: describe the settings panel."
+        XCTAssertEqual(AgentRequestRouter.resolveEffectiveAllowedTools(
+            resolvedContext: context, toolCallingMode: .auto, intentText: prompt, isDirectMention: false
+        ), ["control_accessibility"])
+        XCTAssertEqual(AgentRequestRouter.resolveEffectiveAllowedTools(
+            resolvedContext: context, toolCallingMode: .disabled, intentText: prompt, isDirectMention: false
+        ), [])
+        XCTAssertEqual(AgentRequestRouter.resolveEffectiveAllowedTools(
+            resolvedContext: context, toolCallingMode: .auto,
+            intentText: "AX only: answer without using tools.", isDirectMention: false
+        ), [])
+    }
+
     func testDirectAddressDirectiveIsAppendedOnlyForDirectMentions() {
         let plain = AgentRequestRouter.applyingDirectAddressPolicy(
             base: "You are Codex.", isDirectMention: false

@@ -74,7 +74,7 @@ test-deep:
 	@mkdir -p build
 	@rm -rf build/ApexAgent-UnitTests.xcresult
 	xcodebuild test -project ApexAgent.xcodeproj -scheme ApexAgent -testPlan ApexAgent-UnitTests -destination "platform=macOS" -resultBundlePath build/ApexAgent-UnitTests.xcresult
-	@./Tools/scripts/xcresult-report.sh build/ApexAgent-UnitTests.xcresult --prune
+	@./Tools/scripts/xcresult-report.sh build/ApexAgent-UnitTests.xcresult --prune --strict
 
 # Comprehensive UI test runner
 test-ui:

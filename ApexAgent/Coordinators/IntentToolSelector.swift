@@ -60,6 +60,19 @@ public struct IntentToolSelector: Sendable {
         "macos_shortcut_generator", "monad", "monad_analogy"
     ]
 
+    private static let accessibilityOnlyTools: Set<String> = ["control_accessibility", "ax_target_element"]
+
+    /// Explicit user mode. The prefix narrows the existing authorization;
+    /// it does not grant accessibility, add tools or permit pixel fallback.
+    static func requestsAccessibilityOnly(_ prompt: String) -> Bool {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.hasPrefix("accessibility only:") || trimmed.hasPrefix("ax only:")
+    }
+
+    static func accessibilityOnly(from names: [String]) -> [String] {
+        names.filter { accessibilityOnlyTools.contains($0) }
+    }
+
     // MARK: - Explicit No-Tools Detection
 
     public static func isExplicitlyNoTools(_ prompt: String) -> Bool {
@@ -102,6 +115,9 @@ public struct IntentToolSelector: Sendable {
     public static func shouldEnableTools(for prompt: String, hasAttachments: Bool = false) -> Bool {
         if isExplicitlyNoTools(prompt) {
             return false
+        }
+        if requestsAccessibilityOnly(prompt) {
+            return true
         }
         if !hasAttachments && AgentOrchestrator.isConversationalGreetingOrSmallTalk(prompt) {
             return false
@@ -196,6 +212,9 @@ public struct IntentToolSelector: Sendable {
 
         let lower = prompt.lowercased()
         let availableNames: [String] = allSchemas.compactMap { $0["name"] as? String }
+        if requestsAccessibilityOnly(prompt) {
+            return accessibilityOnly(from: availableNames)
+        }
         let availableSet = Set(availableNames)
 
         var selected = Set<String>()

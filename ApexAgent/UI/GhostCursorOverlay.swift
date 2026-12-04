@@ -10,6 +10,7 @@ public final class GhostCursorController {
     public var isClicking: Bool = false
     
     private var inactivityTask: Task<Void, Never>?
+    private(set) var inactivityDeadline: ContinuousClock.Instant?
     
     public init() {}
     
@@ -52,6 +53,7 @@ public final class GhostCursorController {
         inactivityTask?.cancel()
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(2))
+        inactivityDeadline = deadline
         inactivityTask = Task { [weak self] in
             do {
                 try await clock.sleep(until: deadline)
@@ -66,6 +68,7 @@ public final class GhostCursorController {
     public func hideCursor() {
         inactivityTask?.cancel()
         inactivityTask = nil
+        inactivityDeadline = nil
         overlayPanel?.orderOut(nil)
         isVisible = false
     }

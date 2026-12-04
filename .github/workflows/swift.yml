@@ -60,7 +60,7 @@ jobs:
         if: always()
         run: |
           chmod +x ./Tools/scripts/xcresult-report.sh
-          ./Tools/scripts/xcresult-report.sh build/CI-UnitTests.xcresult
+          ./Tools/scripts/xcresult-report.sh build/CI-UnitTests.xcresult --strict
 
       - name: Upload xcresult Bundle Artifact
         if: always()

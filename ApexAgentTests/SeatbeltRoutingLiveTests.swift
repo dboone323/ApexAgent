@@ -5,7 +5,9 @@ import Foundation
 @Suite("SeatbeltRoutingLiveTests", .serialized)
 struct SeatbeltRoutingLiveTests {
 
-    @Test("seatbelt routing live smoke", .enabled(if: ProcessInfo.processInfo.environment["APEX_LIVE_SEATBELT"] == "1"), .timeLimit(.minutes(5)))
+    @Test("seatbelt routing live smoke", .enabled("Requires a native runner permitted to apply a child Seatbelt profile and compile a scratch Swift package (APEX_LIVE_SEATBELT=1)") {
+        ProcessInfo.processInfo.environment["APEX_LIVE_SEATBELT"] == "1"
+    }, .timeLimit(.minutes(5)))
     func smoke() async throws {
         // Scratch origin git repo
         let origin = FileManager.default.temporaryDirectory.appendingPathComponent("scratch-origin-\(UUID().uuidString)")

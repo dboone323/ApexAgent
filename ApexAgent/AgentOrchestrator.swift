@@ -2217,35 +2217,39 @@ struct ApexAgentProfile<Model: LanguageModel>: LanguageModelSession.DynamicProfi
         LanguageModelSession.Profile {
             Instructions(instructions)
 
-            shellTool
-            fileReadTool
-            fileWriteTool
-            listDirectoryTool
-            createDirectoryTool
-            deleteFileTool
-            moveFileTool
-            rollbackTool
-            webSearchTool
-            appleScriptTool
-            screenshotTool
-            clipboardReadTool
-            clipboardWriteTool
-            notificationTool
-            systemInfoTool
-            processListTool
-            getFrontmostAppTool
-            storeMemoryTool
-            searchMemoryTool
-            memorySearchTool
-            memoryGetTool
-            deleteMemoryTool
-            applicationControlTool
-            accessibilityControlTool
-            browserAutomationTool
-            updatePlanTool
-            projectAuditTool
-            createSkillTool
-            dynamicToolCallTool
+            // Disallowed tool calls must not add schemas to the model transcript.
+            // Those definitions otherwise consume the on-device model's context.
+            if toolCallingMode != .disallowed {
+                shellTool
+                fileReadTool
+                fileWriteTool
+                listDirectoryTool
+                createDirectoryTool
+                deleteFileTool
+                moveFileTool
+                rollbackTool
+                webSearchTool
+                appleScriptTool
+                screenshotTool
+                clipboardReadTool
+                clipboardWriteTool
+                notificationTool
+                systemInfoTool
+                processListTool
+                getFrontmostAppTool
+                storeMemoryTool
+                searchMemoryTool
+                memorySearchTool
+                memoryGetTool
+                deleteMemoryTool
+                applicationControlTool
+                accessibilityControlTool
+                browserAutomationTool
+                updatePlanTool
+                projectAuditTool
+                createSkillTool
+                dynamicToolCallTool
+            }
         }
         .apexAuditHooks()
         .model(model)

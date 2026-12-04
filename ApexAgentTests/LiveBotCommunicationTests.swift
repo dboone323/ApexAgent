@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import FoundationModels
 @testable import ApexAgentCore
 
 // MARK: - LIVE bot-to-bot communication (real-world verification)
@@ -7,7 +8,7 @@ import Foundation
 // These tests exercise the PRODUCTION paths — BotManager routing,
 // peer-approval gating, BotMessageSender, AgentEngine streaming against the
 // real on-device Foundation Model — not mocks. They are skipped unless
-// APEX_LIVE_BOTS=1 so normal `swift test` stays fast and hermetic.
+// native macOS runner with downloaded model assets and an enabled live lane.
 //
 // Run for real-world verification:
 //   APEX_LIVE_BOTS=1 swift test --filter LiveBotCommunicationTests
@@ -36,8 +37,12 @@ struct LiveBotCommunicationTests {
     }
 
     @Test("specialist bot answers a direct hand-off through the live model",
-          .enabled(if: ProcessInfo.processInfo.environment["APEX_LIVE_BOTS"] == "1"))
+          .enabled("Requires a dedicated live lane (APEX_LIVE_BOTS=1) with on-device Apple Intelligence assets") {
+              ProcessInfo.processInfo.environment["APEX_LIVE_BOTS"] == "1"
+          })
     func specialistAnswersDirectHandoff() async throws {
+        try #require(SystemLanguageModel.default.availability == .available,
+                     "The enabled live lane needs a working on-device Apple Intelligence model.")
         let manager = BotManager(orchestrator: AgentOrchestrator(), computer: Computer())
         let writer = manager.createBot(
             name: "Writer",
@@ -55,8 +60,12 @@ struct LiveBotCommunicationTests {
     }
 
     @Test("peer-gated chief hand-off unblocks after approval and gets a reply",
-          .enabled(if: ProcessInfo.processInfo.environment["APEX_LIVE_BOTS"] == "1"))
+          .enabled("Requires a dedicated live lane (APEX_LIVE_BOTS=1) with on-device Apple Intelligence assets") {
+              ProcessInfo.processInfo.environment["APEX_LIVE_BOTS"] == "1"
+          })
     func peerGatedHandoffUnblocksAfterApproval() async throws {
+        try #require(SystemLanguageModel.default.availability == .available,
+                     "The enabled live lane needs a working on-device Apple Intelligence model.")
         let manager = BotManager(orchestrator: AgentOrchestrator(), computer: Computer())
         let chief = manager.createBot(name: "Chief", title: "Coordinator", descriptionText: "Coordinates work.")
         let researcher = manager.createBot(
@@ -89,8 +98,12 @@ struct LiveBotCommunicationTests {
     }
 
     @Test("bot check: specialist agents verify readiness and report status through the live model",
-          .enabled(if: ProcessInfo.processInfo.environment["APEX_LIVE_BOTS"] == "1"))
+          .enabled("Requires a dedicated live lane (APEX_LIVE_BOTS=1) with on-device Apple Intelligence assets") {
+              ProcessInfo.processInfo.environment["APEX_LIVE_BOTS"] == "1"
+          })
     func liveSpecialistBotReadinessCheck() async throws {
+        try #require(SystemLanguageModel.default.availability == .available,
+                     "The enabled live lane needs a working on-device Apple Intelligence model.")
         let orchestrator = AgentOrchestrator()
         let manager = BotManager(orchestrator: orchestrator, computer: Computer())
         let codex = manager.createBot(
@@ -119,8 +132,7 @@ struct LiveBotCommunicationTests {
         #expect(nexusReply.lowercased().contains("ready"))
     }
 
-    @Test("system check: executor agent executes shell check through real PTYSession without stalls",
-          .enabled(if: ProcessInfo.processInfo.environment["APEX_LIVE_BOTS"] == "1"))
+    @Test("system check: executor agent executes shell check through real PTYSession without stalls")
     func liveSystemToolCheck() async throws {
         let pty = try await PTYSession()
         defer { pty.cleanup() }

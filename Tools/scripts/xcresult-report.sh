@@ -8,6 +8,10 @@ set -euo pipefail
 # ─────────────────────────────────────────────────────────────────────────────
 
 XCRESULT_PATH="${1:-}"
+STRICT=0
+for option in "${@:2}"; do
+    [[ "$option" != "--strict" ]] || STRICT=1
+done
 
 # Auto-discover latest xcresult in build/ if none specified
 if [[ -z "$XCRESULT_PATH" ]]; then
@@ -27,21 +31,27 @@ echo "================================================================="
 
 SUMMARY_JSON=$(xcrun xcresulttool get test-results summary --path "$XCRESULT_PATH" 2>/dev/null || echo "{}")
 
-PASSED=$(echo "$SUMMARY_JSON" | grep -o '"passedTests" : [0-9]*' | head -n 1 | awk '{print $3}' || echo "0")
-FAILED=$(echo "$SUMMARY_JSON" | grep -o '"failedTests" : [0-9]*' | head -n 1 | awk '{print $3}' || echo "0")
-SKIPPED=$(echo "$SUMMARY_JSON" | grep -o '"skippedTests" : [0-9]*' | head -n 1 | awk '{print $3}' || echo "0")
-TOTAL=$(echo "$SUMMARY_JSON" | grep -o '"totalTestCount" : [0-9]*' | head -n 1 | awk '{print $3}' || echo "0")
-RESULT=$(echo "$SUMMARY_JSON" | grep -o '"result" : "[^"]*"' | head -n 1 | cut -d'"' -f4 || echo "Unknown")
+metric() {
+    printf '%s' "$SUMMARY_JSON" | /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null || true
+}
+
+PASSED=$(metric passedTests)
+FAILED=$(metric failedTests)
+EXPECTED=$(metric expectedFailures)
+SKIPPED=$(metric skippedTests)
+TOTAL=$(metric totalTestCount)
+RESULT=$(metric result)
 
 echo "Result:       $RESULT"
 echo "Total Tests:  ${TOTAL:-0}"
 echo "Passed:       ${PASSED:-0}"
 echo "Failed:       ${FAILED:-0}"
+echo "Expected failures: ${EXPECTED:-unknown}"
 echo "Skipped:      ${SKIPPED:-0}"
 
 # Calculate pass rate
 if [[ -n "$TOTAL" && "$TOTAL" -gt 0 ]]; then
-    PERCENT=$(( (PASSED * 100) / TOTAL ))
+    PERCENT=$(( (${PASSED:-0} * 100) / TOTAL ))
     echo "Pass Rate:    ${PERCENT}%"
 fi
 
@@ -81,6 +91,7 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -w "$GITHUB_STEP_SUMMARY" ]]; then
         echo "| **Total Tests** | \`${TOTAL:-0}\` |"
         echo "| **Passed** | \`${PASSED:-0}\` |"
         echo "| **Failed** | \`${FAILED:-0}\` |"
+        echo "| **Expected failures** | \`${EXPECTED:-unknown}\` |"
         echo "| **Skipped** | \`${SKIPPED:-0}\` |"
         if [[ -n "$TOTAL" && "$TOTAL" -gt 0 ]]; then
             echo "| **Pass Rate** | \`${PERCENT}%\` |"
@@ -91,4 +102,11 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -w "$GITHUB_STEP_SUMMARY" ]]; then
         xcrun xccov view --report --only-targets "$XCRESULT_PATH" 2>/dev/null || echo "No code coverage data available"
         echo '```'
     } >> "$GITHUB_STEP_SUMMARY"
+fi
+
+if [[ "$STRICT" == "1" ]]; then
+    if [[ "$RESULT" != "Passed" || "${FAILED:-unknown}" != "0" || "${EXPECTED:-unknown}" != "0" || "${TOTAL:-0}" -le 0 ]]; then
+        echo "Gate requires a completed passing test plan with zero failures and zero expected failures." >&2
+        exit 1
+    fi
 fi

@@ -107,28 +107,27 @@ public actor AFMCallSerializer {
     /// Executes `operation` while holding both the in-process actor lock and
     /// an advisory POSIX file lock to ensure strictly serialized AFM execution across
     /// suites, tasks, and test runner processes.
-    public func withExclusiveLock<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+    public struct LockDeadlineExceeded: Error {}
+
+    public func withExclusiveLock<T: Sendable>(
+        deadline: ContinuousClock.Instant? = nil,
+        _ operation: @Sendable () async throws -> T
+    ) async throws -> T {
         try Task.checkCancellation()
-
-        let fd = open(lockFilePath, O_CREAT | O_RDWR, 0o666)
-        if fd >= 0 {
-            var acquired = false
-            while !acquired {
-                try Task.checkCancellation()
-                if flock(fd, LOCK_EX | LOCK_NB) == 0 {
-                    acquired = true
-                } else {
-                    try await Task.sleep(for: .milliseconds(25))
-                }
-            }
-        }
-
+        let clock = ContinuousClock()
+        let fd = open(lockFilePath, O_CREAT | O_RDWR | O_CLOEXEC, 0o666)
         defer {
-            if fd >= 0 {
-                flock(fd, LOCK_UN)
-                close(fd)
+            if fd >= 0 { close(fd) }
+        }
+        if fd >= 0 {
+            while true {
+                try Task.checkCancellation()
+                if let deadline, clock.now >= deadline { throw LockDeadlineExceeded() }
+                if flock(fd, LOCK_EX | LOCK_NB) == 0 { break }
+                try await Task.sleep(for: .milliseconds(25))
             }
         }
+        if let deadline, clock.now >= deadline { throw LockDeadlineExceeded() }
 
         return try await operation()
     }
