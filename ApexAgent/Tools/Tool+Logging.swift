@@ -2,6 +2,17 @@ import Foundation
 import FoundationModels
 import os
 
+/// Optional result boundary for tools whose content can be invalidated locally.
+struct ToolResultPublication: Sendable {
+    let blockedMessage: String
+    let receipt: String
+    let isCurrent: @MainActor @Sendable () -> Bool
+
+    @MainActor func valueIfCurrent(_ value: String) -> String {
+        isCurrent() ? value : blockedMessage
+    }
+}
+
 extension Tool {
     /// Executes the tool logic with built-in start/end event logging and safety confirmation gates.
     func executeWithLogging(
@@ -13,6 +24,7 @@ extension Tool {
         filePath: String? = nil,
         command: String? = nil,
         workingDirectory: String? = nil,
+        resultPublication: ToolResultPublication? = nil,
         body: () async throws -> String
     ) async throws -> String {
         let toolName = self.name
@@ -100,7 +112,12 @@ extension Tool {
         defer { lifecycle.recordEnd(Task.isCancelled ? .cancelled : lifecycleOutcome) }
 
         do {
-            var result = try await body()
+            var result: String
+            if let resultPublication, await !resultPublication.isCurrent() {
+                result = resultPublication.blockedMessage
+            } else {
+                result = try await body()
+            }
 
             // Centralized Tool Output Truncation to optimize token usage and prevent
             // DecoderModelError context exhaustion on on-device models.
@@ -124,30 +141,35 @@ extension Tool {
                 result: result
             )
 
-            if result.hasPrefix("ERROR:") {
-                await orchestrator.orchestrator.logToolEnd(name: toolName, result: result, status: .failed(result))
-                await AgentAuditLog.shared.record(toolName: toolName, arguments: argsString, wasConfirmed: needsConfirm, status: "failed")
-                if !ToolTraceScope.isTraced {
-                    RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: argsString, result: result, status: "failed")
-                }
-                return result
+            if let resultPublication {
+                result = await resultPublication.valueIfCurrent(result)
             }
-
-            lifecycleOutcome = .succeeded
-            await orchestrator.orchestrator.logToolEnd(name: toolName, result: result, status: .success)
-            await AgentAuditLog.shared.record(toolName: toolName, arguments: argsString, wasConfirmed: needsConfirm, status: "success")
+            let failed = result.hasPrefix("ERROR:")
+            let status = failed ? "failed" : "success"
+            let receipt = resultPublication?.receipt ?? result
+            if !failed { lifecycleOutcome = .succeeded }
+            await orchestrator.orchestrator.logToolEnd(
+                name: toolName, result: receipt, status: failed ? .failed(receipt) : .success
+            )
+            await AgentAuditLog.shared.record(toolName: toolName, arguments: argsString, wasConfirmed: needsConfirm, status: status)
             if !ToolTraceScope.isTraced {
-                RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: argsString, result: result, status: "success")
+                RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: argsString, result: receipt, status: status)
             }
+            // Logging and auditing suspend. The raw result is released only
+            // after both are finished, and never stored as a browser receipt.
+            if let resultPublication { return await resultPublication.valueIfCurrent(result) }
             return result
         } catch {
             if error is CancellationError { lifecycleOutcome = .cancelled }
             let errorMsg = SecretRedactor.redact(text: "ERROR: \(error.localizedDescription)")
-            await orchestrator.orchestrator.logToolEnd(name: toolName, result: errorMsg, status: .failed(error.localizedDescription))
+            let receipt = resultPublication?.receipt ?? errorMsg
+            let failure = resultPublication?.receipt ?? error.localizedDescription
+            await orchestrator.orchestrator.logToolEnd(name: toolName, result: receipt, status: .failed(failure))
             await AgentAuditLog.shared.record(toolName: toolName, arguments: argsString, wasConfirmed: needsConfirm, status: "failed")
             if !ToolTraceScope.isTraced {
-                RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: argsString, result: errorMsg, status: "failed")
+                RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: argsString, result: receipt, status: "failed")
             }
+            if let resultPublication { return await resultPublication.valueIfCurrent(errorMsg) }
             return errorMsg
         }
     }
