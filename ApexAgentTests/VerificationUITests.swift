@@ -16,7 +16,7 @@ final class VerificationUITests: XCTestCase {
     }
 
     @MainActor
-    func testLocalCSVPreviewReadsRealFileAndRendersWithoutWritingIt() throws {
+    func testLocalCSVPreviewReadsRealFileAndRendersWithoutWritingIt() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -28,7 +28,7 @@ final class VerificationUITests: XCTestCase {
             ""
         ].joined(separator: "\r\n")).utf8)
         try contents.write(to: file)
-        let preview = try LocalCSVPreview.load(from: file)
+        let preview = try await LocalCSVPreview.loadOffMain(from: file)
         XCTAssertEqual(preview.fileName, "local.csv")
         XCTAssertEqual(preview.columns, 3)
         XCTAssertEqual(preview.rows, [
@@ -41,7 +41,7 @@ final class VerificationUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), contents)
     }
 
-    func testLocalCSVPreviewRejectsInvalidInputsAndLimitsWithoutTruncation() throws {
+    func testLocalCSVPreviewRejectsInvalidInputsAndLimitsWithoutTruncation() async throws {
         let cases: [(Data, LocalCSVPreview.PreviewError)] = [
             (Data(), .empty),
             (Data([255]), .encoding),
@@ -58,8 +58,11 @@ final class VerificationUITests: XCTestCase {
             }
         }
         let remote = try XCTUnwrap(URL(string: "https://example.com/table.csv"))
-        XCTAssertThrowsError(try LocalCSVPreview.load(from: remote)) {
-            XCTAssertEqual($0 as? LocalCSVPreview.PreviewError, .unsupportedFile)
+        do {
+            _ = try await LocalCSVPreview.loadOffMain(from: remote)
+            XCTFail("Expected the local-only reader to reject a network URL.")
+        } catch {
+            XCTAssertEqual(error as? LocalCSVPreview.PreviewError, .unsupportedFile)
         }
     }
 

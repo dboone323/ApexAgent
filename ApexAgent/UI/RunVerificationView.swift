@@ -102,6 +102,7 @@ public struct RunVerificationView: View {
     @StateObject private var viewModel: RunVerificationViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var choosingCSV = false
+    @State private var selectedCSV: URL?
     @State private var csvPreview: LocalCSVPreview?
     @State private var csvError = ""
     @State private var showingCSVError = false
@@ -154,11 +155,24 @@ public struct RunVerificationView: View {
         .accessibilityLabel("Run verification view")
         .fileImporter(isPresented: $choosingCSV, allowedContentTypes: [.commaSeparatedText]) { result in
             do {
-                csvPreview = try LocalCSVPreview.load(from: result.get())
+                selectedCSV = try result.get()
             } catch {
                 csvError = error.localizedDescription
                 showingCSVError = true
             }
+        }
+        .task(id: selectedCSV) {
+            guard let url = selectedCSV else { return }
+            do {
+                let preview = try await LocalCSVPreview.loadOffMain(from: url)
+                guard !Task.isCancelled, selectedCSV == url else { return }
+                csvPreview = preview
+            } catch {
+                guard !Task.isCancelled, selectedCSV == url else { return }
+                csvError = error.localizedDescription
+                showingCSVError = true
+            }
+            selectedCSV = nil
         }
         .sheet(item: $csvPreview) { preview in
             LocalCSVPreviewSheet(preview: preview)
@@ -204,12 +218,23 @@ public struct RunVerificationView: View {
 
             Spacer()
 
+            if selectedCSV != nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Loading local CSV")
+                Button("Cancel CSV") {
+                    selectedCSV = nil
+                }
+                .buttonStyle(.bordered)
+            }
+
             Button {
                 choosingCSV = true
             } label: {
                 Label("Preview CSV", systemImage: "tablecells")
             }
             .buttonStyle(.bordered)
+            .disabled(selectedCSV != nil)
             .accessibilityIdentifier("verificationLocalCSVButton")
             .help("Open a local CSV as a read-only table")
 
@@ -513,14 +538,22 @@ struct LocalCSVPreview: Identifiable, Sendable {
         }
     }
 
-    static func load(from url: URL) throws -> Self {
+    static func loadOffMain(from url: URL) async throws -> Self {
+        let worker = Task.detached(priority: .userInitiated) { try Self.load(from: url) }
+        return try await withTaskCancellationHandler {
+            let preview = try await worker.value
+            try Task.checkCancellation()
+            return preview
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private static func load(from url: URL) throws -> Self {
+        try Task.checkCancellation()
         guard url.isFileURL else { throw PreviewError.unsupportedFile }
         let hasScope = url.startAccessingSecurityScopedResource()
         defer { if hasScope { url.stopAccessingSecurityScopedResource() } }
-        guard (try? url.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == true else {
-            throw PreviewError.unsupportedFile
-        }
-
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw PreviewError.unsupportedFile }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -529,7 +562,13 @@ struct LocalCSVPreview: Identifiable, Sendable {
         guard Darwin.fstat(fd, &attributes) == 0,
               attributes.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
         else { throw PreviewError.unsupportedFile }
+        // Check the opened object, not its pathname, before reading any data.
+        var volume = statfs()
+        guard Darwin.fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else {
+            throw PreviewError.unsupportedFile
+        }
         guard attributes.st_size <= off_t(byteLimit) else { throw PreviewError.limits }
+        try Task.checkCancellation()
         let bytes = try file.read(upToCount: byteLimit + 1) ?? Data()
         return Self(fileName: url.lastPathComponent, rows: try parse(bytes))
     }
