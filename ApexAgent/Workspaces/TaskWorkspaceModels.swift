@@ -45,6 +45,7 @@ public enum TaskWorkspaceError: Error, LocalizedError, Sendable, Equatable {
     case workspaceNotFound(String)
     case invalidState(String)
     case executionFailed(String)
+    case microVMUnavailable
 
     public var errorDescription: String? {
         switch self {
@@ -60,6 +61,8 @@ public enum TaskWorkspaceError: Error, LocalizedError, Sendable, Equatable {
             return "ERROR: Task workspace '\(id)' not found"
         case .invalidState(let msg):
             return "ERROR: Invalid workspace state: \(msg)"
+        case .microVMUnavailable:
+            return "ERROR: A booted VM is required for VM isolation. No host workspace was created."
         case .executionFailed(let msg):
             return "ERROR: Execution failed: \(msg)"
         }

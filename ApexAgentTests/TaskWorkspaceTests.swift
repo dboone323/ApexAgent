@@ -5,6 +5,20 @@ import Foundation
 @Suite("Issue #102: Isolated Parallel Workspaces & Merge Review Tests (G2)")
 struct TaskWorkspaceTests {
 
+    @Test("VM isolation refuses to create or register a host workspace")
+    func testMicroVMIsolationFailsClosedWithoutAGuest() async {
+        let manager = TaskWorkspaceManager()
+        let taskID = "vm-only-" + UUID().uuidString.lowercased()
+
+        await #expect(throws: TaskWorkspaceError.microVMUnavailable) {
+            try await manager.createWorkspace(taskID: taskID, isolationType: .microVM)
+        }
+        #expect(await manager.workspace(for: taskID) == nil)
+        let storage = ApexAgentStoragePaths.directory("task_workspaces")
+        let hostDirectories = (try? FileManager.default.contentsOfDirectory(atPath: storage.path)) ?? []
+        #expect(!hostDirectories.contains { $0.hasPrefix("task_\(taskID)_") })
+    }
+
     @Test("Two parallel tasks in separate workspaces cannot corrupt each other")
     func testParallelWorkspacesIsolationAndNonCorruption() async throws {
         let baseTemp = FileManager.default.temporaryDirectory
