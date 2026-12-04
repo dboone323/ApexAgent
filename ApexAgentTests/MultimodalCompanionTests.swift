@@ -140,6 +140,30 @@ final class MultimodalCompanionTests: XCTestCase {
         XCTAssertFalse(ghost.isVisible, "Ghost cursor should automatically fade out after 2 seconds of inactivity")
     }
 
+    func testGhostCursorActivityReplacesPendingInactivityDeadline() async throws {
+        let ghost = GhostCursorController()
+        defer { ghost.hideCursor() }
+        let clock = ContinuousClock()
+
+        ghost.showCursor(at: CGPoint(x: 150, y: 150))
+        XCTAssertTrue(ghost.isVisible)
+
+        try await clock.sleep(for: .milliseconds(650))
+        XCTAssertTrue(ghost.isVisible, "Initial cursor activity should still be visible")
+        ghost.showCursor(at: CGPoint(x: 200, y: 200))
+        let refreshed = clock.now
+        XCTAssertEqual(ghost.cursorPosition, CGPoint(x: 200, y: 200))
+
+        try await clock.sleep(until: refreshed.advanced(by: .milliseconds(1_650)))
+        XCTAssertTrue(ghost.isVisible, "The superseded deadline must not hide the cursor")
+
+        let stop = refreshed.advanced(by: .seconds(4))
+        while ghost.isVisible && clock.now < stop {
+            try await clock.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(ghost.isVisible, "The refreshed deadline should hide the cursor")
+    }
+
     func testRemoteCompanionSensorUploadFlow() {
         let gateway = RemoteCompanionGateway.shared
         let client = ApexCompanionMobileClient()

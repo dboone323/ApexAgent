@@ -111,6 +111,40 @@ struct RepoHygieneAuditorTests {
         #expect(driftFindings.first?.file == "ApexAgent/UnregisteredFile.swift")
     }
 
+    @Test("Xcode membership preserves case, substring, path, duplicate and Unicode matching")
+    func xcodeprojMembershipMatchesOriginalLookup() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ApexRepoMembershipTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = [
+            "ApexAgent/Nested/Shared.swift",
+            "ApexAgentTests/Shared.swift",
+            "ApexAgent/Suffix.swift",
+            "ApexAgentTests/Case.swift",
+            "ApexAgentTests/Café.swift",
+            "ApexAgentTests/K.swift",
+            "ApexAgent/Absent.swift"
+        ]
+        let project = root.appendingPathComponent("ApexAgent.xcodeproj/project.pbxproj")
+        for file in paths.map({ root.appendingPathComponent($0) }) + [project] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+        }
+
+        let asciiProject = "\"/absolute/Nested/Shared.swift\"\r\npath = relative/Shared.swift; // PrefixSuffix.swift case.swift K.swift"
+        let unicodeProject = asciiProject + "\npath = Cafe\u{0301}.swift;"
+        for content in [asciiProject, unicodeProject] {
+            try Data(content.utf8).write(to: project)
+            let expected = paths.filter { !content.contains(root.appendingPathComponent($0).lastPathComponent) }
+            let findings = RepoHygieneAuditor.checkXcodeprojSync(atRepoRoot: root)
+            #expect(findings.count == expected.count)
+            #expect(Set(findings.map(\.file)) == Set(expected))
+            #expect(findings.allSatisfy { $0.category == .xcodeprojDrift })
+        }
+    }
+
     @Test("Live repository passes full RepoHygieneAuditor security and hygiene gate with zero findings")
     func liveRepositoryPassesFullAudit() {
         let root = repoRootURL()
