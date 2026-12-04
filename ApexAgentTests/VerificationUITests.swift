@@ -338,4 +338,72 @@ final class VerificationUITests: XCTestCase {
         XCTAssertEqual(viewModel.artifacts.first?.comments.count, 1)
         XCTAssertEqual(viewModel.artifacts.first?.comments.first?.text, commentText)
     }
+
+    @MainActor
+    func testEvalFeedbackFromSavedTraceStoresOnlyLocalCategoricalShape() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let destination = workspace.appendingPathComponent("local-feedback")
+        let store = LocalEvalFeedbackDataset(directory: destination)
+        let privateText = "private synthetic document text"
+        let trace = RunTrace(id: "private-run-marker", conversationId: UUID(), finishedAt: Date(), status: "failed",
+                             events: [
+                                RunTraceEvent(sequence: 1, kind: .modelCall, model: "private model identifier",
+                                              promptSummary: privateText, modelCallOrigin: .routingDecision),
+                                RunTraceEvent(sequence: 2, kind: .toolCall, toolName: "private tool identifier",
+                                              argumentsSummary: privateText, resultSummary: privateText),
+                                RunTraceEvent(sequence: 3, kind: .reviewCheckpoint, findingsSummary: privateText)
+                             ], metadata: ["private-key-name": privateText])
+        let traceURL = RunTraceStorage.traceFileURL(for: trace.id, workspacePath: workspace.path)
+        try FileManager.default.createDirectory(at: traceURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let original = try encoder.encode(trace)
+        try original.write(to: traceURL)
+
+        let viewModel = RunVerificationViewModel(workspacePath: workspace.path, initialRunId: trace.id,
+                                                evalFeedbackDataset: store)
+        XCTAssertTrue(viewModel.canSaveEvalFeedback(.failedRun))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        await viewModel.saveEvalFeedback(.negativeFeedback)
+        await viewModel.saveEvalFeedback(.failedRun)
+        await viewModel.saveEvalFeedback(.negativeFeedback)
+        XCTAssertEqual(viewModel.statusMessage, "An equivalent candidate is already in the local eval dataset.")
+        let reopened = LocalEvalFeedbackDataset(directory: destination)
+        let rows = try await reopened.candidates()
+        let expectedSources: [EvalFeedbackCandidate.Source] = [.failedRun, .negativeFeedback]
+        XCTAssertEqual(rows.map { $0.source }, expectedSources)
+        XCTAssertTrue(rows.allSatisfy { $0.outcome == .failed && !$0.hasConfirmedModelCall && $0.hasToolCall && $0.hasReviewCheckpoint })
+        let data = try Data(contentsOf: destination.appendingPathComponent("candidates-v1.json"))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        XCTAssertTrue(json.allSatisfy { Set($0.keys) == ["source", "outcome", "hasConfirmedModelCall", "hasToolCall", "hasReviewCheckpoint"] })
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("private"))
+        XCTAssertEqual(try Data(contentsOf: traceURL), original)
+    }
+
+    func testEvalFeedbackRejectsNonFailedFailureCaptureAndUntrustedDatasetFile() async throws {
+        let running = RunTrace(status: "running")
+        let completed = RunTrace(status: "completed")
+        XCTAssertNil(EvalFeedbackCandidate(trace: running, source: .negativeFeedback))
+        XCTAssertNil(EvalFeedbackCandidate(trace: completed, source: .failedRun))
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let existing = directory.appendingPathComponent("existing.txt")
+        let linked = directory.appendingPathComponent("candidates-v1.json")
+        try Data("do not replace".utf8).write(to: existing)
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: existing)
+        let store = LocalEvalFeedbackDataset(directory: directory)
+        let candidate = try XCTUnwrap(EvalFeedbackCandidate(trace: completed, source: .negativeFeedback))
+        do {
+            _ = try await store.insert(candidate)
+            XCTFail("The intake must reject a symlink in place of its dataset.")
+        } catch LocalEvalFeedbackDataset.DatasetError.unsafeLocation {
+            XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "do not replace")
+        }
+    }
+
 }
