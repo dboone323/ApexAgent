@@ -3,6 +3,26 @@ import AppKit
 import FoundationModels
 import os
 
+/// Records whether the current attempt forwarded the activated skill block.
+/// The context stays in memory and is never written into the trace.
+@MainActor
+final class RunTraceSkillReceipt {
+    @TaskLocal static var current: RunTraceSkillReceipt?
+    private let expectedBlock: String
+    private(set) var didForwardBlock = false
+
+    init(expectedBlock: String) {
+        self.expectedBlock = expectedBlock
+    }
+
+    static func noteSentContext(_ context: String) {
+        guard let receipt = current, !receipt.expectedBlock.isEmpty else { return }
+        if context.contains(receipt.expectedBlock) {
+            receipt.didForwardBlock = true
+        }
+    }
+}
+
 // MARK: - Provider Fallback Executor
 //
 // Bounded runtime fallback executor that traverses candidate providers,
@@ -24,15 +44,20 @@ public final class ProviderFallbackExecutor {
         history: [ChatMessage] = [],
         instructions: String = "",
         toolCallingMode: AgentToolCallingMode = .auto,
+        hostedInstructions: String? = nil,
+        privateSpace: Bool = false,
         bot: BotProfile? = nil,
         session: LanguageModelSession? = nil,
         allowedTools: [String]? = nil,
         orchestrator: AgentOrchestrator,
         requestId: UUID = UUID(),
+        traceAttribution: RunTraceModelAttribution? = nil,
+        activatedSkillBlock: String = "",
         onEvent: (@Sendable (RuntimeEvent) -> Void)? = nil,
         onUpdate: (@Sendable (String) -> Void)? = nil
     ) async -> RuntimeTerminalState {
-        let activeCandidates = ModelCircuitBreaker.shared.filterAvailableCandidates(candidates: candidates)
+        let eligible = privateSpace ? candidates.filter { Self.canReceivePrivateContext($0.provider) } : candidates
+        let activeCandidates = ModelCircuitBreaker.shared.filterAvailableCandidates(candidates: eligible)
         guard !activeCandidates.isEmpty else {
             return .fallbackExhausted(errors: ["No provider candidates available"])
         }
@@ -57,31 +82,74 @@ public final class ProviderFallbackExecutor {
             var accumulatedText = ""
             let attemptStartedAt = ContinuousClock.now
 
+            let sendPrivateInstructions = Self.canReceivePrivateContext(candidate.provider)
+            let attemptHistory = Self.historyForAttempt(provider: candidate.provider, history: history)
+            let attemptInstructions = Self.instructionsForAttempt(
+                provider: candidate.provider, local: instructions, hosted: hostedInstructions
+            )
+            let explicitNativeContext = candidate.provider == .appleOnDevice
+                && (privateSpace || (hostedInstructions != nil && attemptInstructions != hostedInstructions))
+            let attemptSession: LanguageModelSession?
+            if explicitNativeContext {
+                let profile = SpecializedAgentProfile(
+                    instructions: attemptInstructions,
+                    model: SystemLanguageModel.default,
+                    toolCallingMode: toolCallingMode == .disabled ? .disallowed : .allowed,
+                    orchestrator: orchestrator,
+                    allowedTools: allowedTools ?? []
+                )
+                let transcript = orchestrator.sessionCoordinator.buildRehydratedTranscript(
+                    messages: attemptHistory, instructions: attemptInstructions
+                )
+                attemptSession = LanguageModelSession(profile: profile, history: transcript)
+            } else if candidate.provider == .applePCC, let hostedInstructions {
+                let profile = SpecializedAgentProfile(
+                    instructions: hostedInstructions,
+                    model: PrivateCloudComputeLanguageModel(),
+                    toolCallingMode: toolCallingMode == .disabled ? .disallowed : .allowed,
+                    orchestrator: orchestrator,
+                    allowedTools: allowedTools ?? [],
+                    usePrivateCloudIfAvailable: true
+                )
+                let transcript = orchestrator.sessionCoordinator.buildRehydratedTranscript(
+                    messages: attemptHistory, instructions: hostedInstructions
+                )
+                attemptSession = LanguageModelSession(profile: profile, history: transcript)
+            } else if !sendPrivateInstructions {
+                // An inherited session may already hold private context.
+                attemptSession = nil
+            } else {
+                attemptSession = session
+            }
+
             let engine = ModelRegistry.engine(
                 for: candidate.provider,
                 modelName: candidate.modelName,
                 bot: bot,
-                session: session,
+                session: attemptSession,
+                customSessionCarriesInstructions: explicitNativeContext,
                 allowedTools: allowedTools ?? [],
                 orchestrator: orchestrator
             )
 
-            var capturedTokenCounts: TokenCountInfo? = nil
+            let skillReceipt = activatedSkillBlock.isEmpty ? nil : RunTraceSkillReceipt(expectedBlock: activatedSkillBlock)
             do {
-                capturedTokenCounts = try await engine.streamResponse(
-                    prompt: prompt,
-                    attachments: attachments,
-                    history: history,
-                    instructions: instructions,
-                    toolCallingMode: toolCallingMode,
-                    onUpdate: { partial in
-                        accumulatedText = partial
-                        if !partial.hasPrefix("⚠️ The on-device model returned no output") || index == activeCandidates.count - 1 {
-                            onUpdate?(partial)
-                            onEvent?(.streamingDelta(requestId: requestId, delta: partial))
+                let capturedTokenCounts = try await RunTraceSkillReceipt.$current.withValue(skillReceipt) {
+                    try await engine.streamResponse(
+                        prompt: prompt,
+                        attachments: attachments,
+                        history: attemptHistory,
+                        instructions: attemptInstructions,
+                        toolCallingMode: toolCallingMode,
+                        onUpdate: { partial in
+                            accumulatedText = partial
+                            if !partial.hasPrefix("⚠️ The on-device model returned no output") || index == activeCandidates.count - 1 {
+                                onUpdate?(partial)
+                                onEvent?(.streamingDelta(requestId: requestId, delta: partial))
+                            }
                         }
-                    }
-                )
+                    )
+                }
 
                 let trimmed = accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty && !trimmed.hasPrefix("⚠️ The on-device model returned no output") {
@@ -91,7 +159,15 @@ public final class ProviderFallbackExecutor {
                         model: candidate.provider.displayName,
                         prompt: prompt,
                         tokenCounts: capturedTokenCounts,
-                        durationMs: elapsedMs
+                        durationMs: elapsedMs,
+                        origin: .confirmedExecution,
+                        attribution: traceAttribution.map { attribution in
+                            guard let matched = attribution.activatedSkillIDs else { return attribution }
+                            return RunTraceModelAttribution(
+                                spaceID: attribution.spaceID,
+                                activatedSkillIDs: skillReceipt?.didForwardBlock == true ? matched : []
+                            )
+                        }
                     )
 
                     // Record actual spend at execution time for billed model calls (#181 Round 11)
@@ -133,6 +209,20 @@ public final class ProviderFallbackExecutor {
         let terminal = RuntimeTerminalState.fallbackExhausted(errors: attemptedErrors)
         onEvent?(.completed(requestId: requestId, state: terminal))
         return terminal
+    }
+
+    static func instructionsForAttempt(provider: ModelProvider, local: String, hosted: String?) -> String {
+        canReceivePrivateContext(provider) ? local : (hosted ?? "")
+    }
+
+    static func historyForAttempt(provider: ModelProvider, history: [ChatMessage]) -> [ChatMessage] {
+        // System history includes automatic local compaction summaries. Preserve
+        // explicit conversation messages but never forward those system records.
+        canReceivePrivateContext(provider) ? history : history.filter { $0.role != .system }
+    }
+
+    static func canReceivePrivateContext(_ provider: ModelProvider) -> Bool {
+        provider == .appleOnDevice || provider == .fmCLI
     }
 
     private func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Double {

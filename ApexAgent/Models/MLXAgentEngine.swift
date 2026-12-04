@@ -33,6 +33,7 @@ struct MLXAgentEngine: AgentEngine {
         let useTools = toolCallingMode != .disabled
 
         var messages: [[String: Any]] = [["role": "system", "content": instructions]]
+        RunTraceSkillReceipt.noteSentContext(instructions)
         for msg in history {
             let role: String = switch msg.role {
             case .user: "user"

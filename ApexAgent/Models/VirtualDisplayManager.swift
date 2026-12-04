@@ -170,15 +170,18 @@ public final class VirtualDisplayManager {
     // MARK: - Markdown Telemetry
 
     public func formatDisplayStatusMarkdown() -> String {
-        guard !activeDisplays.isEmpty else {
-            return "No active display devices detected."
-        }
+        Self.formatDisplayStatusMarkdown(displays: activeDisplays)
+    }
 
-        var md = "### 🖥️ Virtual Display & Off-Screen Window Subsystem (\(activeDisplays.count) displays)\n\n"
+    static func formatDisplayStatusMarkdown(displays: [DisplayContext]) -> String {
+        var md = "### 🖥️ Virtual Display & Off-Screen Window Subsystem (\(displays.count) displays)\n\n"
         md += "| Display ID | Primary | Resolution (Bounds) | Backing Scale |\n"
         md += "|---|---|---|---|\n"
 
-        for d in activeDisplays {
+        if displays.isEmpty {
+            return md + "\nNo active display devices detected.\n"
+        }
+        for d in displays {
             let primaryStr = d.isMain ? "⭐ Yes" : "No"
             let resStr = "\(Int(d.bounds.width))x\(Int(d.bounds.height))"
             let scaleStr = String(format: "%.1fx", d.scaleFactor)

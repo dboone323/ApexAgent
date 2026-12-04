@@ -723,7 +723,7 @@ public struct ModelRegistry: Sendable {
         allowedTools: [String] = [],
         orchestrator: AgentOrchestrator
     ) -> LanguageModelSession? {
-        let instructions = bot?.systemInstructions ?? orchestrator.agentInstructions
+        let instructions = bot?.hostedSystemInstructions ?? orchestrator.agentInstructions
         let rawModel = self.model(for: .explicit(provider))
 
         func makeCustomSession<M: LanguageModel>(_ m: M) -> LanguageModelSession {
@@ -763,12 +763,16 @@ public struct ModelRegistry: Sendable {
         modelName: String? = nil,
         bot: BotProfile? = nil,
         session: LanguageModelSession? = nil,
+        customSessionCarriesInstructions: Bool = false,
         allowedTools: [String]? = nil,
         orchestrator: AgentOrchestrator
     ) -> any AgentEngine {
         switch provider {
         case .appleOnDevice, .applePCC:
-            return NativeAppleEngine(orchestrator: orchestrator, customSession: session)
+            return NativeAppleEngine(
+                orchestrator: orchestrator, customSession: session,
+                customSessionCarriesInstructions: customSessionCarriesInstructions
+            )
         case .fmCLI:
             return FMCLIAgentEngine(orchestrator: orchestrator, backend: .system)
         case .cloudGemini:

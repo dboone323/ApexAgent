@@ -45,14 +45,15 @@ struct AgentPrecedenceResolver: Sendable {
         archetypeName: String? = nil,
         globalInstructions: String = "",
         globalProvider: ModelProvider = ModelRegistry.activeProvider(),
-        globalAllowedTools: [String] = []
+        globalAllowedTools: [String] = [],
+        includeBotMemory: Bool = true
     ) -> ResolvedAgentContext {
         // 1. Explicit BotProfile Overrides
         if let bot = bot {
             let tools = !bot.allowedToolNames.isEmpty ? bot.allowedToolNames : globalAllowedTools
             var instructions = bot.descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedMemory = bot.memory.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedMemory.isEmpty {
+            if includeBotMemory && !trimmedMemory.isEmpty {
                 if instructions.isEmpty {
                     instructions = "Working Preferences:\n\(trimmedMemory)"
                 } else {

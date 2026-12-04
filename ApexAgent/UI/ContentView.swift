@@ -247,7 +247,15 @@ struct ContentView: View {
             DiagnosticsView()
         }
         .sheet(isPresented: $showVerification) {
-            RunVerificationView(workspacePath: orchestrator.currentWorkspacePath)
+            if botManager.activeSession == nil, orchestrator.currentConversation == nil,
+               let spaceID = spaceManager.activeSpaceId {
+                SpaceRunVerificationScope(
+                    workspacePath: orchestrator.currentWorkspacePath,
+                    spaceID: spaceID
+                )
+            } else {
+                RunVerificationView(workspacePath: orchestrator.currentWorkspacePath)
+            }
         }
         .sheet(isPresented: $showCreateBotSheet) {
             CreateBotSheet()

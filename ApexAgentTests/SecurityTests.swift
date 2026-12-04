@@ -1330,6 +1330,14 @@ struct SecurityTests {
         #expect(md.contains("| Display ID | Primary | Resolution (Bounds) | Backing Scale |"))
     }
 
+    @Test @MainActor func testHeadlessDisplayStatusPreservesSchemaWithoutInventingDevices() {
+        let markdown = VirtualDisplayManager.formatDisplayStatusMarkdown(displays: [])
+        #expect(markdown.contains("(0 displays)"))
+        #expect(markdown.contains("| Display ID | Primary | Resolution (Bounds) | Backing Scale |"))
+        #expect(markdown.contains("No active display devices detected."))
+        #expect(markdown.split(separator: "\n").filter { $0.hasPrefix("|") }.count == 2)
+    }
+
     @Test @MainActor func testAgentOrchestratorSummaryMarkdown() {
         let orch = AgentOrchestrator()
         let md = orch.exportOrchestratorSummaryMarkdown()

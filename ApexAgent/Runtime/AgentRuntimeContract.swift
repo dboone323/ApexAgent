@@ -202,6 +202,8 @@ public struct AgentRequest: Sendable {
     public let attachments: [NSImage]
     public let toolCallingMode: AgentToolCallingMode
     public let contextBudget: Int?
+    /// Set only by an ingress with an authoritative owning Space.
+    public let spaceID: UUID?
     public let metadata: [String: String]
 
     public init(
@@ -214,7 +216,8 @@ public struct AgentRequest: Sendable {
         attachments: [NSImage] = [],
         toolCallingMode: AgentToolCallingMode = .auto,
         contextBudget: Int? = nil,
-        metadata: [String: String] = [:]
+        metadata: [String: String] = [:],
+        spaceID: UUID? = nil
     ) {
         self.id = id
         self.conversationId = conversationId
@@ -225,6 +228,7 @@ public struct AgentRequest: Sendable {
         self.attachments = attachments
         self.toolCallingMode = toolCallingMode
         self.contextBudget = contextBudget
+        self.spaceID = spaceID
         self.metadata = metadata
     }
 

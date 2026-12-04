@@ -50,6 +50,67 @@ struct VoicePermissionStatus: View {
     }
 }
 
+private struct WorkspaceSkillApprovalView: View {
+    let workspacePath: String
+    @State private var candidates: [WorkspaceSkillApproval] = []
+    @State private var selected: WorkspaceSkillApproval?
+
+    var body: some View {
+        Text("Approve only skill instructions you trust. Changes to the instructions or manifest require review again.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        Button("Review skills in this workspace") {
+            candidates = SkillCatalog.workspaceSkillsForReview(workspacePath: workspacePath)
+        }
+        ForEach(candidates) { skill in
+            HStack {
+                Text(verbatim: skill.manifest.name)
+                Spacer()
+                if skill.isApproved {
+                    Button("Revoke") {
+                        skill.setApproved(false)
+                        candidates = SkillCatalog.workspaceSkillsForReview(workspacePath: workspacePath)
+                    }
+                } else {
+                    Button("Review…") { selected = skill }
+                }
+            }
+        }
+        .onChange(of: workspacePath) {
+            selected = nil
+            candidates = []
+        }
+        .sheet(item: $selected) { skill in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Review workspace instructions").font(.headline)
+                Text(verbatim: skill.source).font(.caption).textSelection(.enabled)
+                Text(verbatim: skill.manifest.description).font(.caption)
+                Text("Triggers: \(skill.manifest.triggerTerms.joined(separator: ", "))").font(.caption)
+                ScrollView {
+                    Text(verbatim: skill.instructions)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { selected = nil }.keyboardShortcut(.cancelAction)
+                    Button("Approve this version") {
+                        // Refuse to approve what changed while the review sheet was open.
+                        if SkillCatalog.workspaceSkillsForReview(workspacePath: workspacePath)
+                            .contains(where: { $0.id == skill.id }) {
+                            skill.setApproved(true)
+                        }
+                        candidates = SkillCatalog.workspaceSkillsForReview(workspacePath: workspacePath)
+                        selected = nil
+                    }
+                }
+            }
+            .padding(20)
+            .frame(width: 540, height: 360)
+        }
+    }
+}
+
 enum IsolationMode: String, CaseIterable, Identifiable {
     case none = "None"
     case appleContainer = "Apple Container"
@@ -760,6 +821,10 @@ struct SettingsView: View {
 
         SkillsSection()
             .id("skillsSection")
+
+        Section("Workspace skill approvals") {
+            WorkspaceSkillApprovalView(workspacePath: orchestrator.currentWorkspacePath)
+        }
 
         Section("Add New MCP Server") {
             VStack(alignment: .leading, spacing: AppTheme.Spacing.sm) {

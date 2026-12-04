@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SharedModels
 import SharedLogging
 
@@ -217,6 +218,27 @@ enum SkillManifestError: Error, Equatable {
     case invalidManifest(String)
 }
 
+/// Exact reviewed workspace skill content, scoped to its real workspace and source folder.
+struct WorkspaceSkillApproval: Identifiable, Sendable {
+    let manifest: SkillManifest
+    let instructions: String
+    let source: String
+    let id: String
+
+    static let defaultsKey = "apex.workspaceSkillApprovals.v1"
+
+    var isApproved: Bool {
+        (UserDefaults.standard.stringArray(forKey: Self.defaultsKey) ?? []).contains(id)
+    }
+
+    @MainActor
+    func setApproved(_ approved: Bool) {
+        var keys = Set(UserDefaults.standard.stringArray(forKey: Self.defaultsKey) ?? [])
+        if approved { keys.insert(id) } else { keys.remove(id) }
+        UserDefaults.standard.set(keys.sorted(), forKey: Self.defaultsKey)
+    }
+}
+
 enum SkillCatalog {
 
     /// Lowercase kebab ids only — a folder name doubles as the id.
@@ -360,7 +382,9 @@ enum SkillCatalog {
     /// isolated (skipped) and corrupt `manifest.json` files are moved aside
     /// to `manifest.json.corrupt-<ts>` via ``ResilientJSONStore``.
     /// If `manifest.json` is missing, synthesizes a manifest from `SKILL.md` frontmatter.
-    static func loadSkills(root: URL) -> [(manifest: SkillManifest, instructions: String)] {
+    static func loadSkills(
+        root: URL, workspaceReadOnly: Bool = false
+    ) -> [(manifest: SkillManifest, instructions: String)] {
         let fileManager = FileManager.default
         guard let names = try? fileManager.contentsOfDirectory(atPath: root.path) else { return [] }
         var skills: [(SkillManifest, String)] = []
@@ -371,19 +395,37 @@ enum SkillCatalog {
 
             var manifest: SkillManifest?
 
+            if workspaceReadOnly {
+                guard dir.resolvingSymlinksInPath().path == dir.path,
+                      skillMdUrl.resolvingSymlinksInPath().path == skillMdUrl.path,
+                      let values = try? skillMdUrl.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                      values.isRegularFile == true, let size = values.fileSize, (1...131_072).contains(size)
+                else { continue }
+            }
             if fileManager.fileExists(atPath: manifestUrl.path) {
-                guard let json = ResilientJSONStore.shared.loadJSONObject(from: manifestUrl, subsystem: "SkillCatalog") else {
-                    continue
-                }
-                do {
-                    manifest = try parseManifest(json, directoryName: name)
-                } catch {
-                    ResilientJSONStore.shared.quarantineCorruptFile(
-                        at: manifestUrl,
-                        subsystem: "SkillCatalog",
-                        errorDescription: String(describing: error)
-                    )
-                    continue
+                if workspaceReadOnly {
+                    guard manifestUrl.resolvingSymlinksInPath().path == manifestUrl.path,
+                          let values = try? manifestUrl.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                          values.isRegularFile == true, let size = values.fileSize, (1...32_768).contains(size),
+                          let bytes = try? Data(contentsOf: manifestUrl),
+                          let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                          let parsed = try? parseManifest(object, directoryName: name)
+                    else { continue }
+                    manifest = parsed
+                } else {
+                    guard let json = ResilientJSONStore.shared.loadJSONObject(
+                        from: manifestUrl, subsystem: "SkillCatalog"
+                    ) else { continue }
+                    do {
+                        manifest = try parseManifest(json, directoryName: name)
+                    } catch {
+                        ResilientJSONStore.shared.quarantineCorruptFile(
+                            at: manifestUrl,
+                            subsystem: "SkillCatalog",
+                            errorDescription: String(describing: error)
+                        )
+                        continue
+                    }
                 }
             }
 
@@ -429,57 +471,71 @@ enum SkillCatalog {
         }
     }
 
-    /// Discovers all available skills across standard locations:
-    /// 1. User directory: ~/.apex/skills
-    /// 2. Workspace directories: <workspacePath>/.agents/skills and <workspacePath>/.apex/skills
-    static func discoverAllSkills(workspacePath: String? = nil) -> [(manifest: SkillManifest, instructions: String)] {
-        var results: [(manifest: SkillManifest, instructions: String)] = []
-        var seenIds = Set<String>()
-
-        var roots: [URL] = [ApexAgentStoragePaths.skills]
-        if let ws = workspacePath, !ws.isEmpty {
-            let wsUrl = URL(fileURLWithPath: ws)
-            roots.append(wsUrl.appendingPathComponent(".agents/skills", isDirectory: true))
-            roots.append(wsUrl.appendingPathComponent(".apex/skills", isDirectory: true))
-        }
-
-        for root in roots {
-            guard FileManager.default.fileExists(atPath: root.path) else { continue }
-            let loaded = loadSkills(root: root)
-            for item in loaded {
-                if !seenIds.contains(item.manifest.id) {
-                    seenIds.insert(item.manifest.id)
-                    results.append(item)
-                }
+    static func workspaceSkillsForReview(workspacePath: String?) -> [WorkspaceSkillApproval] {
+        guard let workspacePath, !workspacePath.isEmpty else { return [] }
+        let workspace = URL(fileURLWithPath: workspacePath, isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return [".agents/skills", ".apex/skills"].flatMap { relative -> [WorkspaceSkillApproval] in
+            let root = workspace.appendingPathComponent(relative, isDirectory: true)
+            guard root.resolvingSymlinksInPath().path == root.path else { return [] }
+            return loadSkills(root: root, workspaceReadOnly: true).compactMap { item in
+                guard let manifest = try? encoder.encode(item.manifest) else { return nil }
+                let components = [root.path, String(decoding: manifest, as: UTF8.self), item.instructions]
+                guard let bytes = try? encoder.encode(components) else { return nil }
+                let key = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+                return WorkspaceSkillApproval(
+                    manifest: item.manifest, instructions: item.instructions, source: root.path, id: key
+                )
             }
         }
-        return results
+    }
+
+    /// The user skills library is unchanged. A repository skill is not an instruction
+    /// until its exact workspace, manifest and text have been reviewed and approved.
+    static func discoverAllSkills(workspacePath: String? = nil) -> [(manifest: SkillManifest, instructions: String)] {
+        var seenIDs = Set<String>()
+        let installed = loadSkills(root: ApexAgentStoragePaths.skills)
+        let approved = workspaceSkillsForReview(workspacePath: workspacePath)
+            .filter(\.isApproved)
+            .map { (manifest: $0.manifest, instructions: $0.instructions) }
+        return (installed + approved).filter { seenIDs.insert($0.manifest.id).inserted }
     }
 
     /// Evaluates prompt against all available skills (user ~/.apex/skills and workspace .agents/skills)
     /// and formats instructional context to inject into an agent's turn.
     static func skillInstructions(for prompt: String, workspacePath: String? = nil) -> String {
+        instructionContext(for: prompt, workspacePath: workspacePath).text
+    }
+
+    static func instructionContext(
+        for prompt: String,
+        workspacePath: String? = nil
+    ) -> (text: String, activatedIDs: [String]) {
         let skills = discoverAllSkills(workspacePath: workspacePath)
-        guard !skills.isEmpty else { return "" }
+        guard !skills.isEmpty else { return ("", []) }
 
         let matching = matchingSkills(prompt: prompt, skills: skills)
         if !matching.isEmpty {
             var section = "### 🛠️ Activated Skills for this Turn\n"
             section += "The following skills match the current user intent. Follow their workflows and principles strictly:\n\n"
+            var activatedIDs: [String] = []
             for m in matching {
                 if let entry = skills.first(where: { $0.manifest.id == m.id }) {
                     section += "#### Skill: \(m.name) (`\(m.id)` v\(m.version))\n"
                     section += entry.instructions + "\n\n"
+                    activatedIDs.append(m.id)
                 }
             }
-            return section.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (section.trimmingCharacters(in: .whitespacesAndNewlines), activatedIDs)
         } else {
             var summary = "### 🧩 Available Skills Catalog\n"
             summary += "You have access to the following specialized skills if needed for this project:\n"
             for skill in skills {
                 summary += "- **\(skill.manifest.name)** (`\(skill.manifest.id)`): \(skill.manifest.description)\n"
             }
-            return summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (summary.trimmingCharacters(in: .whitespacesAndNewlines), [])
         }
     }
 

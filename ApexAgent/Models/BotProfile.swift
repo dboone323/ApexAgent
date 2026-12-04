@@ -95,9 +95,8 @@ final class BotProfile {
         self.lastActiveAt = Date()
     }
 
-    /// The full system prompt assembled from the Bot's description + memory.
-    /// This is what gets fed into the LanguageModelSession as instructions.
-    var systemInstructions: String {
+    /// User-authored persona and role only. Do not include automatically recalled or durable memory.
+    var hostedSystemInstructions: String {
         var parts: [String] = []
         if !title.isEmpty {
             parts.append("You are \(name). \(title)")
@@ -107,10 +106,13 @@ final class BotProfile {
         if !descriptionText.isEmpty {
             parts.append(descriptionText)
         }
-        if !memory.isEmpty {
-            parts.append("\n\n--- Durable working context ---\n\(memory)")
-        }
         return parts.joined(separator: "\n\n")
+    }
+
+    /// Full prompt confined to the on-device session.
+    var systemInstructions: String {
+        guard !memory.isEmpty else { return hostedSystemInstructions }
+        return hostedSystemInstructions + "\n\n\n\n--- Durable working context ---\n" + memory
     }
 }
 

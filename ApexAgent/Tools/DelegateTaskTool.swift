@@ -27,6 +27,15 @@ struct DelegateTaskTool: Tool {
 
     @TaskLocal static var activeDelegationDepth: Int = 0
 
+    static func delegatedRequest(agentType: AgentType, prompt: String) -> AgentRequest {
+        AgentRequest(
+            senderIdentity: .archetype(agentType),
+            prompt: prompt,
+            toolCallingMode: .auto,
+            spaceID: RunTraceContext.current?.usageSpaceID
+        )
+    }
+
     func call(arguments: Arguments) async throws -> String {
         guard Self.activeDelegationDepth < 2 else {
             return "ERROR: Maximum delegation depth reached. Please execute your specialized sub-task directly using your tools without delegating further."
@@ -100,11 +109,7 @@ struct DelegateTaskTool: Tool {
 
                 // 2. Generate the sub-agent response with AgentRequestRouter resilience & fallback
                 let agentType = AgentType(rawValue: agent.name) ?? .developer
-                let request = AgentRequest(
-                    senderIdentity: .archetype(agentType),
-                    prompt: arguments.taskDescription,
-                    toolCallingMode: .auto
-                )
+                let request = Self.delegatedRequest(agentType: agentType, prompt: arguments.taskDescription)
 
                 let terminalState = await AgentRequestRouter.shared.route(
                     request,

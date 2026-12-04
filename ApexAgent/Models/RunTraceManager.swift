@@ -19,8 +19,30 @@ public enum RunTraceStorage {
     }
 
     public static func saveTrace(_ trace: RunTrace, workspacePath: String? = nil) throws {
+        try saveTrace(trace, workspacePath: workspacePath, workspaceOnly: false)
+    }
+
+    static func spaceUsagePath(spaceID: UUID) -> String {
+        ApexAgentStoragePaths.directory("space-usage")
+            .appendingPathComponent(spaceID.uuidString, isDirectory: true).path
+    }
+
+    fileprivate static func sweepExpiredSpaceUsageTraces() {
+        let root = ApexAgentStoragePaths.directory("space-usage")
+        let dirs = (try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]
+        )) ?? []
+        for dir in dirs where UUID(uuidString: dir.lastPathComponent) != nil {
+            guard let values = try? dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  values.isDirectory == true, values.isSymbolicLink == false else { continue }
+            _ = sweepExpiredTraces(workspacePath: dir.path)
+        }
+    }
+
+    fileprivate static func saveTrace(_ trace: RunTrace, workspacePath: String?, workspaceOnly: Bool) throws {
         let dir = traceDirectory(workspacePath: workspacePath)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let permissions: [FileAttributeKey: Any]? = workspaceOnly ? [.posixPermissions: 0o700] : nil
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: permissions)
         let fileURL = traceFileURL(for: trace.id, workspacePath: workspacePath)
 
         let encoder = JSONEncoder()
@@ -29,12 +51,25 @@ public enum RunTraceStorage {
         let data = try encoder.encode(trace)
         try data.write(to: fileURL, options: .atomic)
 
-        // Also mirror to global standard traces registry so lookup by runId works anywhere
-        if workspacePath != nil {
+        // Keep new attribution inside the trace's original workspace or private Space.
+        if workspaceOnly {
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        }
+        if workspacePath != nil && !workspaceOnly {
             let globalDir = ApexAgentStoragePaths.directory("traces")
             try? FileManager.default.createDirectory(at: globalDir, withIntermediateDirectories: true)
             let globalURL = globalDir.appendingPathComponent("\(trace.id).json")
-            try? data.write(to: globalURL, options: .atomic)
+            if trace.events.contains(where: { $0.modelAttribution != nil }) {
+                var mirror = trace
+                for index in mirror.events.indices {
+                    mirror.events[index].modelAttribution = nil
+                }
+                if let mirrorData = try? encoder.encode(mirror) {
+                    try? mirrorData.write(to: globalURL, options: .atomic)
+                }
+            } else {
+                try? data.write(to: globalURL, options: .atomic)
+            }
         }
     }
 
@@ -121,13 +156,33 @@ public final class RunTraceRecorder: @unchecked Sendable {
     private let lock = NSLock()
     public private(set) var trace: RunTrace
     public let workspacePath: String?
+    /// Authoritative only for a Space-owned, task-local metrics scope.
+    let usageSpaceID: UUID?
 
     public var runId: String { trace.id }
 
-    public init(trace: RunTrace, workspacePath: String? = nil) {
+    public convenience init(trace: RunTrace, workspacePath: String? = nil) {
+        self.init(trace: trace, workspacePath: workspacePath, usageSpaceID: nil)
+    }
+
+    private init(trace: RunTrace, workspacePath: String?, usageSpaceID: UUID?) {
         self.trace = trace
         self.workspacePath = workspacePath
-        try? RunTraceStorage.saveTrace(self.trace, workspacePath: self.workspacePath)
+        self.usageSpaceID = usageSpaceID
+        if usageSpaceID == nil { persistTrace() }
+    }
+
+    // This scope is task-local and never goes through the global active recorder.
+    static func spaceUsage(spaceID: UUID) -> RunTraceRecorder {
+        RunTraceRecorder(
+            trace: RunTrace(),
+            workspacePath: RunTraceStorage.spaceUsagePath(spaceID: spaceID),
+            usageSpaceID: spaceID
+        )
+    }
+
+    private func persistTrace() {
+        try? RunTraceStorage.saveTrace(trace, workspacePath: workspacePath, workspaceOnly: usageSpaceID != nil)
     }
 
     @discardableResult
@@ -137,8 +192,24 @@ public final class RunTraceRecorder: @unchecked Sendable {
 
         let nextSeq = trace.events.count + 1
         let event = buildEvent(nextSeq)
+        if let usageSpaceID {
+            guard event.kind == .modelCall, event.modelCallOrigin == .confirmedExecution,
+                  event.modelAttribution?.spaceID == usageSpaceID else { return event }
+            let metrics = RunTraceEvent.modelCall(
+                sequence: nextSeq,
+                model: event.model.map { RunTraceEvent.sanitizeSummary($0) } ?? "",
+                prompt: "",
+                tokenCounts: event.tokenCounts,
+                durationMs: event.durationMs,
+                origin: .confirmedExecution,
+                attribution: event.modelAttribution
+            )
+            trace.events.append(metrics)
+            persistTrace()
+            return metrics
+        }
         trace.events.append(event)
-        try? RunTraceStorage.saveTrace(trace, workspacePath: workspacePath)
+        persistTrace()
 
         // Also emit to in-memory TraceBus for unified telemetry view
         TraceBus.shared.append(TraceEvent(
@@ -155,7 +226,9 @@ public final class RunTraceRecorder: @unchecked Sendable {
         defer { lock.unlock() }
         trace.finishedAt = Date()
         trace.status = status
-        try? RunTraceStorage.saveTrace(trace, workspacePath: workspacePath)
+        if usageSpaceID == nil || !trace.events.isEmpty {
+            persistTrace()
+        }
     }
 
     public func currentTraceSnapshot() -> RunTrace {
@@ -185,6 +258,7 @@ public final class RunTraceManager: @unchecked Sendable {
     public init() {
         // Run 7-day retention sweep on startup
         RunTraceStorage.sweepExpiredTraces(maxAgeDays: 7)
+        RunTraceStorage.sweepExpiredSpaceUsageTraces()
     }
 
     @discardableResult
@@ -234,7 +308,9 @@ public final class RunTraceManager: @unchecked Sendable {
         model: String,
         prompt: String,
         tokenCounts: TokenCountInfo? = nil,
-        durationMs: Double? = nil
+        durationMs: Double? = nil,
+        origin: ModelCallOrigin? = nil,
+        attribution: RunTraceModelAttribution? = nil
     ) -> RunTraceEvent? {
         guard let recorder = activeRecorder else { return nil }
         return recorder.appendEvent { seq in
@@ -243,7 +319,9 @@ public final class RunTraceManager: @unchecked Sendable {
                 model: model,
                 prompt: prompt,
                 tokenCounts: tokenCounts,
-                durationMs: durationMs
+                durationMs: durationMs,
+                origin: origin,
+                attribution: recorder.workspacePath == nil ? nil : attribution
             )
         }
     }

@@ -54,6 +54,8 @@ public final class RunVerificationViewModel: ObservableObject {
                 self.statusMessage = "Trace not found on disk for \(runId)"
             }
         } catch {
+            self.currentTrace = nil
+            self.artifacts = []
             self.statusMessage = "Error loading trace: \(error.localizedDescription)"
         }
     }
@@ -121,6 +123,14 @@ public struct RunVerificationView: View {
                 .background(Color(nsColor: .controlBackgroundColor))
 
             Divider()
+
+            if let trace = viewModel.currentTrace {
+                RunTraceUsageView(usage: RunTraceUsage(trace: trace))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+
+                Divider()
+            }
 
             // Artifact List
             if viewModel.artifacts.isEmpty {

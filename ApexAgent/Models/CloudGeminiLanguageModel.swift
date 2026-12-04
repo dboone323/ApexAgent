@@ -410,6 +410,8 @@ struct GeminiAgentEngine: AgentEngine {
             effectiveSystemInstructions = SecretRedactor.redact(text: instructions)
         }
 
+        RunTraceSkillReceipt.noteSentContext(effectiveSystemInstructions)
+
         // Prepare tool declarations (filtered by allowedTools or IntentToolSelector)
         var geminiToolsPayload: [[String: Any]] = []
         if effectiveToolMode != .disabled {

@@ -106,6 +106,7 @@ extension BotSession {
                     base: self.systemInstructions,
                     isDirectMention: targetsSelf
                 ),
+                hostedIngressInstructions: self.bot.hostedSystemInstructions,
                 orchestrator: orch,
                 onUpdate: { [weak self] partialContent in
                     Task { @MainActor [weak self] in
@@ -202,6 +203,7 @@ extension BotSession {
             session: session,
             history: ephemeralHistory,
             instructions: instructions,
+            hostedIngressInstructions: bot.hostedSystemInstructions,
             orchestrator: orch,
             onEvent: { _ in },
             onUpdate: { _ in }
@@ -272,6 +274,7 @@ extension BotSession {
                     base: instructions,
                     isDirectMention: true
                 ),
+                hostedIngressInstructions: targetBot.hostedSystemInstructions,
                 orchestrator: orch,
                 onUpdate: { [weak self] partialContent in
                     Task { @MainActor [weak self] in

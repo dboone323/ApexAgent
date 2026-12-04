@@ -13,6 +13,12 @@ public enum RunTraceEventKind: String, Codable, Sendable, CaseIterable {
     case reviewCheckpoint = "reviewCheckpoint"
 }
 
+/// Describes what a recorded model timing measured. Older traces omit this field.
+public enum ModelCallOrigin: String, Codable, Sendable {
+    case routingDecision
+    case confirmedExecution
+}
+
 // MARK: - Token Count Information
 
 public struct TokenCountInfo: Codable, Sendable, Equatable {
@@ -24,6 +30,25 @@ public struct TokenCountInfo: Codable, Sendable, Equatable {
         self.promptTokens = promptTokens
         self.completionTokens = completionTokens
         self.totalTokens = totalTokens > 0 ? totalTokens : (promptTokens + completionTokens)
+    }
+}
+
+/// IDs of the context sent with an execution, not proof a skill caused it.
+public struct RunTraceModelAttribution: Codable, Sendable, Equatable {
+    public let spaceID: UUID?
+    public let activatedSkillIDs: [String]?
+
+    public init(spaceID: UUID? = nil, activatedSkillIDs: [String]) {
+        self.spaceID = spaceID
+        self.activatedSkillIDs = Self.validatedSkillIDs(activatedSkillIDs)
+    }
+
+    static func validatedSkillIDs(_ ids: [String]) -> [String]? {
+        guard ids.allSatisfy({
+            $0.range(of: SkillCatalog.safeIdPattern, options: .regularExpression) != nil &&
+                SecretRedactor.redact(text: $0) == $0
+        }) else { return nil }
+        return Array(Set(ids)).sorted()
     }
 }
 
@@ -39,6 +64,8 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
     public let model: String?
     public let promptSummary: String?
     public let tokenCounts: TokenCountInfo?
+    public let modelCallOrigin: ModelCallOrigin?
+    public internal(set) var modelAttribution: RunTraceModelAttribution?
     public let durationMs: Double?
 
     // Tool Call details
@@ -78,6 +105,8 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
         promptSummary: String? = nil,
         tokenCounts: TokenCountInfo? = nil,
         durationMs: Double? = nil,
+        modelCallOrigin: ModelCallOrigin? = nil,
+        modelAttribution: RunTraceModelAttribution? = nil,
         toolName: String? = nil,
         argumentsSummary: String? = nil,
         resultSummary: String? = nil,
@@ -104,6 +133,8 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
         self.model = model
         self.promptSummary = promptSummary.map { Self.sanitizeSummary($0) }
         self.tokenCounts = tokenCounts
+        self.modelCallOrigin = modelCallOrigin
+        self.modelAttribution = modelAttribution
         self.durationMs = durationMs
         self.toolName = toolName
         self.argumentsSummary = argumentsSummary.map { Self.sanitizeSummary($0) }
@@ -148,7 +179,9 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
         model: String,
         prompt: String,
         tokenCounts: TokenCountInfo? = nil,
-        durationMs: Double? = nil
+        durationMs: Double? = nil,
+        origin: ModelCallOrigin? = nil,
+        attribution: RunTraceModelAttribution? = nil
     ) -> RunTraceEvent {
         RunTraceEvent(
             sequence: sequence,
@@ -156,7 +189,9 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
             model: model,
             promptSummary: sanitizeSummary(prompt),
             tokenCounts: tokenCounts,
-            durationMs: durationMs
+            durationMs: durationMs,
+            modelCallOrigin: origin,
+            modelAttribution: attribution
         )
     }
 

@@ -391,6 +391,7 @@
 		7C351E8B3BDB2259AE4A2D0D /* ApexAgentCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BF959C9824A399A7C6398153 /* ApexAgentCore.framework */; };
 		7CA4054ED5A75F487BAB7028 /* SwarmConcurrencyAuditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBD9DBAEE108C819D563770D /* SwarmConcurrencyAuditorTests.swift */; };
 		7CAE359411202EB8D0D9881C /* RunVerificationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DD23B48A96CB93A36C31FA6 /* RunVerificationView.swift */; };
+		37AF616F51B142F7901887E4 /* RunTraceUsageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E495D6457B7C46AFBACFC66E /* RunTraceUsageView.swift */; };
 		7D22AB2A73F0FC1DA59EFE27 /* GeneratedContent+JSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0E77C44B399B3BE2F5D4C5 /* GeneratedContent+JSON.swift */; };
 		7E7A80CC0D0C6C9AF33BDE58 /* SharedKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9339DA69FCF40209669906C3 /* SharedKit.swift */; };
 		7F8237AE87F29A59A66F22D4 /* DotSandboxManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F40413DDC9CCE9D24C8578A6 /* DotSandboxManager.swift */; };
@@ -564,6 +565,7 @@
 		B8B97E857F6B52A23350E186 /* SkillsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 861FB3A27CC72FE482ADEFC1 /* SkillsSection.swift */; };
 		B95B7D14FFF21FFFBE201AB9 /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E47159FE60C60728E4EC287D /* SidebarView.swift */; };
 		B9D3A2B9E965A15112DB5D4E /* TraceFirstObservabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D9226EAE75809EFD7D08710 /* TraceFirstObservabilityTests.swift */; };
+		B260B502F45E4B4B8154F2F3 /* RunTraceUsageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 096966ED22B045B7B800AFD7 /* RunTraceUsageTests.swift */; };
 		B9E2A3893E23B9C845C727C3 /* HeartbeatJudgementPass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9593BDBA46A37AEAFB63725A /* HeartbeatJudgementPass.swift */; };
 		B9E6ADAC582942E2D4A42FB0 /* ScreenHighlightOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 283522708C14485797415040 /* ScreenHighlightOverlay.swift */; };
 		B9FB0F12B56E10B2733813B5 /* ContainerizationOCI in Frameworks */ = {isa = PBXBuildFile; productRef = E64C2E4EB93296112ABEB980 /* ContainerizationOCI */; };
@@ -757,6 +759,7 @@
 		F403C4FE08C9F2F4B3B6EF5E /* StateGraph.swift in Sources */ = {isa = PBXBuildFile; fileRef = 705720CD0FBDCE38AA83CDA7 /* StateGraph.swift */; };
 		F420588443F86E22DBE00FC6 /* AutomationWorkflows+71to80.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CBBD144EC4039DC0E5977CF /* AutomationWorkflows+71to80.swift */; };
 		F4212C1060B62F0A27380C1A /* RunTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 510CE238AE40900E4A49B8F6 /* RunTrace.swift */; };
+		21B677D0059D4DAEB7DD4F77 /* RunTraceUsage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5960B7299F94FA1A742D69E /* RunTraceUsage.swift */; };
 		F46E63BAF2AC2C9A1A916B9A /* MemoryCompactionAuditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19D8D4BF60AD045D87D922EF /* MemoryCompactionAuditorTests.swift */; };
 		F4B30F90DC0B0A8F05C1BBA4 /* ProcessRunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 098BA66CD204434B04EF593F /* ProcessRunnerTests.swift */; };
 		F4D0F3AADC060C16AD9B9BC0 /* SecretsHygieneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A5FA10B3B6C2DD6525D989F /* SecretsHygieneTests.swift */; };
@@ -1109,6 +1112,7 @@
 		1C76440A35838941EFC30E32 /* ApexAgentApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApexAgentApp.swift; sourceTree = "<group>"; };
 		1C7E69FB4A4DC6743A895DFD /* CreateSkillSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreateSkillSheet.swift; sourceTree = "<group>"; };
 		1D9226EAE75809EFD7D08710 /* TraceFirstObservabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraceFirstObservabilityTests.swift; sourceTree = "<group>"; };
+		096966ED22B045B7B800AFD7 /* RunTraceUsageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunTraceUsageTests.swift; sourceTree = "<group>"; };
 		1DB4AE52709A0E0EE2CBBCE7 /* FullDuplexVoiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullDuplexVoiceTests.swift; sourceTree = "<group>"; };
 		1DC8606413DFBC7FBA7868BD /* AppIntentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntentsTests.swift; sourceTree = "<group>"; };
 		1DD878E655BCB9B2D4C9DA50 /* RoutineCronModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineCronModelTests.swift; sourceTree = "<group>"; };
@@ -1172,6 +1176,7 @@
 		2D37200B382453196FCE2722 /* DaemonAndPeerGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonAndPeerGateTests.swift; sourceTree = "<group>"; };
 		2D721ADBD02CBB80273EB777 /* SecurityGovernanceProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityGovernanceProfile.swift; sourceTree = "<group>"; };
 		2DD23B48A96CB93A36C31FA6 /* RunVerificationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunVerificationView.swift; sourceTree = "<group>"; };
+		E495D6457B7C46AFBACFC66E /* RunTraceUsageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunTraceUsageView.swift; sourceTree = "<group>"; };
 		2E16B254EC6E7D544CB62A48 /* SpaceProposalAuditTrail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceProposalAuditTrail.swift; sourceTree = "<group>"; };
 		2E1C652C8D86994959C38472 /* OTLPExporterAuditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OTLPExporterAuditor.swift; sourceTree = "<group>"; };
 		2E675D2E8EF03FD61A52FB7A /* ScreenshotTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotTool.swift; sourceTree = "<group>"; };
@@ -1260,6 +1265,7 @@
 		50100DAB4FA68ECDD01453DE /* EventTriggerWatchers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventTriggerWatchers.swift; sourceTree = "<group>"; };
 		509E9AED7547A2311C8495D3 /* SpaceSecurityAuditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceSecurityAuditor.swift; sourceTree = "<group>"; };
 		510CE238AE40900E4A49B8F6 /* RunTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunTrace.swift; sourceTree = "<group>"; };
+		F5960B7299F94FA1A742D69E /* RunTraceUsage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunTraceUsage.swift; sourceTree = "<group>"; };
 		514DADE990F05C6E631E1E85 /* SARIFReportExporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SARIFReportExporterTests.swift; sourceTree = "<group>"; };
 		51B98606B9A9E8579CDBF301 /* CognitiveMemoryEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CognitiveMemoryEngine.swift; sourceTree = "<group>"; };
 		5204B89943DCB02BC20C1E6F /* CopilotMultiModelRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CopilotMultiModelRouter.swift; sourceTree = "<group>"; };
@@ -2222,6 +2228,7 @@
 				16DB74C91548C4E7579E0B21 /* RoutinesSection.swift */,
 				9A051E81F3021B2F7708A416 /* RoutinesSidebarViews.swift */,
 				2DD23B48A96CB93A36C31FA6 /* RunVerificationView.swift */,
+				E495D6457B7C46AFBACFC66E /* RunTraceUsageView.swift */,
 				283522708C14485797415040 /* ScreenHighlightOverlay.swift */,
 				4D1F7E72D40053469FE8B8F4 /* SettingsView.swift */,
 				E47159FE60C60728E4EC287D /* SidebarView.swift */,
@@ -2370,6 +2377,7 @@
 				4E5EB5CBFBE87D2B9DDE4876 /* RoutineReplayAuditor.swift */,
 				AE7442F4F365046F261DD206 /* RoutineRun.swift */,
 				510CE238AE40900E4A49B8F6 /* RunTrace.swift */,
+				F5960B7299F94FA1A742D69E /* RunTraceUsage.swift */,
 				25C2C63CE02D27B599158336 /* RunTraceManager.swift */,
 				B90D3C00E16092315CC2B1EB /* RunTraceReplayer.swift */,
 				35B9B1990E7D6E813F478C48 /* ScreenStreamer.swift */,
@@ -2926,6 +2934,7 @@
 				B47774CBBD2EE0A1C7038EFC /* TraceBusEventStreamTests.swift */,
 				05754A6B56C3AD22D94415F4 /* TraceBusTests.swift */,
 				1D9226EAE75809EFD7D08710 /* TraceFirstObservabilityTests.swift */,
+				096966ED22B045B7B800AFD7 /* RunTraceUsageTests.swift */,
 				9937A31F0090A25A173C2944 /* TraceSpanExporterTests.swift */,
 				C8F0624D77303AF383DE8AF0 /* TracingTests.swift */,
 				0B7700FB9D45524A4DE2B253 /* TransactionalEmailAuditorTests.swift */,
@@ -3635,9 +3644,11 @@
 				107210C8307B8B52632701E7 /* RoutinesSection.swift in Sources */,
 				1AE5BA056A96457FF41C6F57 /* RoutinesSidebarViews.swift in Sources */,
 				F4212C1060B62F0A27380C1A /* RunTrace.swift in Sources */,
+				21B677D0059D4DAEB7DD4F77 /* RunTraceUsage.swift in Sources */,
 				25AD0E8A02E063F9304FC309 /* RunTraceManager.swift in Sources */,
 				75EBF407EB30389B76BBBFC1 /* RunTraceReplayer.swift in Sources */,
 				7CAE359411202EB8D0D9881C /* RunVerificationView.swift in Sources */,
+				37AF616F51B142F7901887E4 /* RunTraceUsageView.swift in Sources */,
 				5AD658859C98BDB47E5B22AC /* RunWorkflowTool.swift in Sources */,
 				3C421EA0BD041F565C8CD004 /* SARIFReportExporter.swift in Sources */,
 				7B4A22ABDB39770725E74656 /* SchedulerCLI.swift in Sources */,
@@ -4121,6 +4132,7 @@
 				858877614A6B2235468A0AC7 /* TraceBusEventStreamTests.swift in Sources */,
 				EE36DCFC4AEBED5D9471D68C /* TraceBusTests.swift in Sources */,
 				B9D3A2B9E965A15112DB5D4E /* TraceFirstObservabilityTests.swift in Sources */,
+				B260B502F45E4B4B8154F2F3 /* RunTraceUsageTests.swift in Sources */,
 				9AFD84109FEF8910BB7E7B30 /* TraceSpanExporterTests.swift in Sources */,
 				A907901AC2FBE09D3FB58EA3 /* TracingTests.swift in Sources */,
 				7FFBBFF921EE6F35EFC10700 /* TransactionalEmailAuditorTests.swift in Sources */,

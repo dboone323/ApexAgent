@@ -886,7 +886,8 @@ public final class ModelRouter: @unchecked Sendable {
             model: decision.selectedModelId,
             prompt: "taskKind: \(decision.taskKind.rawValue)",
             tokenCounts: nil,
-            durationMs: decision.latencyMs
+            durationMs: decision.latencyMs,
+            origin: .routingDecision
         )
     }
 

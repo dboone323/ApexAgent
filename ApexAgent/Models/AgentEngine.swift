@@ -138,9 +138,18 @@ public actor AFMCallSerializer {
 struct NativeAppleEngine: AgentEngine {
     let orchestrator: AgentOrchestrator
     var customSession: LanguageModelSession?
+    var customSessionCarriesInstructions = false
     var timeoutOverride: TimeInterval? = nil
     var customResponder: (@Sendable (Prompt, GenerationOptions) async throws -> String)? = nil
     @MainActor static var testResponder: (@Sendable (Prompt, GenerationOptions) async throws -> String)? = nil
+
+    static func submittedSemanticContext(
+        instructions: String, baseInstructions: String, explicitlyNoTools: Bool
+    ) -> String {
+        guard !explicitlyNoTools, !baseInstructions.isEmpty,
+              instructions.hasPrefix(baseInstructions) else { return "" }
+        return String(instructions.dropFirst(baseInstructions.count))
+    }
 
     @discardableResult
     func streamResponse(
@@ -169,6 +178,7 @@ struct NativeAppleEngine: AgentEngine {
             )
         } else if let customSession {
             session = customSession
+            if customSessionCarriesInstructions { RunTraceSkillReceipt.noteSentContext(instructions) }
         } else if let defaultSession = orchestrator.session {
             session = defaultSession
         } else {
@@ -185,12 +195,12 @@ struct NativeAppleEngine: AgentEngine {
         let resolvedOptions = options
 
         // Extract semantic RAG context (the portion appended to orchestrator.agentInstructions)
-        let semanticContext: String
-        if !explicitlyNoTools && !orchestrator.agentInstructions.isEmpty && instructions.hasPrefix(orchestrator.agentInstructions) {
-            semanticContext = String(instructions.dropFirst(orchestrator.agentInstructions.count))
-        } else {
-            semanticContext = ""
-        }
+        let semanticContext = Self.submittedSemanticContext(
+            instructions: instructions,
+            baseInstructions: orchestrator.agentInstructions,
+            explicitlyNoTools: explicitlyNoTools
+        )
+        RunTraceSkillReceipt.noteSentContext(SecretRedactor.redact(text: semanticContext))
         let promptWithContext = SecretRedactor.redact(text: prompt + semanticContext)
         let explicitToolDirective: String
         if lowerPrompt.contains("convene_meeting") {
@@ -473,6 +483,7 @@ struct FMCLIAgentEngine: AgentEngine {
         let cleanInstructions = SecretRedactor.redact(text: instructions.trimmingCharacters(in: .whitespacesAndNewlines))
         if !explicitlyNoTools && !cleanInstructions.isEmpty {
             args += ["--instructions", cleanInstructions]
+            RunTraceSkillReceipt.noteSentContext(cleanInstructions)
         }
         args.append(SecretRedactor.redact(text: prompt.trimmingCharacters(in: .whitespacesAndNewlines)))
 

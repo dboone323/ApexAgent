@@ -228,6 +228,7 @@ final class GroupChatSession {
                 session: session.session,
                 history: [],
                 instructions: instructions,
+                hostedIngressInstructions: bot.hostedSystemInstructions + "\n\n" + groupBotInstructions(botName: bot.name),
                 orchestrator: orchestrator,
                 onUpdate: { [weak self] partialContent in
                     Task { @MainActor [weak self] in
