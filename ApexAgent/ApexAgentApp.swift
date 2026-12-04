@@ -18,6 +18,7 @@ public struct ApexAgentApp: App {
     let computer: Computer
     @State private var skillManager = SkillManager.shared
     @State private var routineManager = RoutineManager.shared
+    @Environment(\.openWindow) private var openWindow
 
     private var isTestMode: Bool {
         ProcessInfo.processInfo.environment["APEX_TEST_MODE"] == "1"
@@ -126,6 +127,10 @@ public struct ApexAgentApp: App {
             }
 
             CommandMenu("Go") {
+                Button("Local Meeting Notes…") {
+                    openWindow(id: LocalMeetingNotesView.windowID)
+                }
+
                 Button("Routines") {
                     ShortcutRegistry.shared.dispatch(.goRoutines, orchestrator: orchestrator)
                 }
@@ -165,6 +170,10 @@ public struct ApexAgentApp: App {
             }
         }
 
+        Window("Local Meeting Notes", id: LocalMeetingNotesView.windowID) {
+            LocalMeetingNotesView()
+        }
+
         Settings {
             SettingsView()
                 .environment(orchestrator)
@@ -178,6 +187,91 @@ public struct ApexAgentApp: App {
                     for: [Conversation.self, Message.self, AgentMemory.self, AppPermissions.self, ProjectModel.self, TaskModel.self, SprintModel.self, CodeIssueModel.self, ReviewSession.self, Skill.self, Routine.self, BotProfile.self, SpaceModel.self, SpaceParticipant.self, SpaceChannel.self, SpaceMessage.self, SpacePage.self, SpacePageProposal.self],
                     inMemory: isTestMode
                 )
+        }
+    }
+}
+
+/// A bounded, deterministic preview. Treat the note text as data, never an
+/// instruction to an agent. Nothing here records audio, saves, or sends notes.
+enum LocalMeetingNotes {
+    static let maximumBytes = 65_536
+    static let maximumItems = 100
+    enum ParseError: Error, Equatable { case tooLong, tooManyItems }
+
+    static func actionItems(in transcript: String) throws -> [String] {
+        guard transcript.utf8.count <= maximumBytes else { throw ParseError.tooLong }
+        let labels = ["action item:", "action:", "todo:"]
+        var items: [String] = []
+        for line in transcript.split(whereSeparator: \.isNewline) {
+            var text = line.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("- ") || text.hasPrefix("* ") || text.hasPrefix("• ") {
+                text = text.dropFirst(2).trimmingCharacters(in: .whitespaces)
+            }
+            guard let label = labels.first(where: { text.lowercased().hasPrefix($0) }) else { continue }
+            let item = text.dropFirst(label.count).trimmingCharacters(in: .whitespaces)
+            guard !item.isEmpty else { continue }
+            guard items.count < maximumItems else { throw ParseError.tooManyItems }
+            items.append(item)
+        }
+        return items
+    }
+}
+
+struct LocalMeetingNotesView: View {
+    static let windowID = "local-meeting-notes"
+    @State private var transcript = ""
+    @State private var items: [String]?
+    @State private var validationMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Local Meeting Notes").font(.title2)
+            Text("Paste a transcript or notes. Preview lines labeled Action, Action item, or TODO. Nothing is recorded, sent, or saved.")
+                .foregroundStyle(.secondary)
+            TextEditor(text: $transcript)
+                .accessibilityLabel("Meeting transcript or notes")
+                .frame(minHeight: 180)
+                .border(Color.secondary.opacity(0.4))
+                .onChange(of: transcript) {
+                    items = nil
+                    validationMessage = nil
+                }
+            HStack {
+                Button("Preview Action Items") { preview() }
+                    .disabled(transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Clear Notes") { transcript = ""; items = nil; validationMessage = nil }
+            }
+            if let validationMessage {
+                Text(validationMessage).foregroundStyle(.secondary)
+            }
+            if let items {
+                if items.isEmpty {
+                    Text("No labeled action items found.").foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(items.indices, id: \.self) { index in
+                                Text(verbatim: items[index]).textSelection(.enabled)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(minHeight: 100)
+                    .accessibilityLabel("Action item preview")
+                }
+            }
+        }
+        .padding()
+        .frame(minWidth: 540, minHeight: 330)
+    }
+
+    private func preview() {
+        validationMessage = nil
+        do {
+            items = try LocalMeetingNotes.actionItems(in: transcript)
+        } catch {
+            items = nil
+            validationMessage = "Keep the preview within 64 KiB and 100 labeled action items."
         }
     }
 }
