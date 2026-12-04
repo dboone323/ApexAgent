@@ -18,6 +18,16 @@ struct SystemToolsTests {
         #expect(!result.isEmpty)
     }
 
+    @Test func testShortcutsToolRejectsUnknownActionAndBlankRunName() async throws {
+        let tool = AppleShortcutsTool(orchestrator: AgentOrchestrator())
+
+        let unsupported = try await tool.call(arguments: .init(action: "about", shortcutName: nil, input: nil))
+        #expect(unsupported == "ERROR: Unknown Shortcuts action. Use 'list' or 'run'.")
+
+        let missing = try await tool.call(arguments: .init(action: "run", shortcutName: "  ", input: nil))
+        #expect(missing == "ERROR: shortcutName is required for 'run' action.")
+    }
+
     @Test("OSLogQueryTool retrieves process log entries")
     func testOSLogQueryTool() async throws {
         let orchestrator = AgentOrchestrator()
