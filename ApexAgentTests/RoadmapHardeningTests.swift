@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Observation
 import os
 import WebKit
 @testable import ApexAgentCore
@@ -138,6 +139,64 @@ struct RoadmapHardeningTests {
         let browser = BrowserManager.shared
         #expect(browser.isPersistent == true)
         #expect(browser.dataStore === WKWebsiteDataStore.default())
+    }
+
+    @Test @MainActor
+    func testBrowserPrivacyPauseBlocksAccessAndDiscardsTheInMemoryDocument() async throws {
+        let browser = BrowserManager()
+        let page = "data:text/html,%3Cp%3EBenign%20local%20meeting%20notes%3C%2Fp%3E"
+        _ = try await browser.navigate(to: page)
+        #expect(try await browser.scrapePage() == "Benign local meeting notes")
+        let originalStore = browser.dataStore
+
+        browser.pauseAutomation()
+        #expect(browser.isAutomationPaused)
+        #expect(try await browser.scrapePage() == BrowserManager.pausedMessage)
+        #expect(try await browser.extractLinks() == BrowserManager.pausedMessage)
+        #expect(try await browser.navigate(to: page) == BrowserManager.pausedMessage)
+        #expect(browser.dataStore === originalStore)
+
+        browser.resumeAutomation()
+        #expect(!browser.isAutomationPaused)
+        #expect(try await browser.scrapePage().contains("Browser has not been opened yet"))
+        #expect(browser.dataStore === originalStore)
+    }
+
+    @Test @MainActor
+    func testBrowserToolDiscardsResultWhenPrivacyPauseOccursDuringRealLogging() async throws {
+        let browser = BrowserManager()
+        let orchestrator = AgentOrchestrator()
+        let tool = BrowserAutomationTool(orchestrator: orchestrator)
+        let pauseObserved = OSAllocatedUnfairLock(initialState: false)
+        let bodyText = "Only an in-memory document"
+        _ = try await browser.navigate(to: "data:text/html,%3Cp%3EOnly%20an%20in-memory%20document%3C%2Fp%3E")
+
+        let result = try await tool.withBrowserToolLogging(
+            arguments: .init(action: "scrape_page", url: nil, selector: nil, textValue: nil),
+            browser: browser
+        ) { @MainActor in
+            let page = try await browser.scrapePage()
+            #expect(page == bodyText)
+            // The next toolEvents mutation is the real wrapper's logToolEnd.
+            // Pause and resume synchronously at that mutation, after the
+            // production browser method returned and before audit/return.
+            withObservationTracking {
+                _ = orchestrator.toolEvents
+            } onChange: {
+                MainActor.assumeIsolated {
+                    browser.pauseAutomation()
+                    browser.resumeAutomation()
+                    pauseObserved.withLock { $0 = true }
+                }
+            }
+            return page
+        }
+
+        #expect(pauseObserved.withLock { $0 })
+        #expect(!browser.isAutomationPaused)
+        #expect(result == BrowserManager.pausedMessage)
+        #expect(orchestrator.toolEvents.first?.result == BrowserManager.privateResultReceipt)
+        #expect(!orchestrator.toolEvents.contains { $0.result?.contains(bodyText) == true })
     }
 
     // MARK: - Registered Tools Count

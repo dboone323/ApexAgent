@@ -1618,6 +1618,9 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             throw err
         }
 
+        let browserEpoch = name == "control_browser" ? BrowserManager.shared.beginToolCall() : nil
+        if name == "control_browser", browserEpoch == nil { return BrowserManager.pausedMessage }
+
         // Mandatory confirmation gate (gap #5): ensures MLX/Ollama engines
         // — which call orchestrator.executeToolByName directly — are subject
         // to the same confirmation gate as NativeAppleEngine's tool loop.
@@ -1652,25 +1655,29 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
         let confirmedToken = userConfirmed ? name : nil
         let startClock = ContinuousClock.now
         do {
-            let result = try await ToolConfirmationScope.$activeConfirmedToolName.withValue(confirmedToken) {
-                try await ToolTraceScope.$isTraced.withValue(true) {
-                    try await toolDispatchEngine.executeToolByName(
-                        name: name,
-                        jsonArguments: jsonArguments,
-                        allTools: allTools,
-                        bot: bot,
-                        agentIdentity: agentIdentity
-                    )
+            let result = try await BrowserAutomationAccessScope.$epoch.withValue(browserEpoch) {
+                try await ToolConfirmationScope.$activeConfirmedToolName.withValue(confirmedToken) {
+                    try await ToolTraceScope.$isTraced.withValue(true) {
+                        try await toolDispatchEngine.executeToolByName(
+                            name: name,
+                            jsonArguments: jsonArguments,
+                            allTools: allTools,
+                            bot: bot,
+                            agentIdentity: agentIdentity
+                        )
+                    }
                 }
             }
             let duration = ContinuousClock.now - startClock
             let ms = Double(duration.components.attoseconds) / 1_000_000_000_000 + Double(duration.components.seconds) * 1000
             let cleanResult = SecretRedactor.redact(text: result)
+            let publication = browserEpoch.map { BrowserManager.shared.resultPublication(for: $0) }
+            let safeResult = publication?.valueIfCurrent(cleanResult) ?? cleanResult
             RunTraceManager.shared.recordToolCall(
                 toolName: name,
                 arguments: SecretRedactor.redact(text: jsonArguments),
-                result: cleanResult,
-                status: "success",
+                result: publication?.receipt ?? safeResult,
+                status: safeResult.hasPrefix("ERROR:") && publication != nil ? "failed" : "success",
                 durationMs: ms
             )
             if name == "delegate_task" {
@@ -1679,7 +1686,7 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
                     tasksDone: 1
                 )
             }
-            return cleanResult
+            return safeResult
         } catch {
             let duration = ContinuousClock.now - startClock
             let ms = Double(duration.components.attoseconds) / 1_000_000_000_000 + Double(duration.components.seconds) * 1000
@@ -1687,10 +1694,13 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             RunTraceManager.shared.recordToolCall(
                 toolName: name,
                 arguments: SecretRedactor.redact(text: jsonArguments),
-                result: cleanError,
+                result: browserEpoch == nil ? cleanError : BrowserManager.privateResultReceipt,
                 status: "failed",
                 durationMs: ms
             )
+            if let browserEpoch, !BrowserManager.shared.resultPublication(for: browserEpoch).isCurrent() {
+                return BrowserManager.pausedMessage
+            }
             throw error
         }
     }

@@ -22,6 +22,45 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     private var offscreenWindow: NSWindow?
     private var loadedDocumentHtml: String?
     private var loadedDocumentTitle: String?
+
+    private(set) var isAutomationPaused = false
+    private var accessEpoch: UInt64 = 0
+    nonisolated static let pausedMessage = "ERROR: Browser automation is paused for privacy."
+    nonisolated static let privateResultReceipt = "Browser result omitted from logs for privacy."
+
+    func beginToolCall() -> UInt64? {
+        isAutomationPaused ? nil : accessEpoch
+    }
+
+    func resultPublication(for epoch: UInt64) -> ToolResultPublication {
+        ToolResultPublication(blockedMessage: Self.pausedMessage, receipt: Self.privateResultReceipt) {
+            self.canReturnResult(from: epoch)
+        }
+    }
+
+    func pauseAutomation() {
+        guard !isAutomationPaused else { return }
+        isAutomationPaused = true
+        accessEpoch &+= 1
+        cleanup()
+    }
+
+    func resumeAutomation() {
+        guard isAutomationPaused else { return }
+        isAutomationPaused = false
+        accessEpoch &+= 1
+    }
+
+    private func canReturnResult(from epoch: UInt64) -> Bool {
+        !isAutomationPaused && accessEpoch == epoch
+    }
+
+    private var allowsToolOperation: Bool {
+        if let epoch = BrowserAutomationAccessScope.epoch {
+            return canReturnResult(from: epoch)
+        }
+        return !isAutomationPaused
+    }
     
     func configureDataStore(_ store: WKWebsiteDataStore) {
         cleanup()
@@ -58,6 +97,8 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
     
     func navigate(to urlString: String) async throws -> String {
+        guard allowsToolOperation else { return Self.pausedMessage }
+        let epoch = accessEpoch
         let auditReport = BrowserSecurityAuditor.auditNavigationURL(urlString)
         guard auditReport.passed, let safeURL = auditReport.sanitizedURL else {
             let errorMsg = auditReport.violations.map { $0.message }.joined(separator: "; ")
@@ -105,9 +146,10 @@ class BrowserManager: NSObject, WKNavigationDelegate {
                 webView.load(URLRequest(url: url))
             }
             timer.cancel()
-            return result
+            return canReturnResult(from: epoch) ? result : Self.pausedMessage
         } catch {
             timer.cancel()
+            guard canReturnResult(from: epoch) else { return Self.pausedMessage }
             throw error
         }
     }
@@ -137,6 +179,8 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
 
     func scrapePage() async throws -> String {
+        guard allowsToolOperation else { return Self.pausedMessage }
+        let epoch = accessEpoch
         if let testHtml = loadedDocumentHtml {
             return Self.stripHtmlTags(from: testHtml)
         }
@@ -145,7 +189,7 @@ class BrowserManager: NSObject, WKNavigationDelegate {
             return "ERROR: Browser has not been opened yet. Run open_url first."
         }
         
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withProtectedResult(epoch: epoch) { continuation in
             webView.evaluateJavaScript("document.body.innerText") { result, error in
                 if let error = error {
                     continuation.resume(throwing: error)
@@ -157,6 +201,8 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
 
     func extractLinks() async throws -> String {
+        guard allowsToolOperation else { return Self.pausedMessage }
+        let epoch = accessEpoch
         if let testHtml = loadedDocumentHtml {
             let pattern = #"<a\s+(?:[^>]*?\s+)?href="([^"]*)"[^>]*>(.*?)<\/a>"#
             if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
@@ -185,7 +231,7 @@ class BrowserManager: NSObject, WKNavigationDelegate {
             return links.join('\\n');
         })()
         """
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withProtectedResult(epoch: epoch) { continuation in
             webView.evaluateJavaScript(js) { result, error in
                 if let error = error {
                     continuation.resume(throwing: error)
@@ -197,11 +243,13 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
 
     func evaluateScript(_ script: String) async throws -> String {
+        guard allowsToolOperation else { return Self.pausedMessage }
+        let epoch = accessEpoch
         guard let webView = webView else {
             return "ERROR: Browser has not been opened yet. Run open_url first."
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withProtectedResult(epoch: epoch) { continuation in
             webView.evaluateJavaScript(script) { result, error in
                 if let error = error {
                     continuation.resume(throwing: error)
@@ -215,11 +263,13 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
     
     func clickElement(selector: String) async throws -> String {
+        guard allowsToolOperation else { return Self.pausedMessage }
+        let epoch = accessEpoch
         guard let webView = webView else {
             return "ERROR: Browser has not been opened yet. Run open_url first."
         }
         
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withProtectedResult(epoch: epoch) { continuation in
             let js = """
             (function() {
                 var el = document.querySelector('\(selector.replacingOccurrences(of: "'", with: "\\'"))');
@@ -242,11 +292,13 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
     
     func inputText(selector: String, text: String) async throws -> String {
+        guard allowsToolOperation else { return Self.pausedMessage }
+        let epoch = accessEpoch
         guard let webView = webView else {
             return "ERROR: Browser has not been opened yet. Run open_url first."
         }
         
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withProtectedResult(epoch: epoch) { continuation in
             let escapedText = text.replacingOccurrences(of: "'", with: "\\'")
             let escapedSelector = selector.replacingOccurrences(of: "'", with: "\\'")
             let js = """
@@ -272,7 +324,21 @@ class BrowserManager: NSObject, WKNavigationDelegate {
         }
     }
 
+    private func withProtectedResult(
+        epoch: UInt64,
+        operation: (CheckedContinuation<String, any Error>) -> Void
+    ) async throws -> String {
+        do {
+            let result = try await withCheckedThrowingContinuation(operation)
+            return canReturnResult(from: epoch) ? result : Self.pausedMessage
+        } catch {
+            guard canReturnResult(from: epoch) else { return Self.pausedMessage }
+            throw error
+        }
+    }
+
     func clearSession() async throws -> String {
+        guard allowsToolOperation else { return Self.pausedMessage }
         let store = dataStore
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         let date = Date(timeIntervalSince1970: 0)
@@ -285,7 +351,7 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webView.evaluateJavaScript("document.title") { [weak self] result, _ in
-            guard let self = self else { return }
+            guard let self = self, self.webView === webView, !self.isAutomationPaused else { return }
             if let continuation = self.navigationContinuation {
                 self.navigationContinuation = nil
                 let title = result as? String ?? "No Title"
@@ -295,6 +361,7 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
     
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard self.webView === webView, !isAutomationPaused else { return }
         if let continuation = navigationContinuation {
             navigationContinuation = nil
             continuation.resume(throwing: error)
@@ -302,6 +369,7 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
     
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard self.webView === webView, !isAutomationPaused else { return }
         if let continuation = navigationContinuation {
             navigationContinuation = nil
             continuation.resume(throwing: error)
@@ -309,11 +377,16 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard self.webView === webView, !isAutomationPaused else { return }
         if let continuation = navigationContinuation {
             navigationContinuation = nil
             continuation.resume(throwing: NSError(domain: "BrowserManager", code: -5, userInfo: [NSLocalizedDescriptionKey: "Web content process terminated."]))
         }
     }
+}
+
+enum BrowserAutomationAccessScope {
+    @TaskLocal static var epoch: UInt64?
 }
 
 // MARK: - Browser Automation Tool
@@ -343,36 +416,60 @@ struct BrowserAutomationTool: Tool {
         var textValue: String?
     }
 
+    func withBrowserToolLogging(
+        arguments: Arguments,
+        browser: BrowserManager,
+        operation: @Sendable () async throws -> String
+    ) async throws -> String {
+        let epoch: UInt64?
+        if let inherited = BrowserAutomationAccessScope.epoch {
+            epoch = inherited
+        } else {
+            epoch = await browser.beginToolCall()
+        }
+        guard let epoch else { return BrowserManager.pausedMessage }
+        let publication = await browser.resultPublication(for: epoch)
+        guard await publication.isCurrent() else { return BrowserManager.pausedMessage }
+        return try await BrowserAutomationAccessScope.$epoch.withValue(epoch) {
+            try await executeWithLogging(
+                arguments: arguments, orchestrator: orchestrator,
+                riskDescription: "Automating browser navigation and interactions",
+                resultPublication: publication, body: operation
+            )
+        }
+    }
+
     func call(arguments: Arguments) async throws -> String {
-        return try await executeWithLogging(arguments: arguments, orchestrator: orchestrator, riskDescription: "Automating browser navigation and interactions") {
+        let browser = await BrowserManager.shared
+        return try await withBrowserToolLogging(arguments: arguments, browser: browser) {
             switch arguments.action {
             case "open_url":
                 guard let url = arguments.url else {
                     return "ERROR: url is required for open_url action."
                 }
                 do {
-                    return try await BrowserManager.shared.navigate(to: url)
+                    return try await browser.navigate(to: url)
                 } catch {
                     return "ERROR: Failed to load URL: \(error.localizedDescription)"
                 }
                 
             case "scrape_page":
-                return try await BrowserManager.shared.scrapePage()
+                return try await browser.scrapePage()
 
             case "extract_links":
-                return try await BrowserManager.shared.extractLinks()
+                return try await browser.extractLinks()
 
             case "evaluate_script":
                 guard let script = arguments.textValue else {
                     return "ERROR: textValue containing JavaScript is required for evaluate_script action."
                 }
-                return try await BrowserManager.shared.evaluateScript(script)
+                return try await browser.evaluateScript(script)
                 
             case "click_element":
                 guard let selector = arguments.selector else {
                     return "ERROR: selector is required for click_element action."
                 }
-                return try await BrowserManager.shared.clickElement(selector: selector)
+                return try await browser.clickElement(selector: selector)
                 
             case "input_text":
                 guard let selector = arguments.selector else {
@@ -381,10 +478,10 @@ struct BrowserAutomationTool: Tool {
                 guard let textValue = arguments.textValue else {
                     return "ERROR: textValue is required for input_text action."
                 }
-                return try await BrowserManager.shared.inputText(selector: selector, text: textValue)
+                return try await browser.inputText(selector: selector, text: textValue)
 
             case "clear_session":
-                return try await BrowserManager.shared.clearSession()
+                return try await browser.clearSession()
                 
             default:
                 return "ERROR: Unknown action '\(arguments.action)'. Supported: open_url, scrape_page, extract_links, click_element, input_text, evaluate_script, clear_session"

@@ -126,6 +126,15 @@ public struct ApexAgentApp: App {
                 .keyboardShortcut("v", modifiers: [.command, .shift])
             }
 
+            CommandMenu("Browser Privacy") {
+                Button("Pause Browser Automation") {
+                    BrowserManager.shared.pauseAutomation()
+                }
+                Button("Resume Browser Automation") {
+                    BrowserManager.shared.resumeAutomation()
+                }
+            }
+
             CommandMenu("Go") {
                 Button("Local Meeting Notes…") {
                     openWindow(id: LocalMeetingNotesView.windowID)
