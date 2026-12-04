@@ -226,6 +226,8 @@ extension ApexWorkflows {
         let name = "Dot Native Keychain Credential Vault & TouchID Security Gate"
         let testKey = "wf99.touchid.credential.\(UUID().uuidString)"
         let testValue = "vault_secret_val_99"
+        let scope = SpaceAgentCredentialScope(spaceID: UUID(), agentID: UUID())
+        let other = SpaceAgentCredentialScope(spaceID: UUID(), agentID: scope.agentID)
 
         var storedOk = false
         var retrievedOk = false
@@ -235,21 +237,23 @@ extension ApexWorkflows {
             try await DotCredentialVault.shared.storeSecret(
                 key: testKey,
                 value: testValue,
-                description: "Workflow 99 credential test"
+                scope: scope
             )
             storedOk = true
 
-            let retrieved = try await DotCredentialVault.shared.retrieveSecret(key: testKey)
-            retrievedOk = (retrieved == testValue)
+            let retrieved = try await DotCredentialVault.shared.retrieveSecret(key: testKey, scope: scope)
+            let isolated = try await DotCredentialVault.shared.retrieveSecret(key: testKey, scope: other)
+            retrievedOk = (retrieved == testValue) && isolated == nil
 
-            try await DotCredentialVault.shared.deleteSecret(key: testKey)
+            try await DotCredentialVault.shared.deleteSecret(key: testKey, scope: scope)
             deletedOk = true
         } catch {
             // Handled
         }
 
         let auditLog = await DotCredentialVault.shared.getAuditLog()
-        let auditVerified = auditLog.contains { $0.key == testKey && $0.action == "write" && $0.success }
+        let auditKey = scope.account(for: testKey)
+        let auditVerified = auditLog.contains { $0.key == auditKey && $0.action == "write" && $0.success }
 
         let passed = storedOk && retrievedOk && deletedOk && auditVerified
         return WorkflowResult(

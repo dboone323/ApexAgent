@@ -16,6 +16,42 @@ final class DotCredentialVaultTests: XCTestCase {
         try await super.tearDown()
     }
 
+    func testSpaceAgentScopeSeparatesCredentialsAndNeverFallsBackToOwner() async throws {
+        let vault = DotCredentialVault()
+        let key = "scope-test-" + UUID().uuidString
+        let own = SpaceAgentCredentialScope(spaceID: UUID(), agentID: UUID())
+        let otherSpace = SpaceAgentCredentialScope(spaceID: UUID(), agentID: own.agentID)
+        let otherAgent = SpaceAgentCredentialScope(spaceID: own.spaceID, agentID: UUID())
+        try await vault.storeSecret(key: key, value: "owner-test-value")
+        try await vault.storeSecret(key: key, value: "agent-test-value", scope: own)
+
+        let crossSpace = try await vault.retrieveSecret(key: key, scope: otherSpace)
+        let crossAgent = try await vault.retrieveSecret(key: key, scope: otherAgent)
+        let mine = try await vault.retrieveSecret(key: key, scope: own)
+        XCTAssertNil(crossSpace)
+        XCTAssertNil(crossAgent)
+        XCTAssertEqual(mine, "agent-test-value")
+        try await vault.storeSecret(key: key, value: "peer-test-value", scope: otherAgent)
+        let mineAfterPeerWrite = try await vault.retrieveSecret(key: key, scope: own)
+        XCTAssertEqual(mineAfterPeerWrite, "agent-test-value")
+        do {
+            _ = try await vault.retrieveSecret(key: own.account(for: key))
+            XCTFail("Legacy API must not read a scoped account")
+        } catch {
+            XCTAssertEqual(error as? DotCredentialVaultError, .reservedCredentialNamespace)
+        }
+
+        try await vault.deleteSecret(key: key, scope: own)
+        let afterDelete = try await vault.retrieveSecret(key: key, scope: own)
+        let owner = try await vault.retrieveSecret(key: key)
+        let peer = try await vault.retrieveSecret(key: key, scope: otherAgent)
+        XCTAssertNil(afterDelete)
+        XCTAssertEqual(owner, "owner-test-value")
+        XCTAssertEqual(peer, "peer-test-value")
+        try await vault.deleteSecret(key: key, scope: otherAgent)
+        try await vault.deleteSecret(key: key)
+    }
+
     // MARK: - 1. Custom Secret Tests
 
     func testStoreAndRetrieveCustomSecret() async throws {

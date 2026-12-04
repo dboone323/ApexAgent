@@ -61,15 +61,31 @@ public struct CredentialAccessAuditEntry: Sendable, Codable, Equatable {
     }
 }
 
+/// The trusted Space and agent identifiers together name one credential scope.
+struct SpaceAgentCredentialScope: Sendable, Hashable {
+    let spaceID: UUID
+    let agentID: UUID
+
+    fileprivate static let prefix = "apex.scope.v1."
+
+    func account(for key: String) -> String {
+        let label = Data(key.utf8).base64EncodedString()
+        return Self.prefix + spaceID.uuidString + "." + agentID.uuidString + "." + label
+    }
+}
+
 /// Errors thrown by the DotCredentialVault.
 public enum DotCredentialVaultError: LocalizedError, Sendable, Equatable {
     case emptyKey
+    case reservedCredentialNamespace
     case storageFailed(String)
 
     public var errorDescription: String? {
         switch self {
         case .emptyKey:
             return "Credential key cannot be empty."
+        case .reservedCredentialNamespace:
+            return "Use a Space and agent scope to access this credential."
         case .storageFailed(let message):
             return "Credential operation failed: \(message)"
         }
@@ -98,6 +114,7 @@ public actor DotCredentialVault {
             throw DotCredentialVaultError.emptyKey
         }
 
+        try Self.validateUnscopedCredentialKey(key)
         _ = KeychainManager.save(key: key, value: value)
         memoryStore[key] = value
 
@@ -133,6 +150,7 @@ public actor DotCredentialVault {
             throw DotCredentialVaultError.emptyKey
         }
 
+        try Self.validateUnscopedCredentialKey(key)
         let found = KeychainManager.get(key: key) ?? memoryStore[key]
         if let found {
             memoryStore[key] = found
@@ -164,6 +182,7 @@ public actor DotCredentialVault {
             throw DotCredentialVaultError.emptyKey
         }
 
+        try Self.validateUnscopedCredentialKey(key)
         _ = KeychainManager.delete(key: key)
         memoryStore.removeValue(forKey: key)
         metadataStore.removeValue(forKey: key)
@@ -174,6 +193,47 @@ public actor DotCredentialVault {
             action: "delete",
             success: true
         ))
+    }
+
+    private static func validateUnscopedCredentialKey(_ key: String) throws {
+        if key.hasPrefix(SpaceAgentCredentialScope.prefix) {
+            throw DotCredentialVaultError.reservedCredentialNamespace
+        }
+    }
+
+    // Scoped lookups never fall back to legacy owner credentials or another
+    // scope. The namespace is storage isolation, not a separate OS process.
+    func storeSecret(key: String, value: String, scope: SpaceAgentCredentialScope) throws {
+        let account = try Self.scopedAccount(key, scope: scope)
+        guard !value.isEmpty else { throw DotCredentialVaultError.storageFailed("Credential is empty.") }
+        let stored = KeychainManager.save(key: account, value: value)
+        noteScopedAccess(account: account, action: "write", success: stored)
+        guard stored else { throw DotCredentialVaultError.storageFailed("Could not save scoped credential.") }
+    }
+
+    func retrieveSecret(key: String, scope: SpaceAgentCredentialScope) throws -> String? {
+        let account = try Self.scopedAccount(key, scope: scope)
+        let found = KeychainManager.get(key: account)
+        noteScopedAccess(account: account, action: "read", success: found != nil)
+        return found
+    }
+
+    func deleteSecret(key: String, scope: SpaceAgentCredentialScope) throws {
+        let account = try Self.scopedAccount(key, scope: scope)
+        let deleted = KeychainManager.delete(key: account)
+        noteScopedAccess(account: account, action: "delete", success: deleted)
+        guard deleted else { throw DotCredentialVaultError.storageFailed("Could not delete scoped credential.") }
+    }
+
+    private static func scopedAccount(_ key: String, scope: SpaceAgentCredentialScope) throws -> String {
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DotCredentialVaultError.emptyKey
+        }
+        return scope.account(for: key)
+    }
+
+    private func noteScopedAccess(account: String, action: String, success: Bool) {
+        auditLog.append(CredentialAccessAuditEntry(timestamp: Date(), key: account, action: action, success: success))
     }
 
     /// Checks if a secret exists in the vault.
