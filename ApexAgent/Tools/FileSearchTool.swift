@@ -72,73 +72,82 @@ struct FileSearchTool: Tool {
                 return "ERROR: Access to path is disabled in settings: \(expandedDir)"
             }
             
-            let fm = FileManager.default
-            guard fm.fileExists(atPath: expandedDir) else {
-                return "ERROR: Directory not found: \(expandedDir)"
-            }
-            
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/grep")
-            
-            var args = ["-rnI", "--exclude-dir=.git", "--exclude-dir=.build", "--exclude-dir=.swiftpm"]
-            if let pattern = arguments.filePattern {
-                args.append("--include=\(pattern)")
-            }
-            args.append("-e")
-            args.append(arguments.query)
-            args.append(expandedDir)
-            
-            process.arguments = args
-            
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = pipe
-            
-            let timeoutTask = Task {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
-                if process.isRunning {
-                    process.terminate()
-                }
-            }
-            defer { timeoutTask.cancel() }
-
-            try process.run()
-            
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            
-            let output = String(data: data, encoding: .utf8) ?? ""
-            let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                return "No matches found for '\(arguments.query)' in directory: \(expandedDir)"
-            }
-
-            let lines = trimmed.components(separatedBy: .newlines).filter { !$0.isEmpty }
-            let maxCount = arguments.maxResults ?? 50
-            let displayed = lines.prefix(maxCount)
-
-            var md = "### File Search Results: `\(arguments.query)` (\(lines.count) matches)\n\n"
-            md += "| File | Line | Snippet |\n"
-            md += "|---|---|---|\n"
-
-            for line in displayed {
-                let parts = line.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-                if parts.count >= 3 {
-                    let file = String(parts[0]).replacingOccurrences(of: expandedDir + "/", with: "")
-                    let lineNum = String(parts[1])
-                    let snippet = String(parts[2]).trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "|", with: "\\|")
-                    let truncatedSnippet = snippet.count > 100 ? String(snippet.prefix(97)) + "..." : snippet
-                    md += "| `\(file)` | `\(lineNum)` | `\(truncatedSnippet)` |\n"
-                } else {
-                    md += "| - | - | `\(line.replacingOccurrences(of: "|", with: "\\|"))` |\n"
-                }
-            }
-
-            if lines.count > maxCount {
-                md += "\n*(Showing \(maxCount) of \(lines.count) matches. Increase maxResults to see more.)*\n"
-            }
-
-            return md
+            return try Self.searchHost(arguments: arguments, allowedDirectory: expandedDir)
         }
+    }
+
+    /// Shares the production host search with isolated evals that own their fixture directory.
+    /// The app-facing caller checks its access policy before dispatch.
+    static func searchHost(arguments: Arguments, allowedDirectory expandedDir: String) throws -> String {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: expandedDir) else {
+            return "ERROR: Directory not found: \(expandedDir)"
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/grep")
+
+        var args = ["-rnI", "--exclude-dir=.git", "--exclude-dir=.build", "--exclude-dir=.swiftpm"]
+        if let pattern = arguments.filePattern {
+            args.append("--include=\(pattern)")
+        }
+        args.append("-e")
+        args.append(arguments.query)
+        args.append(expandedDir)
+
+        process.arguments = args
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+
+        let timeoutTask = Task {
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+        defer { timeoutTask.cancel() }
+
+        try process.run()
+
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        let output = String(data: data, encoding: .utf8) ?? ""
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard process.terminationStatus == 0 || process.terminationStatus == 1 else {
+            return "ERROR: grep exited with status \(process.terminationStatus): \(trimmed)"
+        }
+        if trimmed.isEmpty {
+            return "No matches found for '\(arguments.query)' in directory: \(expandedDir)"
+        }
+
+        let lines = trimmed.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        let maxCount = arguments.maxResults ?? 50
+        let displayed = lines.prefix(maxCount)
+
+        var md = "### File Search Results: `\(arguments.query)` (\(lines.count) matches)\n\n"
+        md += "| File | Line | Snippet |\n"
+        md += "|---|---|---|\n"
+
+        for line in displayed {
+            let parts = line.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            if parts.count >= 3 {
+                let file = String(parts[0]).replacingOccurrences(of: expandedDir + "/", with: "")
+                let lineNum = String(parts[1])
+                let snippet = String(parts[2]).trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "|", with: "\\|")
+                let truncatedSnippet = snippet.count > 100 ? String(snippet.prefix(97)) + "..." : snippet
+                md += "| `\(file)` | `\(lineNum)` | `\(truncatedSnippet)` |\n"
+            } else {
+                md += "| - | - | `\(line.replacingOccurrences(of: "|", with: "\\|"))` |\n"
+            }
+        }
+
+        if lines.count > maxCount {
+            md += "\n*(Showing \(maxCount) of \(lines.count) matches. Increase maxResults to see more.)*\n"
+        }
+
+        return md
     }
 }

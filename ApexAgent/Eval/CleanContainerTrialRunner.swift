@@ -9,6 +9,14 @@ import SharedModels
 public final class CleanContainerTrialRunner: Sendable {
     public let containerManager: ContainerManager
 
+    private enum FixtureError: LocalizedError {
+        case incompatibleExecution
+
+        var errorDescription: String? {
+            "Local eval fixtures cannot be combined with a command or a container trial."
+        }
+    }
+
     public init(containerManager: ContainerManager = .shared) {
         self.containerManager = containerManager
     }
@@ -18,6 +26,10 @@ public final class CleanContainerTrialRunner: Sendable {
         task: EvalTask,
         trialIndex: Int
     ) async throws -> EvalTrialExecution {
+        if task.fixture != nil && (task.command != nil || task.requiresCleanContainer) {
+            throw FixtureError.incompatibleExecution
+        }
+
         let trialId = "trial-\(task.id)-\(trialIndex)-\(UUID().uuidString.prefix(8).lowercased())"
         let containerId = "eval-container-\(task.id)-\(trialIndex)"
         let startTime = Date()
@@ -26,9 +38,10 @@ public final class CleanContainerTrialRunner: Sendable {
 
         // 1. Establish isolated trial workspace
         let tempBase = FileManager.default.temporaryDirectory
-            .appendingPathComponent("com.apexagent.eval.trials")
-            .appendingPathComponent(trialId)
-        try FileManager.default.createDirectory(at: tempBase, withIntermediateDirectories: true)
+            .appendingPathComponent("com.apexagent.eval.trial-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: tempBase, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
 
         defer {
             // Clean up temporary trial directory when finished
@@ -127,25 +140,28 @@ public final class CleanContainerTrialRunner: Sendable {
             eventSeq += 1
         }
 
-        // If task specifies file search or governance simulation, record corresponding trace events
-        if task.id.contains("trace") || task.tags.contains("runtrace") {
+        if let fixture = task.fixture {
+            let file = tempBase.appendingPathComponent(EvalTrialFixture.fileName)
+            try (EvalTrialFixture.marker + "\n").write(to: file, atomically: true, encoding: .utf8)
+            let query = fixture == .fileSearchMatch ? EvalTrialFixture.marker : "apex-eval-absent-marker"
+            let arguments = FileSearchTool.Arguments(
+                query: query, directory: nil, filePattern: "*.txt", maxResults: 1
+            )
+            // This trial owns the directory and all input data. Do not instantiate an
+            // app orchestrator or write these events to the shared production trace.
+            let result = try FileSearchTool.searchHost(arguments: arguments, allowedDirectory: tempBase.path)
+                .replacingOccurrences(of: tempBase.path, with: "<trial-workspace>")
+            let failed = result.hasPrefix("ERROR:")
+            trialStdout = failed ? "" : result
+            trialStderr = failed ? result : ""
+            exitCode = failed ? 1 : 0
             traceEvents.append(RunTraceEvent.toolCall(
                 sequence: eventSeq,
                 toolName: "file_search",
-                arguments: "query: '*.swift'",
-                result: "found matching files",
-                status: "success"
+                arguments: "query: \(query)",
+                result: result,
+                status: failed ? "failed" : "success"
             ))
-            eventSeq += 1
-
-            traceEvents.append(RunTraceEvent.approval(
-                sequence: eventSeq,
-                toolName: "file_search",
-                approved: true,
-                source: .autoReview,
-                rule: "allow_read_only"
-            ))
-            eventSeq += 1
         }
 
         // Read all files generated in trial workspace

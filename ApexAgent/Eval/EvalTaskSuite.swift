@@ -147,12 +147,22 @@ public enum EvalGraderType: String, Codable, Sendable, CaseIterable {
 
 // MARK: - Eval Task
 
+/// Explicit local operations supported by the eval runner. These do not start a model or shell.
+public enum EvalTrialFixture: String, Codable, Sendable {
+    case fileSearchMatch
+    case fileSearchMiss
+
+    static let fileName = "apex-eval-search-fixture.txt"
+    static let marker = "apex-eval-fixture-marker"
+}
+
 /// A real, executable evaluation task.
 public struct EvalTask: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public let title: String
     public let prompt: String
     public let command: String?
+    public let fixture: EvalTrialFixture?
     public let expectedOutcome: EvalExpectedOutcome
     public let graderType: EvalGraderType
     /// k parameter for the pass^k reliability gate. The task must pass all k trials to pass the gate.
@@ -166,6 +176,7 @@ public struct EvalTask: Identifiable, Codable, Sendable, Equatable {
         title: String,
         prompt: String,
         command: String? = nil,
+        fixture: EvalTrialFixture? = nil,
         expectedOutcome: EvalExpectedOutcome,
         graderType: EvalGraderType = .deterministicExact,
         k: Int = 1,
@@ -177,6 +188,7 @@ public struct EvalTask: Identifiable, Codable, Sendable, Equatable {
         self.title = title
         self.prompt = prompt
         self.command = command
+        self.fixture = fixture
         self.expectedOutcome = expectedOutcome
         self.graderType = graderType
         self.k = max(1, k)
@@ -240,19 +252,20 @@ public struct EvalTaskSuite: Identifiable, Codable, Sendable, Equatable {
                 requiresCleanContainer: true
             ),
 
-            // Task 2: Structural RunTrace verification for tool call governance & telemetry
+            // Task 2: File search records its actual result from a local trial fixture
             EvalTask(
                 id: "eval_p0_trace_governance",
-                title: "RunTrace Tool Execution & Governance Audit",
-                prompt: "Verify that security-governed tool calls generate compliant RunTrace entries",
-                command: nil,
+                title: "RunTrace File Search Execution",
+                prompt: "Search a local trial fixture and verify the resulting trace entry",
+                fixture: .fileSearchMatch,
                 expectedOutcome: EvalExpectedOutcome(
-                    description: "RunTrace must record toolCall event for file search and approved status",
+                    description: "RunTrace must contain the actual matching file and snippet from search",
                     expectedTraceEvents: [
                         ExpectedTraceEventRequirement(
                             kind: .toolCall,
                             toolName: "file_search",
                             status: "success",
+                            resultContains: "| `\(EvalTrialFixture.fileName)` | `1` | `\(EvalTrialFixture.marker)` |",
                             requiredCount: 1
                         )
                     ]
@@ -260,7 +273,7 @@ public struct EvalTaskSuite: Identifiable, Codable, Sendable, Equatable {
                 graderType: .deterministicTrace,
                 k: 1,
                 timeoutSeconds: 30.0,
-                tags: ["runtrace", "governance", "telemetry"],
+                tags: ["runtrace", "telemetry"],
                 requiresCleanContainer: false
             ),
 
@@ -302,7 +315,7 @@ public struct EvalTaskSuite: Identifiable, Codable, Sendable, Equatable {
 
         return EvalTaskSuite(
             suiteId: "apex-p0-outcome-suite",
-            version: EvalSuiteVersion(major: 1, minor: 0, patch: 0),
+            version: EvalSuiteVersion(major: 1, minor: 0, patch: 1),
             title: "ApexAgent P0 Outcome-First Evaluation Suite",
             description: "Production benchmark tasks with deterministic graders, calibrated LLM judge, and pass^k reliability gate.",
             tasks: tasks,
