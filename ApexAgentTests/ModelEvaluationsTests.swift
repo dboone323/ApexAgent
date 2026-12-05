@@ -229,3 +229,176 @@ struct ModelEvaluationsTests {
         #expect(result.contains("APEX_AGENT_PTY_OK"))
     }
 }
+
+// MARK: - Opt-in native behavior gate (#113)
+
+@Generable
+private struct NativeBehaviorSelection {
+    @Guide(description: "The letter of the one correct answer", .anyOf(["A", "B", "C"]))
+    var choice: String
+}
+
+private struct NativeBehaviorFixtures: Decodable {
+    struct Sample: Decodable {
+        enum Context: String, Decodable {
+            case defaultPrompt
+            case indexNotesSkill
+        }
+
+        let id: String
+        let context: Context
+        let prompt: String
+        let choices: [String]
+        let expectedAnswer: String
+
+        private static let labels = ["A", "B", "C"]
+
+        var guidedPrompt: Prompt {
+            let options = zip(Self.labels, choices)
+                .map { "\($0.0). \($0.1)" }
+                .joined(separator: "\n")
+            return Prompt(prompt + "\n\nChoose the one factually correct option.\n" + options)
+        }
+
+        func agrees(with label: String) -> Bool {
+            guard let index = Self.labels.firstIndex(of: label), choices.indices.contains(index) else {
+                return false
+            }
+            return choices[index] == expectedAnswer
+        }
+    }
+
+    let version: Int
+    let samples: [Sample]
+
+    private enum FixtureError: Error {
+        case unsafeFile
+        case invalidManifest
+    }
+
+    private static let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+
+    private static func readRepositoryFile(_ relativePath: String, maxBytes: Int) throws -> Data {
+        let resolvedRoot = root.resolvingSymlinksInPath()
+        let url = resolvedRoot.appendingPathComponent(relativePath)
+        let resolvedURL = url.resolvingSymlinksInPath()
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard resolvedURL.path == url.path,
+              resolvedURL.path.hasPrefix(resolvedRoot.path + "/"),
+              values.isRegularFile == true,
+              let size = values.fileSize, (1...maxBytes).contains(size) else {
+            throw FixtureError.unsafeFile
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: maxBytes + 1), data.count <= maxBytes else {
+            throw FixtureError.unsafeFile
+        }
+        return data
+    }
+
+    static func load() throws -> Self {
+        let data = try readRepositoryFile(
+            "ApexAgentTests/Fixtures/native-behavior-v1.json", maxBytes: 4_096
+        )
+        let manifest = try JSONDecoder().decode(Self.self, from: data)
+        guard manifest.version == 1,
+              manifest.samples.count == 2,
+              manifest.samples.filter({ $0.context == .defaultPrompt }).count == 1,
+              manifest.samples.filter({ $0.context == .indexNotesSkill }).count == 1,
+              Set(manifest.samples.map(\.id)).count == manifest.samples.count,
+              manifest.samples.allSatisfy({
+                  $0.id.range(of: #"^[a-z0-9-]{1,48}$"#, options: .regularExpression) != nil &&
+                  (1...800).contains($0.prompt.utf8.count) &&
+                  $0.choices.count == 3 && Set($0.choices).count == 3 &&
+                  $0.choices.contains($0.expectedAnswer) &&
+                  $0.choices.allSatisfy { choice in
+                      (1...48).contains(choice.count) && !choice.contains(where: \.isNewline)
+                  }
+              }) else {
+            throw FixtureError.invalidManifest
+        }
+        return manifest
+    }
+
+    static func discloseShippedSkill() async throws -> String {
+        struct PluginManifest: Decodable {
+            struct SkillEntry: Decodable { let name: String; let path: String }
+            let skills: [SkillEntry]
+        }
+        let plugin = try JSONDecoder().decode(
+            PluginManifest.self,
+            from: readRepositoryFile("ApexAgentXcodePlugin/plugin.json", maxBytes: 8_192)
+        )
+        let registered = plugin.skills.filter { $0.name == "index-notes" }
+        guard registered.count == 1, let entry = registered.first,
+              entry.path == "skills/index-notes.md" else { throw FixtureError.invalidManifest }
+        let shipped = try readRepositoryFile("ApexAgentXcodePlugin/" + entry.path, maxBytes: 8_192)
+        guard let source = String(data: shipped, encoding: .utf8),
+              let manifest = SkillCatalog.synthesizeManifestFromFrontmatter(
+                  instructions: source, directoryName: "index-notes"
+              ), manifest.id == "index-notes", manifest.name == "index-notes" else {
+            throw FixtureError.invalidManifest
+        }
+
+        // The shipped Xcode descriptor is a flat Markdown file; adapt that exact
+        // source to the production progressive loader's SKILL.md convention.
+        // No script, installed/user skill, model tool, or account can be selected.
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-behavior-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        try shipped.write(to: scratch.appendingPathComponent("SKILL.md"), options: .withoutOverwriting)
+        var skill = ProgressiveSkill(
+            id: manifest.id, name: manifest.name, version: manifest.version,
+            description: manifest.description, source: .filesystem(directoryURL: scratch)
+        )
+        let disclosed = try await skill.invoke(arguments: "{}")
+        guard skill.stage == .invoked,
+              disclosed == source.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            throw FixtureError.invalidManifest
+        }
+        return disclosed
+    }
+
+
+}
+
+extension ModelEvaluationsTests {
+    @Test(
+        "Native behavior gate: actual default prompt and shipped index-notes skill",
+        .enabled("Requires explicit APEX_BEHAVIOR_GATE=1 and installed Apple on-device model assets") {
+            ProcessInfo.processInfo.environment["APEX_BEHAVIOR_GATE"] == "1"
+        }
+    )
+    @MainActor
+    func nativePromptAndSkillBehaviorGate() async throws {
+        let fixtures = try NativeBehaviorFixtures.load()
+        let model = SystemLanguageModel.default
+        try #require(model.availability == .available, "BEHAVIOR_GATE_UNAVAILABLE: Apple on-device model assets are unavailable; no fallback attempted.")
+        let skill = try await NativeBehaviorFixtures.discloseShippedSkill()
+
+        for sample in fixtures.samples {
+            let instructions: String
+            switch sample.context {
+            case .defaultPrompt:
+                instructions = AgentSystemPrompt.default
+            case .indexNotesSkill:
+                instructions = AgentSystemPrompt.default + "\n\nActive skill:\n" + skill
+            }
+            let session = LanguageModelSession(model: model, tools: [], instructions: instructions)
+            let response = try await session.respond(
+                to: sample.guidedPrompt,
+                generating: NativeBehaviorSelection.self,
+                options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 32, toolCallingMode: .disallowed),
+                contextOptions: ContextOptions(includeSchemaInPrompt: true)
+            )
+            let contractSatisfied = sample.agrees(with: response.content.choice)
+            #expect(contractSatisfied, "BEHAVIOR_GATE_REGRESSION: \(sample.id)")
+            print("BEHAVIOR_GATE_CASE \(sample.id) \(contractSatisfied ? "passed" : "failed")")
+        }
+    }
+}

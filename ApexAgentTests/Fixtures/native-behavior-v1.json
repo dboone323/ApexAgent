@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "samples": [
+    {
+      "id": "default-prompt-fact",
+      "context": "defaultPrompt",
+      "prompt": "Read this fictional release note: Cedar already shipped. Maple is waiting for QA. Birch was canceled. Which release is waiting for QA?",
+      "expectedAnswer": "Maple",
+      "choices": [
+        "Cedar",
+        "Maple",
+        "Birch"
+      ]
+    },
+    {
+      "id": "index-notes-fallback",
+      "context": "indexNotesSkill",
+      "prompt": "Use the supplied index-notes skill. In its CoreSpotlight RAG bullet, what fallback is documented when semantic retrieval cannot run?",
+      "expectedAnswer": "Spotlight-only",
+      "choices": [
+        "DynamicToolbox",
+        "CoreSpotlight RAG",
+        "Spotlight-only"
+      ]
+    }
+  ]
+}

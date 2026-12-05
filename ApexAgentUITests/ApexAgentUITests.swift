@@ -61,6 +61,80 @@ final class ApexAgentUITests: XCTestCase {
         }
     }
 
+    /// Drives the real application, not the view model or dataset API.
+    func testRunVerificationSavesOnlyRedactedFeedback() throws {
+        continueAfterFailure = false
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = root.appendingPathComponent("workspace")
+        let traces = workspace.appendingPathComponent(".apex/traces")
+        let home = root.appendingPathComponent("home")
+        let appTemp = root.appendingPathComponent("temporary")
+        for directory in [traces, home, appTemp] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let trace = traces.appendingPathComponent("eval-ui-test.json")
+        let original = Data("""
+        {"id":"eval-ui-test","startedAt":"2026-12-04T00:00:00Z","finishedAt":"2026-12-04T00:00:01Z","status":"failed","events":[],"metadata":{"private":"sensitive-synthetic-marker"}}
+        """.utf8)
+        try original.write(to: trace)
+
+        let isolatedApp = XCUIApplication()
+        isolatedApp.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolatedApp.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolatedApp.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        isolatedApp.launchEnvironment["HOME"] = home.path
+        isolatedApp.launchEnvironment["CFFIXED_USER_HOME"] = home.path
+        isolatedApp.launchEnvironment["TMPDIR"] = appTemp.path + "/"
+        isolatedApp.launchEnvironment["APEX_UI_EVAL_DATASET"] = "1"
+        let dataset = workspace.appendingPathComponent(".apex/eval-feedback-ui-test/candidates-v1.json")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dataset.path))
+        isolatedApp.launch()
+        defer { isolatedApp.terminate() }
+
+        let open = isolatedApp.buttons["runVerificationButton"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 15), "Run Verification must be available in the test app.")
+        open.click()
+        let feedback = isolatedApp.buttons["verificationSaveNegativeFeedback"].firstMatch
+        let failed = isolatedApp.buttons["verificationSaveFailedRunForEval"].firstMatch
+        XCTAssertTrue(feedback.waitForExistence(timeout: 8), "The synthetic terminal trace must be loaded.")
+        XCTAssertTrue(failed.exists, "The failed run action must be shown for the failed trace.")
+        feedback.click()
+        let saved = isolatedApp.staticTexts["Saved a redacted candidate to the local eval dataset."].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 8))
+        XCTAssertTrue(failed.waitForExistence(timeout: 5))
+        failed.click()
+        XCTAssertTrue(waitForEvalDataset(dataset, count: 2), "Both redacted records must be on disk.")
+        let duplicate = isolatedApp.staticTexts["An equivalent candidate is already in the local eval dataset."].firstMatch
+        feedback.click()
+        XCTAssertTrue(duplicate.waitForExistence(timeout: 8))
+
+        let data = try Data(contentsOf: dataset)
+        let records = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        XCTAssertEqual(records.count, 2)
+        XCTAssertEqual(Set(records.compactMap { $0["source"] as? String }), Set(["negativeFeedback", "failedRun"]))
+        for record in records {
+            XCTAssertEqual(Set(record.keys), Set(["source", "outcome", "hasConfirmedModelCall", "hasToolCall", "hasReviewCheckpoint"]))
+            XCTAssertEqual(record["outcome"] as? String, "failed")
+        }
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("sensitive-synthetic-marker"))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("eval-ui-test"))
+        XCTAssertEqual(try Data(contentsOf: trace), original)
+    }
+
+    private func waitForEvalDataset(_ file: URL, count: Int) -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        repeat {
+            if let data = try? Data(contentsOf: file),
+               let records = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+               records.count == count {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while ContinuousClock.now < deadline
+        return false
+    }
+
     override func tearDown() async throws {
         if let app {
             if testRun?.hasSucceeded == false {
