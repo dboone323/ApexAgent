@@ -8,6 +8,10 @@ let package = Package(
         .executableTarget(
             name: "ApexAgentMCPServer",
             path: "Sources/ApexAgentMCPServer"
+        ),
+        .testTarget(
+            name: "ApexAgentMCPServerTests",
+            dependencies: ["ApexAgentMCPServer"]
         )
     ]
 )

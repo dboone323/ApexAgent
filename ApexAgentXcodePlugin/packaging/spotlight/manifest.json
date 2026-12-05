@@ -1,0 +1,28 @@
+{
+  "manifest_version": "0.3",
+  "name": "apex-spotlight",
+  "display_name": "ApexAgent Spotlight",
+  "version": "0.1.0",
+  "description": "Search the local macOS Spotlight index inside a selected directory.",
+  "author": {"name": "ApexAgent"},
+  "repository": {"type": "git", "url": "https://github.com/dboone323/ApexAgent.git"},
+  "user_config": {
+    "search_root": {
+      "type": "directory",
+      "title": "Spotlight search folder",
+      "description": "Select the one folder and its descendants this package may search.",
+      "required": true,
+      "multiple": false
+    }
+  },
+  "server": {
+    "type": "binary",
+    "entry_point": "server/ApexAgentMCPServer",
+    "mcp_config": {
+      "command": "${__dirname}/server/ApexAgentMCPServer",
+      "args": ["--packaged-spotlight-root", "${user_config.search_root}"]
+    }
+  },
+  "compatibility": {"platforms": ["darwin"]},
+  "tools": [{"name": "search_spotlight", "description": "Search Spotlight in the configured folder."}]
+}
