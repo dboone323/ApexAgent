@@ -12,6 +12,24 @@ out="$2"
 mkdir -m 700 "$out"
 log="$out/native-behavior.log"
 bundle="$out/native-behavior.xcresult"
+
+# Publish the outcome of the whole gate, not just xcodebuild. Rename within
+# the output directory so a reader never sees a partially written sentinel.
+finish() {
+    local gate_status=$?
+    local completed_at
+    if ! completed_at=$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ') ||
+        ! printf '%s\n%s\n' "$gate_status" "$completed_at" > "$log.done.tmp" ||
+        ! /bin/mv "$log.done.tmp" "$log.done"; then
+        echo 'Could not write native behavior gate completion sentinel' >&2
+        if [ "$gate_status" -eq 0 ]; then
+            exit 1
+        fi
+    fi
+    exit "$gate_status"
+}
+trap finish EXIT
+
 status=0
 TEST_RUNNER_APEX_BEHAVIOR_GATE=1 /usr/bin/xcrun xcodebuild test-without-building \
     -xctestrun "$xctestrun" -destination 'platform=macOS,arch=arm64' \
@@ -19,7 +37,6 @@ TEST_RUNNER_APEX_BEHAVIOR_GATE=1 /usr/bin/xcrun xcodebuild test-without-building
     -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 120 \
     '-only-testing:ApexAgentTests/ModelEvaluationsTests/nativePromptAndSkillBehaviorGate()' \
     -resultBundlePath "$bundle" > "$log" 2>&1 || status=$?
-printf '%s\n' "$status" > "$log.done"
 
 if grep -Fq 'BEHAVIOR_GATE_UNAVAILABLE' "$log"; then
     printf '%s\n' '{"status":"unavailable","provider":"apple-on-device"}' | tee "$out/result.json"

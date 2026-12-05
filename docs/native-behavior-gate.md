@@ -26,7 +26,9 @@ canonical ApexAgent UnitTests test plan for testing, then supply its `.xctestrun
 The command requires one selected XCTest case verifying both fixture samples, with zero
 failed, expected-failed, or skipped tests. It writes machine-readable `result.json`
 and returns 0 for pass, 69 for explicitly unavailable native model, and nonzero for
-failure, empty/filtered results, or missing evidence. The canonical app test plan
+failure, empty/filtered results, or missing evidence. At exit, it atomically publishes
+`native-behavior.log.done` with the final exit code on the first line and the UTC
+completion timestamp on the second. Successful Xcode execution alone does not pass. The canonical app test plan
 reports a named opt-out skip unless the separate lane is explicitly requested.
 
 Re-run after changes to the native model/runtime, `AgentSystemPrompt.default`, the
