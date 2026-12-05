@@ -198,6 +198,7 @@ public struct RunVerificationView: View {
         }
         .frame(minWidth: 640, idealWidth: 720, minHeight: 480, idealHeight: 560)
         .background(AppTheme.Palette.windowBackground)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("runVerificationView")
         .accessibilityLabel("Run verification view")
         .fileImporter(isPresented: $choosingCSV, allowedContentTypes: [.commaSeparatedText]) { result in

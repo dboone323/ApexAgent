@@ -212,7 +212,19 @@ struct EvalFeedbackCandidate: Codable, Sendable, Hashable {
 /// Owner-initiated, local-only intake. Candidates are deduplicated by shape;
 /// no per-run tracking key or raw trace copy is kept alongside the dataset.
 actor LocalEvalFeedbackDataset {
-    static let shared = LocalEvalFeedbackDataset(directory: ApexAgentStoragePaths.directory("eval-feedback"))
+    static let shared = LocalEvalFeedbackDataset(directory: defaultDirectory())
+
+    private static func defaultDirectory() -> URL {
+        let environment = ProcessInfo.processInfo.environment
+        // A real XCUITest runs in a different process. Give it a rendezvous
+        // inside its own workspace without writing to the normal user dataset.
+        if environment["APEX_TEST_MODE"] == "1", environment["APEX_UI_EVAL_DATASET"] == "1",
+           let workspace = environment["APEX_WORKSPACE"], workspace.hasPrefix("/") {
+            return URL(fileURLWithPath: workspace, isDirectory: true)
+                .appendingPathComponent(".apex/eval-feedback-ui-test", isDirectory: true)
+        }
+        return ApexAgentStoragePaths.directory("eval-feedback")
+    }
 
     private let directory: URL
     private let byteLimit = 16_384
