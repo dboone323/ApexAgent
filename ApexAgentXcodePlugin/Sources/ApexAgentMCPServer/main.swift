@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Minimal Model Context Protocol (MCP) server over stdio, dependency-free.
@@ -27,7 +28,81 @@ enum MCPRegistry {
             "required": ["query"]
         ]
     )
+    static let packagedSpotlight = ToolSpec(
+        name: spotlight.name,
+        description: "Search Spotlight inside the configured directory or one of its subdirectories.",
+        inputSchema: [
+            "type": "object",
+            "properties": [
+                "query": ["type": "string"],
+                "directory": ["type": "string", "description": "Optional absolute path within the configured directory."]
+            ],
+            "required": ["query"]
+        ]
+    )
     static let tools = [spotlight]
+}
+
+/// The packaged distribution requires an owner-selected directory, not an
+/// index-wide search. The existing Xcode plugin invocation does not use this mode.
+struct PackagedSpotlightScope {
+    let root: String
+
+    init?(path: String) {
+        guard let root = Self.canonicalDirectory(path), root != "/" else { return nil }
+        self.root = root
+    }
+
+    private static func canonicalPath(_ path: String) -> String? {
+        guard path.hasPrefix("/"), !path.utf8.contains(0),
+              let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(validatingCString: resolved)
+    }
+
+    private static func canonicalDirectory(_ path: String) -> String? {
+        guard let canonical = canonicalPath(path) else { return nil }
+        var directory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: canonical, isDirectory: &directory),
+              directory.boolValue else { return nil }
+        return canonical
+    }
+
+    private static func samePath(_ a: String, _ b: String) -> Bool {
+        a.utf8.elementsEqual(b.utf8)
+    }
+
+    private static func contains(_ path: String, in directory: String) -> Bool {
+        // Compare actual canonical path bytes and a separator, not display
+        // equality or an ambiguous string prefix.
+        samePath(path, directory) || path.utf8.starts(with: (directory + "/").utf8)
+    }
+
+    func directory(for arguments: [String: Any]) -> String? {
+        guard let currentRoot = Self.canonicalDirectory(root), Self.samePath(currentRoot, root),
+              arguments["directory"] == nil || arguments["scope"] == nil else { return nil }
+        guard let requested = arguments["directory"] ?? arguments["scope"] else { return root }
+        guard let path = requested as? String, let directory = Self.canonicalDirectory(path),
+              Self.contains(directory, in: root) else { return nil }
+        return directory
+    }
+
+    func matches(_ output: Data, in directory: String) -> [String]? {
+        // Checked again before disclosure. mdfind's index may contain stale
+        // paths; only extant canonical results inside the effective directory
+        // count. NUL delimiters preserve filenames containing newlines.
+        guard let currentDirectory = Self.canonicalDirectory(directory),
+              Self.samePath(currentDirectory, directory),
+              let currentRoot = Self.canonicalDirectory(root), Self.samePath(currentRoot, root) else { return nil }
+        var seen: Set<Data> = []
+        return output.split(separator: 0).compactMap { entry in
+            guard let reported = String(data: entry, encoding: .utf8),
+                  let canonical = Self.canonicalPath(reported),
+                  Self.contains(canonical, in: directory),
+                  seen.insert(Data(canonical.utf8)).inserted else { return nil }
+            return canonical
+        }
+    }
 }
 
 func jsonData(_ object: Any) -> Data { (try? JSONSerialization.data(withJSONObject: object)) ?? Data() }
@@ -38,7 +113,14 @@ func send(_ response: [String: Any]) {
     FileHandle.standardOutput.write("\n".data(using: .utf8)!)
 }
 
-func handle(_ request: [String: Any]) {
+func sendToolError(_ message: String, id: Any?) {
+    send([
+        "jsonrpc": "2.0", "id": id ?? NSNull(),
+        "result": ["content": [["type": "text", "text": message]], "isError": true]
+    ])
+}
+
+func handle(_ request: [String: Any], packagedScope: PackagedSpotlightScope?) {
     let id = request["id"]
     guard let method = request["method"] as? String else { return }
 
@@ -56,7 +138,8 @@ func handle(_ request: [String: Any]) {
         // No response required for notifications.
         break
     case "tools/list":
-        let list = MCPRegistry.tools.map { t -> [String: Any] in
+        let tools = packagedScope == nil ? MCPRegistry.tools : [MCPRegistry.packagedSpotlight]
+        let list = tools.map { t -> [String: Any] in
             [
                 "name": t.name,
                 "description": t.description,
@@ -95,35 +178,63 @@ func handle(_ request: [String: Any]) {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-        if let scope = (arguments["directory"] as? String) ?? (arguments["scope"] as? String),
-           !scope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            process.arguments = ["-onlyin", scope, query]
+        let packagedDirectory: String?
+        if let packagedScope {
+            // The query must remain an operand, never an mdfind option.
+            guard !query.hasPrefix("-"), !query.utf8.contains(0) else {
+                sendToolError("Invalid Spotlight query.", id: id)
+                return
+            }
+            guard let directory = packagedScope.directory(for: arguments) else {
+                sendToolError("Search directory is invalid or outside the configured directory.", id: id)
+                return
+            }
+            packagedDirectory = directory
+            process.arguments = ["-0", "-onlyin", directory, query]
         } else {
-            process.arguments = [query]
+            packagedDirectory = nil
+            if let scope = (arguments["directory"] as? String) ?? (arguments["scope"] as? String),
+               !scope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                process.arguments = ["-onlyin", scope, query]
+            } else {
+                process.arguments = [query]
+            }
         }
+
         let outPipe = Pipe()
         let errPipe = Pipe()
         process.standardOutput = outPipe
-        process.standardError = errPipe
+        // Packaged failures do not return local paths from native stderr.
+        process.standardError = packagedScope == nil ? errPipe : FileHandle.nullDevice
 
         do {
             try process.run()
             let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = packagedScope == nil ? errPipe.fileHandleForReading.readDataToEndOfFile() : Data()
             process.waitUntilExit()
 
             if process.terminationStatus == 0 {
-                let output = String(data: outData, encoding: .utf8) ?? ""
-                let matches = output
-                    .split(whereSeparator: \.isNewline)
-                    .map(String.init)
-                    .filter { !$0.isEmpty }
+                let matches: [String]
+                if let packagedScope, let packagedDirectory {
+                    guard let scoped = packagedScope.matches(outData, in: packagedDirectory) else {
+                        sendToolError("Search directory is no longer available.", id: id)
+                        return
+                    }
+                    matches = scoped
+                } else {
+                    let output = String(data: outData, encoding: .utf8) ?? ""
+                    matches = output.split(whereSeparator: \.isNewline).map(String.init)
+                }
                 let capped = Array(matches.prefix(50))
                 let resultText: String
                 if capped.isEmpty {
-                    resultText = "No Spotlight matches found for query '\(query)'."
+                    resultText = packagedScope == nil
+                        ? "No Spotlight matches found for query '\(query)'."
+                        : "No Spotlight matches found."
                 } else {
-                    let header = "Found \(matches.count) Spotlight match(es) for '\(query)' (showing \(capped.count)):"
+                    let header = packagedScope == nil
+                        ? "Found \(matches.count) Spotlight match(es) for '\(query)' (showing \(capped.count)):"
+                        : "Found \(matches.count) Spotlight match(es) (showing \(capped.count)):"
                     resultText = ([header] + capped).joined(separator: "\n")
                 }
                 send([
@@ -134,6 +245,10 @@ func handle(_ request: [String: Any]) {
                     ]
                 ])
             } else {
+                if packagedScope != nil {
+                    sendToolError("Spotlight query failed.", id: id)
+                    return
+                }
                 let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "mdfind exited with status \(process.terminationStatus)"
                 send([
                     "jsonrpc": "2.0", "id": id ?? NSNull(),
@@ -144,6 +259,10 @@ func handle(_ request: [String: Any]) {
                 ])
             }
         } catch {
+            if packagedScope != nil {
+                sendToolError("Failed to launch Spotlight search.", id: id)
+                return
+            }
             send([
                 "jsonrpc": "2.0", "id": id ?? NSNull(),
                 "result": [
@@ -163,6 +282,17 @@ func handle(_ request: [String: Any]) {
 }
 
 let args = CommandLine.arguments
+let packagedScope: PackagedSpotlightScope?
+if args.dropFirst().first == "--packaged-spotlight-root" {
+    guard args.count == 3, args[1] == "--packaged-spotlight-root",
+          let selected = PackagedSpotlightScope(path: args[2]) else {
+        fputs("Packaged Spotlight requires one existing absolute directory other than the filesystem root.\n", stderr)
+        exit(78) // EX_CONFIG
+    }
+    packagedScope = selected
+} else {
+    packagedScope = nil
+}
 
 if args.count > 1 {
     let first = args[1]
@@ -172,6 +302,7 @@ if args.count > 1 {
         ⚡ ApexAgent Spotlight MCP Server
         Usage:
           ApexAgentMCPServer                   # Run as MCP stdio server
+          ApexAgentMCPServer --packaged-spotlight-root "<directory>"  # Scoped MCP stdio
           ApexAgentMCPServer --tools           # List available tools
         """)
         exit(0)
@@ -219,7 +350,7 @@ do {
     for try await line in lines {
         guard let data = line.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-        handle(obj)
+        handle(obj, packagedScope: packagedScope)
     }
 } catch {
     // stdin closed; exit cleanly.
