@@ -105,14 +105,15 @@ import SharedModels
         let container = try ModelContainer(for: schema, configurations: config)
         orchestrator.modelContext = ModelContext(container)
         
-        let testPort = UInt16.random(in: 30_000...60_000)
         let server = ApexGatewayServer(
-            port: testPort,
+            port: 0,
             orchestrator: orchestrator,
             authenticationToken: gatewayToken
         )
         try server.start()
         defer { server.stop() }
+        let testPort = try #require(server.listeningPort)
+        try #require(testPort > 0)
         
         let client = ApexGatewayClient(gatewayToken: gatewayToken)
         client.disconnect()
