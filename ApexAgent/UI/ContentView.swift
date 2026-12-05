@@ -325,9 +325,7 @@ struct ContentView: View {
     }
     
     private func navigateToPendingSpace() {
-        guard spaceManager.modelContext != nil,
-              let id = DeepLinkNavigationState.shared.takeSpaceNavigationRequest(),
-              spaceManager.selectLocalSpace(id: id) else { return }
+        guard DeepLinkNavigationState.shared.selectPendingLocalSpace(using: spaceManager) else { return }
         // Switch the visible detail without ending or replacing an active conversation.
         showsDeepLinkedSpace = true
     }

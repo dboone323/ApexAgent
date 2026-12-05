@@ -107,24 +107,35 @@ struct DeepLinkRouterTests {
         try #require(manager.selectLocalSpace(id: first.id))
 
         let navigation = DeepLinkNavigationState()
-        let link = DeepLinkRouter.url(for: .space(id: second.id))
-        #expect(navigation.handle(link) == .success(.space(id: second.id)))
-        let requested = try #require(navigation.takeSpaceNavigationRequest())
-        #expect(navigation.takeSpaceNavigationRequest() == nil)
-        #expect(manager.selectLocalSpace(id: requested))
+        let chatID = UUID().uuidString
+        let chatLink = DeepLinkRouter.url(for: .chat(id: chatID))
+        let spaceLink = DeepLinkRouter.url(for: .space(id: second.id))
+
+        #expect(navigation.handle(chatLink) == .success(.chat(id: chatID)))
+        #expect(navigation.activeChatId == chatID)
+        #expect(navigation.handle(spaceLink) == .success(.space(id: second.id)))
+        try #require(navigation.selectPendingLocalSpace(using: manager))
         #expect(manager.activeSpaceId == second.id)
         #expect(manager.activeChannelId == channel.id)
+        #expect(navigation.pendingSpaceID == nil)
+        #expect(navigation.activeChatId == nil, "A successful Space switch must let SwiftUI observe the same chat ID again.")
+        #expect(!navigation.selectPendingLocalSpace(using: manager))
+
+        #expect(navigation.handle(chatLink) == .success(.chat(id: chatID)))
+        #expect(navigation.activeChatId == chatID)
 
         let unknownLink = DeepLinkRouter.url(for: .space(id: UUID()))
         _ = navigation.handle(unknownLink)
-        let unknownID = try #require(navigation.takeSpaceNavigationRequest())
-        #expect(!manager.selectLocalSpace(id: unknownID))
+        #expect(!navigation.selectPendingLocalSpace(using: manager))
+        #expect(navigation.pendingSpaceID == nil)
+        #expect(navigation.activeChatId == chatID, "An unknown Space must not invalidate the current chat link.")
         #expect(manager.activeSpaceId == second.id)
         #expect(manager.activeChannelId == channel.id)
         #expect(manager.spaces.count == 2)
 
-        _ = navigation.handle(link)
-        #expect(navigation.takeSpaceNavigationRequest() == second.id)
+        _ = navigation.handle(spaceLink)
+        #expect(navigation.selectPendingLocalSpace(using: manager))
+        #expect(navigation.pendingSpaceID == nil)
     }
 
     @Test @MainActor func navigationStateAppliesEachDestinationAndCapturesErrors() throws {

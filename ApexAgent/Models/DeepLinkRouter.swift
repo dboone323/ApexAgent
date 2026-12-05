@@ -226,10 +226,14 @@ public final class DeepLinkNavigationState {
         }
     }
 
-    /// A view consumes the request once, after it has loaded the local Spaces.
-    public func takeSpaceNavigationRequest() -> UUID? {
-        defer { pendingSpaceID = nil }
-        return pendingSpaceID
+    /// Consume a Space request only after the local store has loaded.
+    func selectPendingLocalSpace(using spaceManager: SpaceManager) -> Bool {
+        guard spaceManager.modelContext != nil, let id = pendingSpaceID else { return false }
+        pendingSpaceID = nil
+        guard spaceManager.selectLocalSpace(id: id) else { return false }
+        // Invalidate the old chat link, not the live conversation, so the same link can reopen it.
+        activeChatId = nil
+        return true
     }
 
     public func reset() {
