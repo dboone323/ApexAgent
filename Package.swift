@@ -239,6 +239,8 @@ let package = Package(
                 .product(name: "Logging", package: "swift-log"),
             ],
             path: "ApexAgentTests",
+            // The native behavior gate reads this fixture from the source checkout.
+            exclude: ["Fixtures/native-behavior-v1.json"],
             swiftSettings: [
                 .enableExperimentalFeature("StrictConcurrency")
             ],
