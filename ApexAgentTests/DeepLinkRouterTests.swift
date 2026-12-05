@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import SwiftData
 @testable import ApexAgentCore
 
 @Suite("DeepLinkRouterTests", .serialized)
@@ -57,6 +58,73 @@ struct DeepLinkRouterTests {
             let built = DeepLinkRouter.url(for: destination)
             #expect(DeepLinkRouter.parse(built) == .success(destination))
         }
+    }
+
+    @Test func localSpaceLinksAcceptOnlyOneUUID() throws {
+        let id = try #require(UUID(uuidString: "64518E50-3052-49D3-8C9A-4F8332FD22F2"))
+        let route = DeepLinkDestination.space(id: id)
+        let url = DeepLinkRouter.url(for: route)
+        #expect(url.absoluteString == "apexagent://space/\(id.uuidString)")
+        #expect(DeepLinkRouter.parse(url) == .success(route))
+        let audited = DeepLinkRouteGate.evaluateURL(url)
+        #expect(audited.action.route == "space")
+        #expect(audited.action.destination == route)
+        #expect(audited.violations.isEmpty)
+        let lowercase = try #require(URL(string: url.absoluteString.lowercased()))
+        #expect(DeepLinkRouter.parse(lowercase) == .success(route))
+
+        for source in [
+            "apexagent://space",
+            "apexagent://space/local-name",
+            "\(url.absoluteString)/another-segment",
+            "\(url.absoluteString)?display=compact",
+            "\(url.absoluteString)#header"
+        ] {
+            let unsupported = try #require(URL(string: source))
+            #expect(DeepLinkRouter.parse(unsupported) == .failure(.invalidSpaceDestination))
+        }
+    }
+
+    @Test @MainActor func spaceLinkSelectsOnlyAnExistingLocalSpace() throws {
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let store = try ModelContainer(
+            for: schema, configurations: [.init(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let writer = ModelContext(store)
+        let first = SpaceModel(name: "Synthetic Alpha")
+        let second = SpaceModel(name: "Synthetic Beta")
+        let channel = SpaceChannel(name: "Beta notes")
+        writer.insert(first)
+        writer.insert(second)
+        writer.insert(channel)
+        channel.space = second
+        try writer.save()
+
+        let manager = SpaceManager()
+        manager.modelContext = ModelContext(store)
+        manager.loadSpacesFromDisk()
+        try #require(manager.selectLocalSpace(id: first.id))
+
+        let navigation = DeepLinkNavigationState()
+        let link = DeepLinkRouter.url(for: .space(id: second.id))
+        #expect(navigation.handle(link) == .success(.space(id: second.id)))
+        let requested = try #require(navigation.takeSpaceNavigationRequest())
+        #expect(navigation.takeSpaceNavigationRequest() == nil)
+        #expect(manager.selectLocalSpace(id: requested))
+        #expect(manager.activeSpaceId == second.id)
+        #expect(manager.activeChannelId == channel.id)
+
+        let unknownLink = DeepLinkRouter.url(for: .space(id: UUID()))
+        _ = navigation.handle(unknownLink)
+        let unknownID = try #require(navigation.takeSpaceNavigationRequest())
+        #expect(!manager.selectLocalSpace(id: unknownID))
+        #expect(manager.activeSpaceId == second.id)
+        #expect(manager.activeChannelId == channel.id)
+        #expect(manager.spaces.count == 2)
+
+        _ = navigation.handle(link)
+        #expect(navigation.takeSpaceNavigationRequest() == second.id)
     }
 
     @Test @MainActor func navigationStateAppliesEachDestinationAndCapturesErrors() throws {

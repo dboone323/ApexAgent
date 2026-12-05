@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showDiagnostics = false
     @State private var showVerification = false
+    @State private var showsDeepLinkedSpace = false
     @AppStorage("apex.showActivityLog") private var showActivityLog = true
     @AppStorage("apex.showTerminal") private var showTerminal = false
     @AppStorage("apex.showPlanDashboard") private var showPlanDashboard = false
@@ -24,6 +25,11 @@ struct ContentView: View {
         ProcessInfo.processInfo.environment["APEX_TEST_MODE"] == "1" || KeychainManager.isTestProcess
     }
     
+    private var showsSelectedSpace: Bool {
+        spaceManager.activeSpaceId != nil &&
+            (showsDeepLinkedSpace || orchestrator.currentConversation == nil)
+    }
+
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             // MARK: - Sidebar: Spaces + Bots + Conversations
@@ -48,6 +54,7 @@ struct ContentView: View {
                     conversations: conversations,
                     selectedConversation: orchestrator.currentConversation,
                     onSelectConversation: {
+                        showsDeepLinkedSpace = false
                         botManager.activeBotId = nil
                         spaceManager.activeSpaceId = nil
                         orchestrator.loadConversation($0)
@@ -71,7 +78,7 @@ struct ContentView: View {
                             .id(session.id)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .frame(minHeight: 200)
-                    } else if spaceManager.activeSpaceId != nil && orchestrator.currentConversation == nil {
+                    } else if showsSelectedSpace {
                         SpaceWorkspaceView(spaceManager: spaceManager)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .frame(minHeight: 200)
@@ -142,6 +149,7 @@ struct ContentView: View {
                 Button {
                     botManager.activeBotId = nil
                     spaceManager.activeSpaceId = nil
+                    showsDeepLinkedSpace = false
                     orchestrator.startNewConversation()
                     NotificationCenter.default.post(name: NSNotification.Name("ApexAgent.focusChatInput"), object: nil)
                 } label: {
@@ -247,7 +255,7 @@ struct ContentView: View {
             DiagnosticsView()
         }
         .sheet(isPresented: $showVerification) {
-            if botManager.activeSession == nil, orchestrator.currentConversation == nil,
+            if botManager.activeSession == nil, showsSelectedSpace,
                let spaceID = spaceManager.activeSpaceId {
                 SpaceRunVerificationScope(
                     workspacePath: orchestrator.currentWorkspacePath,
@@ -277,6 +285,7 @@ struct ContentView: View {
             spaceManager.botManager = botManager
             spaceManager.modelContext = modelContext
             spaceManager.loadSpacesFromDisk()
+            navigateToPendingSpace()
         }
         .onReceive(NotificationCenter.default.publisher(for: .showDiagnosticsSheet)) { _ in
             showDiagnostics = true
@@ -287,11 +296,15 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .showSettingsSheet)) { _ in
             showSettings = true
         }
+        .onChange(of: DeepLinkNavigationState.shared.pendingSpaceID) {
+            navigateToPendingSpace()
+        }
         .onChange(of: DeepLinkNavigationState.shared.activeChatId) { _, newChatId in
             guard let newChatId else { return }
             if let match = conversations.first(where: { $0.id.uuidString == newChatId }) {
                 botManager.activeBotId = nil
                 spaceManager.activeSpaceId = nil
+                showsDeepLinkedSpace = false
                 orchestrator.loadConversation(match)
             }
         }
@@ -311,6 +324,14 @@ struct ContentView: View {
         }
     }
     
+    private func navigateToPendingSpace() {
+        guard spaceManager.modelContext != nil,
+              let id = DeepLinkNavigationState.shared.takeSpaceNavigationRequest(),
+              spaceManager.selectLocalSpace(id: id) else { return }
+        // Switch the visible detail without ending or replacing an active conversation.
+        showsDeepLinkedSpace = true
+    }
+
     private func deleteSavedConversations(at offsets: IndexSet) {
         for index in offsets {
             let conversation = conversations[index]

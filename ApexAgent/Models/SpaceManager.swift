@@ -325,6 +325,14 @@ public final class SpaceManager {
         }
     }
 
+    /// Navigate only to a Space already loaded in this app's local context.
+    @discardableResult
+    public func selectLocalSpace(id: UUID) -> Bool {
+        guard let space = spaces.first(where: { $0.id == id }) else { return false }
+        selectSpace(space)
+        return true
+    }
+
     public func selectSpace(_ space: SpaceModel) {
         activeSpaceId = space.id
         activeChannelId = space.sortedChannels.first?.id

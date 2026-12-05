@@ -118,6 +118,7 @@ private struct SpaceSidebarGroup: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("openLocalSpace-\(space.id.uuidString)")
 
                 Button(action: onAddChannel) {
                     Image(systemName: "plus")
@@ -368,6 +369,7 @@ private struct SpaceChannelHeaderBar: View {
                     Text(space.name)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("activeSpaceNavigationName")
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.tertiary)

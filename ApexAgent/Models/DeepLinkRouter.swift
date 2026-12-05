@@ -6,6 +6,7 @@ import Observation
 /// Validated destination parsed from an `apexagent://` URL.
 public enum DeepLinkDestination: Sendable, Equatable {
     case chat(id: String)
+    case space(id: UUID)
     case routine(id: String)
     case skill(name: String)
     case diagnostics
@@ -20,6 +21,7 @@ public enum DeepLinkError: Error, LocalizedError, Sendable, Equatable {
     case missingRoute
     case unknownRoute(String)
     case missingIdentifier(route: String)
+    case invalidSpaceDestination
 
     public var errorDescription: String? {
         switch self {
@@ -29,6 +31,8 @@ public enum DeepLinkError: Error, LocalizedError, Sendable, Equatable {
             return "Deep link is missing a target route."
         case .unknownRoute(let route):
             return "Unknown deep link route '\(route)'."
+        case .invalidSpaceDestination:
+            return "A Space link requires exactly one Space UUID and no parameters."
         case .missingIdentifier(let route):
             return "Deep link route '\(route)' requires a non-empty identifier."
         }
@@ -69,6 +73,18 @@ public enum DeepLinkRouter {
                 return .failure(.missingIdentifier(route: "chat"))
             }
             return .success(.chat(id: id))
+
+        case "space":
+            guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  parts.host?.lowercased() == "space",
+                  parts.user == nil, parts.password == nil, parts.port == nil,
+                  parts.percentEncodedQuery == nil, parts.percentEncodedFragment == nil,
+                  parts.percentEncodedPath.count == 37, parts.percentEncodedPath.hasPrefix("/"),
+                  let id = UUID(uuidString: String(parts.percentEncodedPath.dropFirst())),
+                  parts.percentEncodedPath.dropFirst().lowercased() == id.uuidString.lowercased() else {
+                return .failure(.invalidSpaceDestination)
+            }
+            return .success(.space(id: id))
 
         case "routine":
             guard let id = remainder.first, !id.isEmpty else {
@@ -111,6 +127,9 @@ public enum DeepLinkRouter {
         case .chat(let id):
             components.host = "chat"
             components.path = "/\(id)"
+        case .space(let id):
+            components.host = "space"
+            components.path = "/\(id.uuidString)"
         case .routine(let id):
             components.host = "routine"
             components.path = "/\(id)"
@@ -141,6 +160,7 @@ public final class DeepLinkNavigationState {
     public static let shared = DeepLinkNavigationState()
 
     public var activeChatId: String?
+    public private(set) var pendingSpaceID: UUID?
     public var selectedRoutineId: String?
     public var selectedSkillName: String?
     public var showDiagnostics = false
@@ -161,10 +181,18 @@ public final class DeepLinkNavigationState {
             lastError = nil
             lastDestination = destination
             apply(destination)
-            AppLog.info(.ui, "Handled deep link: \(url.absoluteString)")
+            if case .space = destination {
+                AppLog.info(.ui, "Handled local Space navigation link")
+            } else {
+                AppLog.info(.ui, "Handled deep link: \(url.absoluteString)")
+            }
         case .failure(let error):
             lastError = error
-            AppLog.error(.ui, "Rejected malformed deep link: \(url.absoluteString)", error: error)
+            if error == .invalidSpaceDestination {
+                AppLog.error(.ui, "Rejected malformed local Space navigation link", error: error)
+            } else {
+                AppLog.error(.ui, "Rejected malformed deep link: \(url.absoluteString)", error: error)
+            }
         }
         return result
     }
@@ -172,7 +200,10 @@ public final class DeepLinkNavigationState {
     public func apply(_ destination: DeepLinkDestination) {
         switch destination {
         case .chat(let id):
+            pendingSpaceID = nil
             activeChatId = id
+        case .space(let id):
+            pendingSpaceID = id
         case .routine(let id):
             selectedRoutineId = id
             showSettings = true
@@ -195,7 +226,14 @@ public final class DeepLinkNavigationState {
         }
     }
 
+    /// A view consumes the request once, after it has loaded the local Spaces.
+    public func takeSpaceNavigationRequest() -> UUID? {
+        defer { pendingSpaceID = nil }
+        return pendingSpaceID
+    }
+
     public func reset() {
+        pendingSpaceID = nil
         activeChatId = nil
         selectedRoutineId = nil
         selectedSkillName = nil
