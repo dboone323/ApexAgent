@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 // MARK: - Phase 4/5: real end-to-end UI automation of the built ApexAgent.app.
@@ -17,6 +18,84 @@ import XCTest
 final class ApexAgentUITests: XCTestCase {
 
     private var app: XCUIApplication!
+
+    func testLocalSpaceURLChangesTheRunningAppDetail() throws {
+        continueAfterFailure = false
+        let suppliedPath = ProcessInfo.processInfo.environment["APEX_SPACE_LINK_APP_BUNDLE"]
+        try XCTSkipUnless(suppliedPath != nil, "Requires APEX_SPACE_LINK_APP_BUNDLE targeting an isolated UI-test build.")
+        let path = try XCTUnwrap(suppliedPath)
+        let requestedApp = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let bundle = try XCTUnwrap(Bundle(url: requestedApp))
+        let bundleID = try XCTUnwrap(bundle.bundleIdentifier)
+        XCTAssertEqual(requestedApp.pathExtension, "app")
+        XCTAssertTrue(NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty,
+                      "Do not launch this proof alongside another instance.")
+        let isolated = XCUIApplication()
+        let workspace = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-local-space-link-proof-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolated.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolated.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        isolated.launch()
+        isolated.activate()
+        defer {
+            if testRun?.hasSucceeded == false {
+                UITestActivity.attachHierarchy(of: isolated, named: "SpaceLink_Failure_UI_Hierarchy")
+            }
+            isolated.terminate()
+        }
+        XCTAssertTrue(isolated.wait(for: .runningForeground, timeout: 10))
+        let matching = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        XCTAssertEqual(matching.count, 1)
+        let instance = try XCTUnwrap(matching.first)
+        XCTAssertEqual(instance.bundleURL?.resolvingSymlinksInPath().path, requestedApp.path)
+
+        let beta = "Local URL Smoke Beta"
+        let button = isolated.buttons["createSpaceSidebarButton"]
+        XCTAssertTrue(button.waitForExistence(timeout: 8))
+        button.click()
+        let name = isolated.textFields["Space Name (e.g. Core Platform, Product Launch)"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText(beta)
+        isolated.buttons["Create Space"].click()
+
+        func localSpaceID(named name: String) throws -> String {
+            let row = isolated.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                "openLocalSpace-", name
+            )).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            return try XCTUnwrap(UUID(uuidString: String(row.identifier.dropFirst("openLocalSpace-".count))))
+                .uuidString
+        }
+        func assertDetail(_ name: String) {
+            let item = isolated.staticTexts.matching(NSPredicate(
+                format: "identifier == %@ AND value == %@", "activeSpaceNavigationName", name
+            )).firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 8), "Expected visible workspace: \(name)")
+        }
+        func activate(_ id: String) throws {
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            XCTAssertEqual(running.map(\.processIdentifier), [instance.processIdentifier])
+            let command = Process()
+            command.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            command.arguments = ["-a", requestedApp.path, "-u", "apexagent://space/\(id)"]
+            try command.run()
+            command.waitUntilExit()
+            XCTAssertEqual(command.terminationStatus, 0)
+        }
+
+        let firstID = try localSpaceID(named: "Apex HQ")
+        let betaID = try localSpaceID(named: beta)
+        assertDetail(beta)
+        try activate(firstID)
+        assertDetail("Apex HQ")
+        try activate(betaID)
+        assertDetail(beta)
+    }
 
     /// Fresh-launch lifecycle, invoked explicitly at the top of every test.
     /// setUpWithError overrides are nonisolated under Swift strict concurrency,

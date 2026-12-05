@@ -235,6 +235,7 @@ public enum DeepLinkRouteGate {
             destination = dest
             switch dest {
             case .chat: routeName = "chat"
+            case .space: routeName = "space"
             case .routine: routeName = "routine"
             case .skill: routeName = "skill"
             case .diagnostics: routeName = "diagnostics"
