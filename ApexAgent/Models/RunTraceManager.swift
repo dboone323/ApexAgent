@@ -159,7 +159,7 @@ public final class RunTraceRecorder: @unchecked Sendable {
     /// Authoritative only for a Space-owned, task-local metrics scope.
     let usageSpaceID: UUID?
 
-    public var runId: String { trace.id }
+    public let runId: String
 
     public convenience init(trace: RunTrace, workspacePath: String? = nil) {
         self.init(trace: trace, workspacePath: workspacePath, usageSpaceID: nil)
@@ -167,6 +167,7 @@ public final class RunTraceRecorder: @unchecked Sendable {
 
     private init(trace: RunTrace, workspacePath: String?, usageSpaceID: UUID?) {
         self.trace = trace
+        self.runId = trace.id
         self.workspacePath = workspacePath
         self.usageSpaceID = usageSpaceID
         if usageSpaceID == nil { persistTrace() }
