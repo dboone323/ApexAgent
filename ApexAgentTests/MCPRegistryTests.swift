@@ -74,6 +74,56 @@ struct MCPRegistryTests {
         #expect(!results.contains { $0.server.name == different.server.name })
     }
 
+    /// Do not let this check silently fall back or relay the request to another origin.
+    private final class RegistryProbeDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    @Test func testPublicRegistryReturnsTwoLivePagesWithoutFallback() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: configuration, delegate: RegistryProbeDelegate(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let client = MCPRegistryClient(session: session)
+
+        let first = try await client.fetchNetworkPage(limit: 2)
+        let firstItems = try #require(first.servers)
+        let cursor = try #require(first.metadata?.nextCursor)
+        #expect(!cursor.isEmpty)
+        let second = try await client.fetchNetworkPage(limit: 2, cursor: cursor)
+        let secondItems = try #require(second.servers)
+
+        #expect(firstItems.count == 2)
+        #expect(!secondItems.isEmpty && secondItems.count <= 2)
+        #expect((firstItems + secondItems).allSatisfy { !$0.server.name.isEmpty && !$0.server.version.isEmpty })
+        let firstIDs = Set(firstItems.map { "\($0.server.name):\($0.server.version)" })
+        let secondIDs = Set(secondItems.map { "\($0.server.name):\($0.server.version)" })
+        #expect(firstIDs.isDisjoint(with: secondIDs))
+    }
+
+    @Test func testRegistryNetworkVerificationFailsRatherThanUsingOfflineData() async throws {
+        let endpoint = try #require(URL(string: "http://127.0.0.1:0"))
+        let client = MCPRegistryClient(baseURL: endpoint)
+        do {
+            _ = try await client.fetchNetworkPage(limit: 2)
+            Issue.record("An unreachable registry must not pass the network-only check.")
+        } catch {
+            #expect(error is URLError)
+        }
+        #expect(try await client.fetchServers(limit: 2) == MCPRegistryFixture.sampleServers)
+    }
+
     // MARK: - 2. One-Click Install Writes Real Entry
 
     @Test func testOneClickInstallWritesRealServerEntry() async throws {

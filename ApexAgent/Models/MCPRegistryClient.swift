@@ -22,37 +22,43 @@ public actor MCPRegistryClient {
 
     /// Fetches official registry server entries, with graceful hermetic fixture fallback when offline.
     public func fetchServers(limit: Int = 30, cursor: String? = nil) async throws -> [MCPRegistryItem] {
-        var components = URLComponents(url: baseURL.appendingPathComponent("v0.1/servers"), resolvingAgainstBaseURL: true)!
+        do {
+            return try await fetchNetworkPage(limit: limit, cursor: cursor).servers ?? MCPRegistryFixture.sampleServers
+        } catch {
+            return MCPRegistryFixture.sampleServers
+        }
+    }
+
+    enum NetworkPageError: Error {
+        case invalidRequest
+        case invalidResponse
+        case emptyPage
+    }
+
+    /// Shared wire path. Verification requires a real HTTP page, never bundled data.
+    func fetchNetworkPage(limit: Int, cursor: String? = nil) async throws -> MCPRegistryListResponse {
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent("v0.1/servers"), resolvingAgainstBaseURL: true
+        ) else { throw NetworkPageError.invalidRequest }
         var queryItems = [URLQueryItem(name: "limit", value: "\(limit)")]
-        if let cursor = cursor {
+        if let cursor {
             queryItems.append(URLQueryItem(name: "cursor", value: cursor))
         }
         components.queryItems = queryItems
-
-        guard let requestURL = components.url else {
-            return MCPRegistryFixture.sampleServers
-        }
+        guard let requestURL = components.url else { throw NetworkPageError.invalidRequest }
 
         var request = URLRequest(url: requestURL)
         request.timeoutInterval = 8.0
         request.setValue("ApexAgent/1.0 (macOS; Native)", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
-                return MCPRegistryFixture.sampleServers
-            }
-            let decoded = try JSONDecoder().decode(MCPRegistryListResponse.self, from: data)
-            let items = decoded.servers ?? []
-            if items.isEmpty {
-                return MCPRegistryFixture.sampleServers
-            }
-            return items
-        } catch {
-            // Offline or network error: return real fixture items
-            return MCPRegistryFixture.sampleServers
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
+            throw NetworkPageError.invalidResponse
         }
+        let page = try JSONDecoder().decode(MCPRegistryListResponse.self, from: data)
+        guard let servers = page.servers, !servers.isEmpty else { throw NetworkPageError.emptyPage }
+        return page
     }
 
     /// Searches official registry servers by matching title, name, description, or package identifier.
