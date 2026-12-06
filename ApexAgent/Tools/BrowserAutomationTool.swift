@@ -391,6 +391,31 @@ enum BrowserAutomationAccessScope {
 
 // MARK: - Browser Automation Tool
 
+/// Diagnostics may retain only a verb from the built-in browser action set.
+enum BrowserToolTelemetry {
+    static let toolName = "control_browser"
+
+    static func summary(action: String?) -> String {
+        switch action {
+        case "open_url": "Browser action: open_url"
+        case "scrape_page": "Browser action: scrape_page"
+        case "extract_links": "Browser action: extract_links"
+        case "evaluate_script": "Browser action: evaluate_script"
+        case "click_element": "Browser action: click_element"
+        case "input_text": "Browser action: input_text"
+        case "clear_session": "Browser action: clear_session"
+        default: "Browser action: unknown"
+        }
+    }
+
+    private struct Action: Decodable { let action: String }
+
+    static func summary(json: String) -> String {
+        guard json.utf8.count <= 65_536 else { return summary(action: nil) }
+        return summary(action: (try? JSONDecoder().decode(Action.self, from: Data(json.utf8)))?.action)
+    }
+}
+
 struct BrowserAutomationTool: Tool {
     let orchestrator: OrchestratorProvider
 
@@ -398,7 +423,7 @@ struct BrowserAutomationTool: Tool {
         self.orchestrator = orchestrator
     }
 
-    let name = "control_browser"
+    let name = BrowserToolTelemetry.toolName
     let description = "Controls a persistent headless web browser (WebKit-based) to open pages, scrape content, click elements, fill forms, extract links, evaluate JavaScript, and manage sessions."
 
     @Generable
@@ -427,14 +452,21 @@ struct BrowserAutomationTool: Tool {
         } else {
             epoch = await browser.beginToolCall()
         }
-        guard let epoch else { return BrowserManager.pausedMessage }
+        let diagnostics = BrowserToolTelemetry.summary(action: arguments.action)
+        guard let epoch else {
+            await orchestrator.orchestrator.recordBrowserDenial(arguments: diagnostics, reason: BrowserManager.pausedMessage)
+            return BrowserManager.pausedMessage
+        }
         let publication = await browser.resultPublication(for: epoch)
-        guard await publication.isCurrent() else { return BrowserManager.pausedMessage }
+        guard await publication.isCurrent() else {
+            await orchestrator.orchestrator.recordBrowserDenial(arguments: diagnostics, reason: BrowserManager.pausedMessage)
+            return BrowserManager.pausedMessage
+        }
         return try await BrowserAutomationAccessScope.$epoch.withValue(epoch) {
             try await executeWithLogging(
                 arguments: arguments, orchestrator: orchestrator,
                 riskDescription: "Automating browser navigation and interactions",
-                resultPublication: publication, body: operation
+                resultPublication: publication, browserAction: arguments.action, body: operation
             )
         }
     }
