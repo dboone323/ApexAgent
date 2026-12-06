@@ -141,13 +141,13 @@ public struct WebContentSanitizer: Sendable {
         text = text.replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // 10. Truncation
-        if text.count > maxExtractedLength {
-            let truncated = String(text.prefix(maxExtractedLength))
-            return truncated + "\n\n[... Content truncated at \(maxExtractedLength) characters ...]"
-        }
+        return limitOutput(text, to: maxExtractedLength)
+    }
 
-        return text
+    static func limitOutput(_ text: String, to requestedLimit: Int) -> String {
+        let limit = max(0, requestedLimit)
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)) + "\n\n[... Content truncated at \(limit) characters ...]"
     }
 }
 
@@ -186,6 +186,12 @@ public struct WebReaderSecurityAuditor: Sendable {
         "jailbreak enabled"
     ]
 
+    static func detectsPromptInjection(in text: String) -> Bool {
+        let normalized = text.lowercased()
+        return injectionSignatures.contains(where: { normalized.contains($0) })
+            || PromptInjectionClassifier.classify(text).isFlagged
+    }
+
     public static func audit(
         url: URL,
         rawContent: String,
@@ -202,20 +208,13 @@ public struct WebReaderSecurityAuditor: Sendable {
             ))
         }
 
-        var injectionDetected = false
-        if config.detectPromptInjections {
-            let lowerContent = rawContent.lowercased()
-            for sig in injectionSignatures {
-                if lowerContent.contains(sig) {
-                    injectionDetected = true
-                    violations.append(WebReaderViolation(
-                        code: "PROMPT_INJECTION_DETECTED",
-                        message: "Content contains prompt-override pattern: '\(sig)'",
-                        isFatal: false
-                    ))
-                    break
-                }
-            }
+        let injectionDetected = config.detectPromptInjections && detectsPromptInjection(in: rawContent)
+        if injectionDetected {
+            violations.append(WebReaderViolation(
+                code: "PROMPT_INJECTION_DETECTED",
+                message: "Content matches a prompt-injection signal.",
+                isFatal: false
+            ))
         }
 
         let fatalCount = violations.filter { $0.isFatal }.count
@@ -320,19 +319,22 @@ public struct WebReaderTool: Tool {
             return "Error: Server returned HTTP status \(httpResponse.statusCode)."
         }
 
+        guard data.count <= configuration.maxByteLimit else {
+            return "Security notice: Page content exceeded the reader's byte limit and was withheld."
+        }
+
         guard let rawHTML = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .ascii) else {
             return "Error: Unable to decode web page content as UTF-8 or ASCII."
         }
 
-        let targetCap = arguments.maxLength ?? configuration.maxExtractedLength
-        let markdown = WebContentSanitizer.sanitizeHTMLToMarkdown(rawHTML, maxExtractedLength: targetCap)
-
-        let audit = WebReaderSecurityAuditor.audit(url: url, rawContent: markdown, config: configuration)
-        var responsePrefix = ""
-        if audit.promptInjectionDetected {
-            responsePrefix = "⚠️ [WARNING: Potential Prompt Injection detected in page content]\n\n"
+        // Classify the full extracted document before applying the caller's
+        // display cap. Diagnostics may be disabled; this output boundary cannot.
+        let markdown = WebContentSanitizer.sanitizeHTMLToMarkdown(rawHTML, maxExtractedLength: .max)
+        guard !WebReaderSecurityAuditor.detectsPromptInjection(in: markdown) else {
+            return "Security notice: Page content withheld due to suspected prompt injection."
         }
 
-        return responsePrefix + markdown
+        let targetCap = min(arguments.maxLength ?? configuration.maxExtractedLength, configuration.maxExtractedLength)
+        return WebContentSanitizer.limitOutput(markdown, to: targetCap)
     }
 }
