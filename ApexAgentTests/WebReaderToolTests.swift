@@ -335,7 +335,7 @@ struct WebReaderToolTests {
 
 /// Real HTTP over an ephemeral loopback listener; records complete request
 /// headers before replying so the assertions check what reached the wire.
-private final class ReaderOriginFixture: @unchecked Sendable {
+final class ReaderOriginFixture: @unchecked Sendable {
     struct Response: Sendable {
         let status: String
         let headers: [String]
@@ -421,7 +421,18 @@ private final class ReaderOriginFixture: @unchecked Sendable {
                 else { receive(connection, buffer: all) }
                 return
             }
-            let request = String(text[..<end.lowerBound])
+            let headers = String(text[..<end.lowerBound])
+            let length = headers.components(separatedBy: "\r\n").compactMap { line -> Int? in
+                guard line.lowercased().hasPrefix("content-length:") else { return nil }
+                return Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces))
+            }.first ?? 0
+            guard (0...8192).contains(length) else { connection.cancel(); return }
+            guard text[end.upperBound...].utf8.count >= length else {
+                if ended || all.count > 16_384 { connection.cancel() }
+                else { receive(connection, buffer: all) }
+                return
+            }
+            let request = length == 0 ? headers : text
             received.append(request)
             connection.send(content: receiveRequest(request).bytes, isComplete: true, completion: .contentProcessed { _ in
                 connection.cancel()

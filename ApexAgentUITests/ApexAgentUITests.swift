@@ -19,6 +19,55 @@ final class ApexAgentUITests: XCTestCase {
 
     private var app: XCUIApplication!
 
+    func testGitHubConnectorOpensForSyntheticSpaceWithOptInRequired() throws {
+        continueAfterFailure = false
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-github-ui-\(UUID().uuidString)", isDirectory: true)
+        let workspace = home.appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let isolated = XCUIApplication()
+        isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolated.launchEnvironment["HOME"] = home.path
+        isolated.launchEnvironment["CFFIXED_USER_HOME"] = home.path
+        isolated.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolated.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        defer {
+            if testRun?.hasSucceeded == false {
+                UITestActivity.attachHierarchy(of: isolated, named: "SpaceGitHub_Failure_UI_Hierarchy")
+            }
+            if isolated.state != .notRunning { isolated.terminate() }
+            try? FileManager.default.removeItem(at: home)
+        }
+        isolated.launch()
+        isolated.activate()
+        XCTAssertTrue(isolated.wait(for: .runningForeground, timeout: 10))
+
+        let create = isolated.buttons["createSpaceSidebarButton"]
+        XCTAssertTrue(create.waitForExistence(timeout: 8))
+        create.click()
+        let name = isolated.textFields["Space Name (e.g. Core Platform, Product Launch)"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText("Connector Smoke Space")
+        isolated.buttons["Create Space"].click()
+
+        let button = isolated.buttons["spaceGitHubConnection"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 8))
+        button.click()
+        let title = isolated.staticTexts["spaceGitHubTitle"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.value as? String, "GitHub for Connector Smoke Space")
+        XCTAssertTrue(isolated.staticTexts["spaceGitHubDisconnected"].firstMatch.exists)
+        XCTAssertTrue(isolated.textFields["spaceGitHubClientID"].firstMatch.exists)
+        XCTAssertTrue(isolated.textFields["spaceGitHubRepository"].firstMatch.exists)
+        let getCode = isolated.buttons["spaceGitHubDeviceCode"].firstMatch
+        XCTAssertTrue(getCode.exists)
+        XCTAssertFalse(getCode.isEnabled, "Opening a Space does not start authorization")
+        let done = isolated.buttons["spaceGitHubDone"].firstMatch
+        done.click()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+    }
+
     func testLocalSpaceURLChangesTheRunningAppDetail() throws {
         continueAfterFailure = false
         let suppliedPath = ProcessInfo.processInfo.environment["APEX_SPACE_LINK_APP_BUNDLE"]
