@@ -201,6 +201,7 @@ public final class RunTraceRecorder: @unchecked Sendable {
                 prompt: "",
                 tokenCounts: event.tokenCounts,
                 durationMs: event.durationMs,
+                costEstimateUSD: event.modelCostEstimateUSD,
                 origin: .confirmedExecution,
                 attribution: event.modelAttribution
             )
@@ -309,6 +310,7 @@ public final class RunTraceManager: @unchecked Sendable {
         prompt: String,
         tokenCounts: TokenCountInfo? = nil,
         durationMs: Double? = nil,
+        costEstimateUSD: Decimal? = nil,
         origin: ModelCallOrigin? = nil,
         attribution: RunTraceModelAttribution? = nil
     ) -> RunTraceEvent? {
@@ -320,6 +322,7 @@ public final class RunTraceManager: @unchecked Sendable {
                 prompt: prompt,
                 tokenCounts: tokenCounts,
                 durationMs: durationMs,
+                costEstimateUSD: costEstimateUSD,
                 origin: origin,
                 attribution: recorder.workspacePath == nil ? nil : attribution
             )

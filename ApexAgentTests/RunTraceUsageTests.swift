@@ -448,4 +448,101 @@ struct RunTraceUsageTests {
         #expect(RunTraceUsage(trace: mirror).summary == local.summary)
     }
 
+    @Test func recordedCostRollsUpWithoutCountingRoutingOrMissingValues() throws {
+        let a = UUID()
+        let b = UUID()
+        let estimate = try #require(Decimal(string: "0.001875"))
+        let trace = RunTrace(events: [
+            .modelCall(sequence: 1, model: "Local", prompt: "", costEstimateUSD: .zero,
+                       origin: .confirmedExecution, attribution: .init(spaceID: a, activatedSkillIDs: ["code", "review"])),
+            .modelCall(sequence: 2, model: "Recorded model", prompt: "", costEstimateUSD: estimate,
+                       origin: .confirmedExecution, attribution: .init(spaceID: a, activatedSkillIDs: ["review", "code"])),
+            .modelCall(sequence: 3, model: "Recorded model", prompt: "",
+                       origin: .confirmedExecution, attribution: .init(spaceID: b, activatedSkillIDs: ["review"])),
+            .modelCall(sequence: 4, model: "Recorded model", prompt: "", costEstimateUSD: Decimal(100),
+                       origin: .routingDecision),
+            .modelCall(sequence: 5, model: "Historical", prompt: "", costEstimateUSD: Decimal(200))
+        ])
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let global = RunTraceStorage.traceFileURL(for: trace.id)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: global)
+        }
+        try RunTraceStorage.saveTrace(trace, workspacePath: folder.path)
+        let persisted = try RunTraceStorage.loadTrace(for: trace.id, workspacePath: folder.path)
+        let usage = RunTraceUsage(trace: try #require(persisted))
+
+        #expect(usage.summary.callCount == 3)
+        #expect(usage.summary.costEstimateCallCount == 2)
+        #expect(usage.summary.totalCostEstimateUSD == estimate)
+        #expect(usage.summary.hasPartialCostTotal)
+        #expect(usage.unclassifiedModelEventCount == 1)
+        #expect(usage.modelBreakdown.first { $0.recordedLabel == "Local" }?.summary.totalCostEstimateUSD == .zero)
+        #expect(usage.modelBreakdown.first { $0.recordedLabel == "Recorded model" }?.summary.hasPartialCostTotal == true)
+        #expect(usage.spaceBreakdown.first { $0.spaceID == a }?.summary.totalCostEstimateUSD == estimate)
+        #expect(usage.spaceBreakdown.first { $0.spaceID == b }?.summary.totalCostEstimateUSD == nil)
+        #expect(usage.skillContextBreakdown.first { $0.activatedSkillIDs == ["code", "review"] }?.summary.totalCostEstimateUSD == estimate)
+        #expect(usage.skillContextBreakdown.first { $0.activatedSkillIDs == ["review"] }?.summary.costEstimateCallCount == 0)
+    }
+
+    @Test func legacyAndInvalidCostAreUnavailableButRecordedZeroIsNot() throws {
+        let legacy = RunTraceEvent.modelCall(sequence: 1, model: "Local", prompt: "", origin: .confirmedExecution)
+        let serialized = try JSONEncoder().encode(legacy)
+        let json = try #require(JSONSerialization.jsonObject(with: serialized) as? [String: Any])
+        #expect(json["modelCostEstimateUSD"] == nil)
+        let decoded = try JSONDecoder().decode(RunTraceEvent.self, from: serialized)
+        let invalid = RunTraceEvent.modelCall(sequence: 2, model: "Unknown", prompt: "",
+                                              costEstimateUSD: Decimal(-1), origin: .confirmedExecution)
+        let unavailable = RunTraceUsage(trace: RunTrace(events: [decoded, invalid]))
+        #expect(unavailable.summary.costEstimateCallCount == 0)
+        #expect(unavailable.summary.totalCostEstimateUSD == nil)
+        #expect(!unavailable.summary.hasPartialCostTotal)
+
+        let measured = RunTraceEvent.modelCall(sequence: 1, model: "Local", prompt: "",
+                                               costEstimateUSD: .zero, origin: .confirmedExecution)
+        let zero = RunTraceUsage(trace: RunTrace(events: [measured]))
+        #expect(zero.summary.costEstimateCallCount == 1)
+        #expect(zero.summary.totalCostEstimateUSD == .zero)
+        #expect(!zero.summary.hasPartialCostTotal)
+        #expect(zero.summary.tokenCallCount == 0)
+    }
+
+    @Test @MainActor
+    func knownOnDeviceCostPersistsInPrivateSpaceWithoutPromptOrGlobalMirror() throws {
+        let estimate = ProviderFallbackExecutor.recordableOnDeviceCost(
+            provider: .appleOnDevice, usesDedicatedNativeSession: true
+        )
+        #expect(estimate == .zero)
+        #expect(ProviderFallbackExecutor.recordableOnDeviceCost(
+            provider: .fmCLI, usesDedicatedNativeSession: false) == .zero)
+        #expect(ProviderFallbackExecutor.recordableOnDeviceCost(
+            provider: .appleOnDevice, usesDedicatedNativeSession: false) == nil)
+        for provider in ModelProvider.allCases where provider != .appleOnDevice && provider != .fmCLI {
+            #expect(ProviderFallbackExecutor.recordableOnDeviceCost(
+                provider: provider, usesDedicatedNativeSession: false) == nil)
+        }
+
+        let id = UUID()
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: id)
+        let path = RunTraceStorage.spaceUsagePath(spaceID: id)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+
+        RunTraceContext.$current.withValue(recorder) {
+            RunTraceManager.shared.recordModelCall(
+                model: "On device", prompt: "fixture-private-prompt",
+                costEstimateUSD: estimate, origin: .confirmedExecution,
+                attribution: .init(spaceID: id, activatedSkillIDs: ["review"])
+            )
+            recorder.finish()
+        }
+        let local = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: path)
+        let trace = try RunTraceStorage.loadTrace(from: local)
+        #expect(trace.events.count == 1)
+        #expect(RunTraceUsage(trace: trace).summary.totalCostEstimateUSD == .zero)
+        #expect(RunTraceUsage(trace: trace).summary.tokenCallCount == 0)
+        #expect(!(try String(contentsOf: local, encoding: .utf8)).contains("fixture-private-prompt"))
+        #expect(!FileManager.default.fileExists(atPath: RunTraceStorage.traceFileURL(for: recorder.runId).path))
+    }
+
 }
