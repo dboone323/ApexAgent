@@ -189,6 +189,63 @@ final class ApexAgentUITests: XCTestCase {
         XCTAssertTrue(status.waitForExistence(timeout: 12), "The native executable must return the real MCP resource")
     }
 
+    func testLocalSheetDraftEditsReviewsUndoesAndReopensBlank() throws {
+        continueAfterFailure = false
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-local-sheet-ui-\(UUID().uuidString)", isDirectory: true)
+        let workspace = home.appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let isolated = XCUIApplication()
+        isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolated.launchEnvironment["HOME"] = home.path
+        isolated.launchEnvironment["CFFIXED_USER_HOME"] = home.path
+        isolated.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolated.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        defer {
+            if testRun?.hasSucceeded == false {
+                UITestActivity.attachHierarchy(of: isolated, named: "LocalSheetDraft_Failure_UI_Hierarchy")
+            }
+            if isolated.state != .notRunning { isolated.terminate() }
+            try? FileManager.default.removeItem(at: home)
+        }
+        isolated.launch()
+        isolated.activate()
+        XCTAssertTrue(isolated.wait(for: .runningForeground, timeout: 10))
+        let verification = isolated.buttons["runVerificationButton"].firstMatch
+        XCTAssertTrue(verification.waitForExistence(timeout: 8))
+        verification.click()
+
+        let open = isolated.buttons["verificationNewSheetDraft"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        func reviewShows(_ value: String) -> Bool {
+            isolated.staticTexts.matching(NSPredicate(
+                format: "identifier == %@ AND value == %@", "sheetDraftChangedCount", value
+            )).firstMatch.waitForExistence(timeout: 5)
+        }
+
+        open.click()
+        XCTAssertTrue(reviewShows("0 edited cells"))
+        let cell = isolated.buttons["sheetDraftCell-0-0"].firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 5))
+        cell.click()
+        let editor = isolated.textFields["sheetDraftCellEditor"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.click()
+        editor.typeText("Synthetic sheet value")
+        isolated.buttons["sheetDraftApply"].firstMatch.click()
+        XCTAssertTrue(reviewShows("1 edited cell"))
+        XCTAssertEqual(cell.value as? String, "Synthetic sheet value")
+
+        isolated.buttons["sheetDraftUndo"].firstMatch.click()
+        XCTAssertTrue(reviewShows("0 edited cells"))
+        XCTAssertEqual(cell.value as? String, "Blank")
+        isolated.buttons["sheetDraftClose"].firstMatch.click()
+        XCTAssertTrue(cell.waitForNonExistence(timeout: 5))
+        open.click()
+        XCTAssertTrue(reviewShows("0 edited cells"))
+        XCTAssertEqual(cell.value as? String, "Blank")
+    }
+
     func testGitHubConnectorOpensForSyntheticSpaceWithOptInRequired() throws {
         continueAfterFailure = false
         let home = FileManager.default.temporaryDirectory
