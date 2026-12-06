@@ -60,7 +60,7 @@ public enum LongRunCLI {
           interrupt   Cleanly interrupt a long run mid-task
           status      Show status and checkpoint details of a run
           list        List all long runs in the durable store
-          audit       Read checkpoint states without recovering or starting runs
+          audit       Read checkpoint states without recovering or starting runs (--summary for counts)
           recover     Discover and recover crashed or unclosed runs
           verify      Execute live verification test matrix (Issue #77)
 
@@ -221,8 +221,8 @@ public enum LongRunCLI {
     }
 
     private static func handleAudit(arguments: [String]) async -> Int32 {
-        guard arguments.isEmpty else {
-            printErr("Usage: ApexAgent longrun audit")
+        guard arguments.isEmpty || arguments == ["--summary"] else {
+            printErr("Usage: ApexAgent longrun audit [--summary]")
             return 64
         }
         do {
@@ -230,7 +230,7 @@ public enum LongRunCLI {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
-            let json = try encoder.encode(report)
+            let json = try (arguments.isEmpty ? encoder.encode(report) : encoder.encode(report.summary))
             printOut(String(decoding: json, as: UTF8.self))
             return report.readComplete ? 0 : 65
         } catch {

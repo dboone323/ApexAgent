@@ -1593,6 +1593,10 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
         bot: BotProfile? = nil,
         agentIdentity: AgentIdentity? = nil
     ) async throws -> String {
+        if SpaceDesktopToolBoundary.blocks(name) {
+            return SpaceDesktopToolBoundary.unavailable
+        }
+
         let browserDiagnostics = name == BrowserToolTelemetry.toolName
             ? BrowserToolTelemetry.summary(json: jsonArguments) : nil
         let effectiveAgentId: String = {
