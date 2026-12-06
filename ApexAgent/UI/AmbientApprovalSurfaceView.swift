@@ -36,7 +36,8 @@ struct AmbientApprovalSurfaceView: View {
     var body: some View {
         let peerApprovals = ambientPeerApprovals
         let playbookApprovals = ambientPlaybookApprovals
-        let totalCount = peerApprovals.count + playbookApprovals.count
+        let localNote = ScheduledLocalNotes.shared.pending
+        let totalCount = peerApprovals.count + playbookApprovals.count + (localNote == nil ? 0 : 1)
 
         if totalCount > 0 {
             VStack(alignment: .leading, spacing: 8) {
@@ -66,12 +67,19 @@ struct AmbientApprovalSurfaceView: View {
                         .padding(.vertical, 2)
                 }
 
+                if let localNote {
+                    ScheduledLocalNoteDecisionCard(proposal: localNote)
+                        .id(localNote.revision)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 4)
+                }
+
                 Divider()
                     .padding(.top, 4)
             }
             .background(Color.orange.opacity(0.08))
-            .accessibilityIdentifier("ambientApprovalSurface")
             .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("ambientApprovalSurface")
             .accessibilityLabel("Decision Inbox, \(totalCount) pending approvals")
             .transition(.move(edge: .top).combined(with: .opacity))
             .onAppear {
@@ -83,6 +91,52 @@ struct AmbientApprovalSurfaceView: View {
                 if newValue > oldValue {
                     AccessibilityNotification.Announcement("New approval request requires attention").post()
                 }
+            }
+        }
+    }
+}
+
+
+private struct ScheduledLocalNoteDecisionCard: View {
+    let proposal: ScheduledLocalNote
+    private let queue = ScheduledLocalNotes.shared
+    @State private var editing = false
+    @State private var text = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(ScheduledLocalNote.title).font(.headline)
+                .accessibilityIdentifier("scheduledLocalNoteProposal")
+            Text(ScheduledLocalNote.reason).font(.caption)
+            Text("Objective: \(ScheduledLocalNote.objective)").font(.caption)
+            Text("Done when: \(ScheduledLocalNote.doneCriterion)").font(.caption)
+            Text("Cost: \(ScheduledLocalNote.cost)").font(.caption.bold())
+                .accessibilityIdentifier("scheduledNoteCost")
+            if editing {
+                TextField("Editable note", text: $text)
+                    .accessibilityIdentifier("scheduledNoteEditor")
+                HStack {
+                    Button("Save Revision") { queue.edit(proposal, note: text) }
+                        .accessibilityIdentifier("scheduledNoteSaveRevision")
+                    Button("Cancel Editing") { editing = false }
+                }
+            } else {
+                Text(verbatim: proposal.note ?? "").lineLimit(3)
+                    .accessibilityIdentifier("scheduledNotePayload")
+                HStack {
+                    Button("Approve and Publish Locally") { queue.approve(proposal) }
+                        .accessibilityIdentifier("scheduledNoteApprove")
+                    Button("Edit") {
+                        text = proposal.note ?? ""
+                        editing = true
+                    }
+                    .accessibilityIdentifier("scheduledNoteEdit")
+                    Button("Reject") { queue.reject(proposal) }
+                        .accessibilityIdentifier("scheduledNoteReject")
+                }
+            }
+            if let error = queue.errorMessage {
+                Text(error).font(.caption).foregroundStyle(.red)
             }
         }
     }

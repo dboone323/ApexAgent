@@ -754,6 +754,80 @@ final class ApexAgentUITests: XCTestCase {
         XCTAssertTrue(report.waitForNonExistence(timeout: 5))
     }
 
+    func testOneTimeLocalScheduleRequiresEditedApprovalBeforePublishingHistory() throws {
+        continueAfterFailure = false
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-local-scheduled-note-ui-\(UUID().uuidString)", isDirectory: true)
+        let workspace = home.appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let isolated = XCUIApplication()
+        isolated.launchArguments += ["-ApplePersistenceIgnoreState", "YES"]
+        isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolated.launchEnvironment["HOME"] = home.path
+        isolated.launchEnvironment["CFFIXED_USER_HOME"] = home.path
+        isolated.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolated.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        defer {
+            if testRun?.hasSucceeded == false {
+                XCTContext.runActivity(named: "Scheduled Note failure hierarchy") { activity in
+                    UITestActivity.attachHierarchy(of: isolated, named: "ScheduledNote_Failure_UI_Hierarchy", to: activity)
+                }
+            }
+            if isolated.state != .notRunning { isolated.terminate() }
+            try? FileManager.default.removeItem(at: home)
+        }
+        isolated.launch()
+        isolated.activate()
+        XCTAssertTrue(isolated.wait(for: .runningForeground, timeout: 10))
+        let settings = isolated.buttons["settingsButton"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.click()
+        let schedule = isolated.buttons["openScheduledLocalNote"].firstMatch
+        XCTAssertTrue(schedule.waitForExistence(timeout: 8))
+        schedule.click()
+        let once = isolated.buttons["scheduleLocalNoteOnce"].firstMatch
+        XCTAssertTrue(once.waitForExistence(timeout: 5))
+        once.click()
+        let scheduleState = isolated.descendants(matching: .any)["scheduledLocalNoteSaved"].firstMatch
+        let ledger = workspace.appendingPathComponent(".apex-local-scheduled-notes/scheduled-local-notes-v1.json")
+        XCTAssertTrue(scheduleState.waitForExistence(timeout: 5), "The schedule must be saved before closing Settings")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ledger.path), "The schedule must be saved in the isolated ledger")
+        isolated.buttons["scheduledLocalNoteSettingsDone"].firstMatch.click()
+        isolated.buttons["settingsDoneButton"].firstMatch.click()
+
+        let proposal = isolated.descendants(matching: .any)["scheduledLocalNoteProposal"].firstMatch
+        XCTAssertTrue(proposal.waitForExistence(timeout: 10))
+        XCTAssertEqual(isolated.staticTexts["scheduledNoteCost"].firstMatch.value as? String, "Cost: $0.00")
+        let edit = isolated.buttons["scheduledNoteEdit"].firstMatch
+        edit.click()
+        let editor = isolated.textFields["scheduledNoteEditor"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.click()
+        editor.typeKey("a", modifierFlags: .command)
+        let approvedText = "Synthetic reviewed local note"
+        editor.typeText(approvedText)
+        isolated.buttons["scheduledNoteSaveRevision"].firstMatch.click()
+        let payload = isolated.staticTexts.matching(NSPredicate(format: "identifier == %@ AND value == %@",
+                                                               "scheduledNotePayload", approvedText)).firstMatch
+        XCTAssertTrue(payload.waitForExistence(timeout: 5))
+        let preDecision = try String(contentsOf: ledger, encoding: .utf8)
+        XCTAssertTrue(preDecision.contains("pending"))
+        XCTAssertFalse(preDecision.contains("published"))
+        isolated.buttons["scheduledNoteApprove"].firstMatch.click()
+        XCTAssertTrue(proposal.waitForNonExistence(timeout: 5))
+
+        settings.click()
+        let history = isolated.buttons["openScheduledLocalRunHistory"].firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 8))
+        history.click()
+        let receipt = isolated.staticTexts.matching(NSPredicate(format: "identifier == %@ AND value == %@",
+                                                               "scheduledPublishedNote", approvedText)).firstMatch
+        XCTAssertTrue(receipt.waitForExistence(timeout: 8))
+        let after = try String(contentsOf: ledger, encoding: .utf8)
+        XCTAssertTrue(after.contains("published"))
+        XCTAssertTrue(after.contains(approvedText))
+    }
+
     @MainActor func testTerminalPanelToggles() throws {
         launchFreshApp()
         let terminal = app.buttons["toggleTerminalButton"].firstMatch
