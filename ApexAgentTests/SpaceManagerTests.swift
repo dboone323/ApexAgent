@@ -1,5 +1,8 @@
 import XCTest
 import SwiftData
+import Network
+import Security
+import os
 @testable import ApexAgentCore
 
 @MainActor
@@ -20,6 +23,192 @@ final class SpaceManagerTests: XCTestCase {
         ])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         return try ModelContainer(for: schema, configurations: [config])
+    }
+
+    func testWorkspaceReadProjectionAuthenticatesActualTLSAndRefusesOtherWorkspacesAndMembers() async throws {
+        let fixture = try await Self.makeWorkspaceTLSFixture()
+        let (listener, client, inbound) = try await connectedWorkspacePair(
+            serverOptions: fixture.server, clientOptions: fixture.client
+        )
+        defer { inbound.cancel(); client.cancel(); listener.cancel() }
+
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let container = try ModelContainer(
+            for: schema, configurations: [.init(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let workspace = SpaceModel(name: "Shared Fixture", summary: "Synthetic private summary")
+        let other = SpaceModel(name: "Unshared Fixture")
+        let guest = SpaceParticipant(displayName: "Fixture guest", kind: .humanRemote, role: .guest)
+        let owner = SpaceParticipant(displayName: "Fixture owner", kind: .humanLocal, role: .owner)
+        let context = container.mainContext
+        context.insert(workspace)
+        context.insert(other)
+        workspace.participants = [guest, owner]
+        other.participants = [SpaceParticipant(displayName: "Other member", kind: .humanRemote, role: .member)]
+        try context.save()
+
+        let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
+        let received = try await exchangeWorkspaceCredential(membership.credential, client: client, inbound: inbound)
+        let projection = try WorkspaceReadProjection.read(
+            workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
+            credential: received, over: inbound
+        )
+        XCTAssertEqual(projection.workspaceID, workspace.id)
+        XCTAssertEqual(projection.workspaceName, workspace.name)
+        XCTAssertEqual(projection.readerParticipantID, guest.id)
+        XCTAssertNotEqual(projection.readerParticipantID, owner.id)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(projection)) as? [String: Any])
+        XCTAssertEqual(Set(payload.keys), ["workspaceID", "workspaceName", "channelCount", "pageCount", "readerParticipantID"])
+
+        let wrong = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: owner.id)
+        assertWorkspaceReadDenied(workspace, requested: workspace.id, grant: nil, credential: received, over: inbound)
+        assertWorkspaceReadDenied(workspace, requested: workspace.id, grant: membership.grant, credential: wrong.credential, over: inbound)
+        assertWorkspaceReadDenied(workspace, requested: other.id, grant: membership.grant, credential: received, over: inbound)
+        assertWorkspaceReadDenied(other, requested: workspace.id, grant: membership.grant, credential: received, over: inbound)
+        XCTAssertFalse(context.hasChanges)
+
+        workspace.participants.removeAll { $0.id == guest.id }
+        try context.save()
+        assertWorkspaceReadDenied(workspace, requested: workspace.id, grant: membership.grant, credential: received, over: inbound)
+        XCTAssertFalse(context.hasChanges)
+    }
+
+    func testWorkspaceReadProjectionRefusesReadyPlaintextTransport() async throws {
+        let (listener, client, inbound) = try await connectedWorkspacePair(serverOptions: .tcp, clientOptions: .tcp)
+        defer { inbound.cancel(); client.cancel(); listener.cancel() }
+
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let container = try ModelContainer(
+            for: schema, configurations: [.init(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let workspace = SpaceModel(name: "Plaintext Fixture")
+        let guest = SpaceParticipant(displayName: "Fixture guest", kind: .humanRemote, role: .guest)
+        container.mainContext.insert(workspace)
+        workspace.participants = [guest]
+        let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
+        // Show the connection itself is insufficient, even with a valid local grant.
+        // Never send the credential over this plaintext test connection.
+        XCTAssertThrowsError(try WorkspaceReadProjection.read(
+            workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
+            credential: membership.credential, over: inbound
+        )) { XCTAssertEqual($0 as? WorkspaceReadProjection.Denial, .insecureTransport) }
+    }
+
+    private func assertWorkspaceReadDenied(
+        _ workspace: SpaceModel, requested: UUID, grant: WorkspaceReadGrant?, credential: Data, over connection: NWConnection,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try WorkspaceReadProjection.read(
+            workspace: workspace, requestedWorkspaceID: requested, grant: grant,
+            credential: credential, over: connection
+        ), file: file, line: line) { XCTAssertEqual($0 as? WorkspaceReadProjection.Denial, .notAuthorized, file: file, line: line) }
+    }
+
+    nonisolated private static func makeWorkspaceTLSFixture() async throws -> (server: NWParameters, client: NWParameters) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                               attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = directory.appendingPathComponent("key.pem").path
+        let cert = directory.appendingPathComponent("cert.pem").path
+        let der = directory.appendingPathComponent("cert.der")
+        let p12 = directory.appendingPathComponent("fixture.p12")
+        let password = UUID().uuidString
+        let commands = [
+            ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+             "-subj", "/CN=localhost", "-keyout", key, "-out", cert],
+            ["x509", "-in", cert, "-outform", "der", "-out", der.path],
+            ["pkcs12", "-export", "-inkey", key, "-in", cert, "-out", p12.path, "-passout", "pass:\(password)"]
+        ]
+        for args in commands {
+            let result = await ProcessRunner.runProcessSafely(
+                executableURL: URL(fileURLWithPath: "/usr/bin/openssl"), arguments: args, timeoutSeconds: 10
+            )
+            guard result.exitCode == 0 else { throw NSError(domain: "WorkspaceTLSFixture", code: Int(result.exitCode)) }
+        }
+
+        let pinnedCertificate = try Data(contentsOf: der)
+        let keyData = try Data(contentsOf: p12)
+        let options = [kSecImportExportPassphrase as String: password, kSecImportToMemoryOnly as String: true] as [String: Any]
+        var imported: CFArray?
+        let status = SecPKCS12Import(keyData as CFData, options as CFDictionary, &imported)
+        guard status == errSecSuccess, let record = (imported as? [[String: Any]])?.first,
+              let value = record[kSecImportItemIdentity as String],
+              CFGetTypeID(value as CFTypeRef) == SecIdentityGetTypeID()
+        else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        let identity = value as! SecIdentity
+        let tlsIdentity = try XCTUnwrap(sec_identity_create(identity))
+        let server = NWProtocolTLS.Options()
+        sec_protocol_options_set_min_tls_protocol_version(server.securityProtocolOptions, .TLSv12)
+        sec_protocol_options_set_local_identity(server.securityProtocolOptions, tlsIdentity)
+
+        let client = NWProtocolTLS.Options()
+        sec_protocol_options_set_min_tls_protocol_version(client.securityProtocolOptions, .TLSv12)
+        sec_protocol_options_set_verify_block(client.securityProtocolOptions, { @Sendable _, trust, complete in
+            let secTrust = sec_trust_copy_ref(trust).takeRetainedValue()
+            guard let anchor = SecCertificateCreateWithData(nil, pinnedCertificate as CFData),
+                  SecTrustSetPolicies(secTrust, SecPolicyCreateBasicX509()) == errSecSuccess,
+                  SecTrustSetAnchorCertificates(secTrust, [anchor] as CFArray) == errSecSuccess,
+                  SecTrustSetAnchorCertificatesOnly(secTrust, true) == errSecSuccess,
+                  SecTrustEvaluateWithError(secTrust, nil)
+            else { complete(false); return }
+            let chain = SecTrustCopyCertificateChain(secTrust) as? [SecCertificate]
+            complete(chain?.first.map { SecCertificateCopyData($0) as Data == pinnedCertificate } == true)
+        }, DispatchQueue(label: "test.workspace-projection.cert-pin"))
+        return (NWParameters(tls: server, tcp: NWProtocolTCP.Options()),
+                NWParameters(tls: client, tcp: NWProtocolTCP.Options()))
+    }
+
+    private func connectedWorkspacePair(
+        serverOptions: NWParameters, clientOptions: NWParameters
+    ) async throws -> (NWListener, NWConnection, NWConnection) {
+        let queue = DispatchQueue(label: "test.workspace-projection.loopback")
+        serverOptions.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: serverOptions)
+        let listening = expectation(description: "Loopback listener is ready")
+        let inboundReady = expectation(description: "Server connection is ready")
+        let clientReady = expectation(description: "Client connection is ready")
+        let received = OSAllocatedUnfairLock(initialState: Optional<NWConnection>.none)
+        listener.stateUpdateHandler = { state in if case .ready = state { listening.fulfill() } }
+        listener.newConnectionHandler = { connection in
+            received.withLock { $0 = connection }
+            connection.stateUpdateHandler = { state in if case .ready = state { inboundReady.fulfill() } }
+            connection.start(queue: queue)
+        }
+        listener.start(queue: queue)
+        let listenResult = await XCTWaiter.fulfillment(of: [listening], timeout: 6)
+        guard listenResult == .completed, let port = listener.port else {
+            listener.cancel()
+            throw URLError(.cannotConnectToHost)
+        }
+        let client = NWConnection(host: "127.0.0.1", port: port, using: clientOptions)
+        client.stateUpdateHandler = { state in if case .ready = state { clientReady.fulfill() } }
+        client.start(queue: queue)
+        let connectionResult = await XCTWaiter.fulfillment(of: [inboundReady, clientReady], timeout: 6)
+        guard connectionResult == .completed, let inbound = received.withLock({ $0 }) else {
+            client.cancel()
+            received.withLock { $0?.cancel() }
+            listener.cancel()
+            throw URLError(.secureConnectionFailed)
+        }
+        return (listener, client, inbound)
+    }
+
+    private func exchangeWorkspaceCredential(
+        _ credential: Data, client: NWConnection, inbound: NWConnection
+    ) async throws -> Data {
+        let exchanged = expectation(description: "Fixture credential delivered on the encrypted connection")
+        let received = OSAllocatedUnfairLock(initialState: Optional<Data>.none)
+        inbound.receive(minimumIncompleteLength: credential.count, maximumLength: credential.count) { bytes, _, _, _ in
+            received.withLock { $0 = bytes }
+            exchanged.fulfill()
+        }
+        client.send(content: credential, completion: .contentProcessed { _ in })
+        let result = await XCTWaiter.fulfillment(of: [exchanged], timeout: 6)
+        guard result == .completed else { throw URLError(.timedOut) }
+        return try XCTUnwrap(received.withLock { $0 })
     }
 
     func testLocalActivityUsesOnlySavedSpaceRecordsWithoutStreamingOrReviewedItems() throws {
