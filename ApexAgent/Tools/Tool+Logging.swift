@@ -57,6 +57,7 @@ extension Tool {
         command: String? = nil,
         workingDirectory: String? = nil,
         resultPublication: ToolResultPublication? = nil,
+        browserAction: String? = nil,
         body: () async throws -> String
     ) async throws -> String {
         let toolName = self.name
@@ -64,6 +65,8 @@ extension Tool {
             return SpaceDesktopToolBoundary.unavailable
         }
         let argsString = String(describing: arguments)
+        let isBrowser = toolName == BrowserToolTelemetry.toolName
+        let diagnosticArguments = isBrowser ? BrowserToolTelemetry.summary(action: browserAction) : argsString
         let signpostID = AgentSignpost.begin("ToolCall", detail: toolName)
         defer { AgentSignpost.end("ToolCall", signpostID, detail: toolName) }
         Logger.tools.debug("Tool called: \(toolName, privacy: .public)")
@@ -80,14 +83,16 @@ extension Tool {
         }
         if isToolDisabled {
             let disabledMsg = "Tool execution rejected: Tool calling mode is disabled."
-            await MainActor.run {
-                orchestrator.orchestrator.logToolEnd(name: toolName, result: disabledMsg, status: .denied)
+            if isBrowser {
+                await orchestrator.orchestrator.recordBrowserDenial(arguments: diagnosticArguments, reason: disabledMsg)
+            } else {
+                await orchestrator.orchestrator.logToolEnd(name: toolName, result: disabledMsg, status: .denied)
             }
             return disabledMsg
         }
 
         // Log starting of the tool
-        await orchestrator.orchestrator.logToolStart(name: toolName, arguments: argsString)
+        await orchestrator.orchestrator.logToolStart(name: toolName, arguments: diagnosticArguments)
 
         let overLimit = await MainActor.run {
             // The per-turn tool-call cap guards LLM generation turns against context
@@ -126,14 +131,15 @@ extension Tool {
                 newContent: newContent,
                 filePath: filePath,
                 command: command,
-                directory: workingDirectory
+                directory: workingDirectory,
+                browserActionForDiagnostics: browserAction
             )
 
             if !approved {
                 await orchestrator.orchestrator.logToolEnd(name: toolName, result: "Operation denied by user.", status: .denied)
-                await AgentAuditLog.shared.record(toolName: toolName, arguments: argsString, wasConfirmed: false, status: "denied")
+                await AgentAuditLog.shared.record(toolName: toolName, arguments: diagnosticArguments, wasConfirmed: false, status: "denied")
                 if !ToolTraceScope.isTraced {
-                    RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: argsString, result: "Operation denied by user.", status: "denied")
+                    RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: diagnosticArguments, result: "Operation denied by user.", status: "denied")
                 }
                 return "ERROR: Operation denied by user."
             }
@@ -180,15 +186,16 @@ extension Tool {
                 result = await resultPublication.valueIfCurrent(result)
             }
             let failed = result.hasPrefix("ERROR:")
-            let status = failed ? "failed" : "success"
+            let denied = isBrowser && result == BrowserManager.pausedMessage
+            let status = denied ? "denied" : (failed ? "failed" : "success")
             let receipt = resultPublication?.receipt ?? result
             if !failed { lifecycleOutcome = .succeeded }
             await orchestrator.orchestrator.logToolEnd(
-                name: toolName, result: receipt, status: failed ? .failed(receipt) : .success
+                name: toolName, result: receipt, status: denied ? .denied : (failed ? .failed(receipt) : .success)
             )
-            await AgentAuditLog.shared.record(toolName: toolName, arguments: argsString, wasConfirmed: needsConfirm, status: status)
+            await AgentAuditLog.shared.record(toolName: toolName, arguments: diagnosticArguments, wasConfirmed: needsConfirm, status: status)
             if !ToolTraceScope.isTraced {
-                RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: argsString, result: receipt, status: status)
+                RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: diagnosticArguments, result: receipt, status: status)
             }
             // Logging and auditing suspend. The raw result is released only
             // after both are finished, and never stored as a browser receipt.
@@ -200,9 +207,9 @@ extension Tool {
             let receipt = resultPublication?.receipt ?? errorMsg
             let failure = resultPublication?.receipt ?? error.localizedDescription
             await orchestrator.orchestrator.logToolEnd(name: toolName, result: receipt, status: .failed(failure))
-            await AgentAuditLog.shared.record(toolName: toolName, arguments: argsString, wasConfirmed: needsConfirm, status: "failed")
+            await AgentAuditLog.shared.record(toolName: toolName, arguments: diagnosticArguments, wasConfirmed: needsConfirm, status: "failed")
             if !ToolTraceScope.isTraced {
-                RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: argsString, result: receipt, status: "failed")
+                RunTraceManager.shared.recordToolCall(toolName: toolName, arguments: diagnosticArguments, result: receipt, status: "failed")
             }
             if let resultPublication { return await resultPublication.valueIfCurrent(errorMsg) }
             return errorMsg

@@ -199,6 +199,108 @@ struct RoadmapHardeningTests {
         #expect(!orchestrator.toolEvents.contains { $0.result?.contains(bodyText) == true })
     }
 
+    @Test @MainActor
+    func testBrowserNativeTelemetryKeepsOnlyActionAndOutcome() async throws {
+        let browser = BrowserManager()
+        let orchestrator = AgentOrchestrator()
+        let tool = BrowserAutomationTool(orchestrator: orchestrator)
+        let marker = "SyntheticApricotNotes237"
+        let document = "data:text/html,%3Cp%3E\(marker)%3C%2Fp%3E"
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let audit = folder.appendingPathComponent("audit.jsonl")
+        let recorder = RunTraceRecorder(trace: RunTrace(), workspacePath: folder.path)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: RunTraceStorage.traceFileURL(for: recorder.runId))
+        }
+
+        try await AgentAuditLog.$scopedLogFileURL.withValue(audit) {
+            try await RunTraceContext.$current.withValue(recorder) {
+                let args = BrowserAutomationTool.Arguments(
+                    action: "open_url", url: document, selector: "#\(marker)", textValue: marker
+                )
+                let opened = try await tool.withBrowserToolLogging(arguments: args, browser: browser) {
+                    try await browser.navigate(to: document)
+                }
+                #expect(!opened.hasPrefix("ERROR:"))
+                #expect(try await browser.scrapePage() == marker)
+
+                browser.pauseAutomation()
+                let denied = try await tool.withBrowserToolLogging(arguments: args, browser: browser) {
+                    try await browser.navigate(to: document)
+                }
+                #expect(denied == BrowserManager.pausedMessage)
+            }
+        }
+
+        let browserEvents = orchestrator.toolEvents.filter { $0.toolName == "control_browser" }
+        #expect(browserEvents.map(\.status) == [.denied, .success])
+        #expect(browserEvents.map(\.arguments) == ["Browser action: open_url", "Browser action: open_url"])
+        #expect(browserEvents.allSatisfy { $0.result?.contains(marker) == false })
+        let rawAudit = try String(contentsOf: audit, encoding: .utf8)
+        #expect(!rawAudit.contains(marker))
+        #expect(rawAudit.contains(#""status":"success""#))
+        #expect(rawAudit.contains(#""status":"denied""#))
+        #expect(rawAudit.contains("Browser action: open_url"))
+        let path = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: folder.path)
+        let rawTrace = try String(contentsOf: path, encoding: .utf8)
+        #expect(!rawTrace.contains(marker))
+        let events = try RunTraceStorage.loadTrace(from: path).events.filter { $0.kind == .toolCall }
+        #expect(events.map(\.toolStatus) == ["success", "denied"])
+        #expect(events.map(\.argumentsSummary) == ["Browser action: open_url", "Browser action: open_url"])
+    }
+
+    @Test @MainActor
+    func testBrowserNamedTelemetryRedactsFailureAndApprovalArguments() async throws {
+        let orchestrator = AgentOrchestrator()
+        let marker = "SyntheticCedarPetals237"
+        let input = #"{"action":"input_text","textValue":"\#(marker)"}"#
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let audit = folder.appendingPathComponent("audit.jsonl")
+        let recorder = RunTraceRecorder(trace: RunTrace(), workspacePath: folder.path)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: RunTraceStorage.traceFileURL(for: recorder.runId))
+        }
+
+        try await AgentAuditLog.$scopedLogFileURL.withValue(audit) {
+            try await RunTraceContext.$current.withValue(recorder) {
+                let failed = try await orchestrator.executeToolByName(name: "control_browser", jsonArguments: input)
+                #expect(failed == "ERROR: selector is required for input_text action.")
+
+                orchestrator.bypassConfirmationInDebug = false
+                let confirmationSawInput = OSAllocatedUnfairLock(initialState: false)
+                orchestrator.confirmationGateway = { _, text, _ in
+                    confirmationSawInput.withLock { $0 = text.contains(marker) }
+                    return false
+                }
+                do {
+                    _ = try await orchestrator.executeToolByName(name: "control_browser", jsonArguments: input)
+                    Issue.record("The real confirmation gate must deny the call.")
+                } catch {
+                    #expect(error.localizedDescription.contains("denied by user confirmation"))
+                }
+                #expect(confirmationSawInput.withLock { $0 })
+            }
+        }
+
+        let browserEvents = orchestrator.toolEvents.filter { $0.toolName == "control_browser" }
+        #expect(browserEvents.map(\.status) == [.denied, .failed(BrowserManager.privateResultReceipt)])
+        #expect(browserEvents.map(\.arguments) == ["Browser action: input_text", "Browser action: input_text"])
+        #expect(browserEvents.allSatisfy { $0.result?.contains(marker) == false })
+        let rawAudit = try String(contentsOf: audit, encoding: .utf8)
+        #expect(!rawAudit.contains(marker))
+        #expect(rawAudit.contains(#""status":"failed""#))
+        #expect(rawAudit.contains(#""decisionSource":"user""#))
+        #expect(rawAudit.contains("Browser action: input_text"))
+        let path = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: folder.path)
+        let rawTrace = try String(contentsOf: path, encoding: .utf8)
+        #expect(!rawTrace.contains(marker))
+        let events = try RunTraceStorage.loadTrace(from: path).events.filter { $0.kind == .toolCall }
+        #expect(events.map(\.toolStatus) == ["failed", "denied"])
+        #expect(events.map(\.argumentsSummary) == ["Browser action: input_text", "Browser action: input_text"])
+    }
+
     // MARK: - Registered Tools Count
     @Test("AgentOrchestrator registers all 70 tools in allTools")
     @MainActor

@@ -10,6 +10,7 @@ import Foundation
 
 actor AgentAuditLog {
     static let shared = AgentAuditLog()
+    @TaskLocal static var scopedLogFileURL: URL?
 
     struct AuditEntry: Codable, Identifiable, Sendable {
         let id: UUID
@@ -135,7 +136,7 @@ actor AgentAuditLog {
     }
 
     private func persist(_ entry: AuditEntry) {
-        let url = customFileURL ?? Self.logFileURL
+        let url = customFileURL ?? Self.scopedLogFileURL ?? Self.logFileURL
         do {
             let dir = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
