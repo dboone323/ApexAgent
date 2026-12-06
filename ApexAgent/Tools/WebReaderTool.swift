@@ -18,6 +18,8 @@ public struct WebReaderConfiguration: Sendable, Codable, Equatable {
     public var allowedSchemes: Set<String>
     public var stripScriptsAndStyles: Bool
     public var detectPromptInjections: Bool
+    /// Exact HTTP(S) origins. Nil uses the local owner preference; an empty list denies all.
+    public var allowedOrigins: Set<String>?
 
     public init(
         maxByteLimit: Int = 1_500_000,
@@ -26,7 +28,8 @@ public struct WebReaderConfiguration: Sendable, Codable, Equatable {
         disallowCloudMetadata: Bool = true,
         allowedSchemes: Set<String> = ["http", "https"],
         stripScriptsAndStyles: Bool = true,
-        detectPromptInjections: Bool = true
+        detectPromptInjections: Bool = true,
+        allowedOrigins: Set<String>? = nil
     ) {
         self.maxByteLimit = maxByteLimit
         self.maxExtractedLength = maxExtractedLength
@@ -35,6 +38,7 @@ public struct WebReaderConfiguration: Sendable, Codable, Equatable {
         self.allowedSchemes = allowedSchemes
         self.stripScriptsAndStyles = stripScriptsAndStyles
         self.detectPromptInjections = detectPromptInjections
+        self.allowedOrigins = allowedOrigins
     }
 }
 
@@ -255,6 +259,131 @@ public struct WebReaderSecurityAuditor: Sendable {
     }
 }
 
+// MARK: - Public Reader Transport
+
+/// Reader-only policy; does not modify browser, OS, or VM networking.
+private struct WebReaderOrigin: Hashable, Sendable {
+    let scheme: String
+    let host: String
+    let port: Int
+
+    init?(_ url: URL, entry: Bool = false) {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              components.user == nil, components.password == nil,
+              let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = components.host?.lowercased(), !host.isEmpty else { return nil }
+        if entry {
+            guard (components.path.isEmpty || components.path == "/"),
+                  components.query == nil, components.fragment == nil else { return nil }
+        }
+        let port = components.port ?? (scheme == "https" ? 443 : 80)
+        guard (1...65535).contains(port) else { return nil }
+        self.scheme = scheme
+        self.host = host
+        self.port = port
+    }
+}
+
+enum WebReaderDestinationPreferences {
+    private static let key = "apex.webReaderAllowedOrigins"
+
+    static var entries: [String] {
+        UserDefaults.standard.stringArray(forKey: key) ?? []
+    }
+
+    static func editingText(for entries: [String]) -> String {
+        entries.joined(separator: "\n")
+    }
+
+    static func validatedEntries(from lines: String) -> [String]? {
+        let entries = lines.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard entries.allSatisfy({ value in
+            guard let url = URL(string: value) else { return false }
+            return WebReaderOrigin(url, entry: true) != nil
+        }) else { return nil }
+        return Array(Set(entries)).sorted()
+    }
+
+    /// Invalid inputs never replace the saved allowlist.
+    static func save(lines: String) -> Bool {
+        guard let entries = validatedEntries(from: lines) else { return false }
+        UserDefaults.standard.set(entries, forKey: key)
+        return true
+    }
+}
+
+private final class PublicReaderSessionDelegate: NSObject, URLSessionTaskDelegate {
+    let configuration: WebReaderConfiguration
+    private let origins: Set<WebReaderOrigin>
+
+    init(configuration: WebReaderConfiguration) {
+        self.configuration = configuration
+        let entries = configuration.allowedOrigins
+            ?? Set(WebReaderDestinationPreferences.entries)
+        self.origins = Set(entries.compactMap { entry in
+            guard let url = URL(string: entry) else { return nil }
+            return WebReaderOrigin(url, entry: true)
+        })
+    }
+
+    func permits(_ url: URL) -> Bool {
+        guard let origin = WebReaderOrigin(url), origins.contains(origin) else { return false }
+        return SSRFGuard.validate(url: url, config: configuration).allowed
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard let previous = response.url, let location = response.value(forHTTPHeaderField: "Location"),
+              let destination = URL(string: location, relativeTo: previous)?.absoluteURL,
+              permits(destination), let proposed = request.url, permits(proposed),
+              WebReaderOrigin(destination) == WebReaderOrigin(proposed) else {
+            completionHandler(nil)
+            return
+        }
+        // Do not inherit headers (including credentials) from an intermediate response
+        // or request. Construct the same anonymous GET as for the initial destination.
+        completionHandler(Self.request(for: proposed))
+    }
+
+    func urlSession(
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        Self.respond(to: challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        Self.respond(to: challenge, completionHandler: completionHandler)
+    }
+
+    private static func respond(
+        to challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        // Keep normal certificate verification, but never present client identity
+        // or URL, proxy, or stored account credentials for a public read.
+        let useServerTrust = challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
+        completionHandler(useServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+    }
+
+    static func request(for url: URL) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
+        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        request.setValue("text/html,application/xhtml+xml,text/plain;q=0.9", forHTTPHeaderField: "Accept")
+        return request
+    }
+}
+
 // MARK: - Web Reader Tool
 
 public struct WebReaderTool: Tool {
@@ -302,17 +431,26 @@ public struct WebReaderTool: Tool {
             return "Security Error: URL was rejected by SSRF perimeter gate: \(reason ?? "Blocked")"
         }
 
-        var urlRequest = URLRequest(url: url)
-        urlRequest.httpMethod = "GET"
-        urlRequest.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
-        urlRequest.setValue("text/html,application/xhtml+xml,text/plain;q=0.9", forHTTPHeaderField: "Accept")
-        urlRequest.timeoutInterval = 20.0
+        let delegate = PublicReaderSessionDelegate(configuration: configuration)
+        guard delegate.permits(url) else {
+            return "Security Error: Web reader destination is not allowlisted."
+        }
 
-        let session = URLSession.shared
-        let (data, response) = try await session.data(for: urlRequest)
+        let transport = URLSessionConfiguration.ephemeral
+        transport.httpShouldSetCookies = false
+        transport.httpCookieStorage = nil
+        transport.urlCredentialStorage = nil
+        transport.urlCache = nil
+        let session = URLSession(configuration: transport, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: PublicReaderSessionDelegate.request(for: url))
 
         guard let httpResponse = response as? HTTPURLResponse else {
             return "Error: Did not receive a valid HTTP response."
+        }
+
+        if (300..<400).contains(httpResponse.statusCode), httpResponse.value(forHTTPHeaderField: "Location") != nil {
+            return "Security Error: Web reader redirect was rejected."
         }
 
         guard httpResponse.statusCode >= 200 && httpResponse.statusCode < 300 else {
