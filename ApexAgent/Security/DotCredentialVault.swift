@@ -74,6 +74,33 @@ struct SpaceAgentCredentialScope: Sendable, Hashable {
     }
 }
 
+/// Identifies a Space-owned operation without passing any account credential to tools.
+enum SpaceAccountToolBoundary {
+    @TaskLocal static var spaceOwned = false
+    static let unavailable = "ERROR: This Space has no scoped account for this operation. The user's account was not accessed."
+
+    // These built-ins use the host's active accounts. Provisioning a scoped
+    // Keychain item alone does not authorize an unscoped adapter.
+    private static let nativeOwnerTools: Set<String> = ["calendar", "reminders", "mail_automation"]
+
+    static var requiresScopedAccount: Bool {
+        spaceOwned || RunTraceContext.current?.usageSpaceID != nil
+    }
+
+    static func blocks(_ toolName: String) -> Bool {
+        requiresScopedAccount && nativeOwnerTools.contains(toolName)
+    }
+
+    static func toolPlan(
+        from tools: [String]?, mode: AgentToolCallingMode, requiresScopedAccount: Bool
+    ) -> (tools: [String]?, mode: AgentToolCallingMode) {
+        guard requiresScopedAccount else { return (tools, mode) }
+        let remaining = (tools ?? []).filter { !nativeOwnerTools.contains($0) }
+        // Do not let an empty filtered inventory expand to default tools.
+        return (remaining, remaining.isEmpty ? .disabled : mode)
+    }
+}
+
 /// Errors thrown by the DotCredentialVault.
 public enum DotCredentialVaultError: LocalizedError, Sendable, Equatable {
     case emptyKey

@@ -1618,6 +1618,10 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             throw err
         }
 
+        if SpaceAccountToolBoundary.blocks(name) {
+            return SpaceAccountToolBoundary.unavailable
+        }
+
         let browserEpoch = name == "control_browser" ? BrowserManager.shared.beginToolCall() : nil
         if name == "control_browser", browserEpoch == nil { return BrowserManager.pausedMessage }
 
