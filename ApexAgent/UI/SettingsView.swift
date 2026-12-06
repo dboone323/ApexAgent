@@ -112,6 +112,40 @@ private struct WorkspaceSkillApprovalView: View {
     }
 }
 
+/// Local owner controls for the single built-in post-tool receipt rule.
+private struct ToolCompletionHookSettings: View {
+    private let hook = ToolCompletionReceiptHook.shared
+
+    var body: some View {
+        let rule = hook.snapshot
+        Form {
+            Section("After tool execution") {
+                Text("Record only the outcome of tools that actually run. This local rule never executes commands or stores inputs or results.")
+                Text(rule.rule.rawValue).accessibilityIdentifier("lifecycleHookMode")
+                Button("Record failures only") { hook.select(.failures) }
+                    .accessibilityIdentifier("lifecycleHookFailures")
+                    .disabled(rule.rule == .failures)
+                Button("Record all completions") { hook.select(.all) }
+                    .accessibilityIdentifier("lifecycleHookAll")
+                    .disabled(rule.rule == .all)
+                Button("Turn off") { hook.select(.off) }
+                    .accessibilityIdentifier("lifecycleHookOff")
+                    .disabled(rule.rule == .off)
+            }
+            Section("Current session") {
+                LabeledContent("Matching executions", value: String(rule.count))
+                    .accessibilityIdentifier("lifecycleHookCount")
+                LabeledContent("Most recent outcome", value: rule.last?.rawValue.capitalized ?? "None")
+                Text("Changing modes clears these receipts. Hooks are off after relaunch.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Lifecycle Hooks")
+    }
+}
+
 enum IsolationMode: String, CaseIterable, Identifiable {
     case none = "None"
     case appleContainer = "Apple Container"
@@ -208,6 +242,14 @@ struct SettingsView: View {
                             Label("Plugins", systemImage: "puzzlepiece.extension")
                         }
                         .accessibilityIdentifier("openPluginsHub")
+                    }
+                    Section("Automation") {
+                        NavigationLink {
+                            ToolCompletionHookSettings()
+                        } label: {
+                            Label("Lifecycle Hooks", systemImage: "arrow.triangle.branch")
+                        }
+                        .accessibilityIdentifier("openLifecycleHooks")
                     }
                     modelConfigSection
                     reasoningSection

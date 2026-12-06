@@ -98,6 +98,43 @@ import SharedModels
     }
 
     @MainActor
+    @Test func completionHookReceivesOnlyMatchingRealToolExecutions() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("fixture.txt")
+        let content = "Local synthetic hook content"
+        try Data(content.utf8).write(to: url)
+        let hook = ToolCompletionReceiptHook()
+        let tool = FileReadTool(orchestrator: orchestrator)
+        try await ToolLifecycleObservationScope.$receiptHook.withValue(hook) {
+            let result = try await tool.call(arguments: .init(path: url.path))
+            #expect(result.contains(content))
+            #expect(hook.snapshot == .init(rule: .off, count: 0, last: nil))
+
+            hook.select(.failures)
+            _ = try await tool.call(arguments: .init(path: url.path))
+            #expect(hook.snapshot == .init(rule: .failures, count: 0, last: nil))
+            let missing = try await tool.call(arguments: .init(path: folder.appendingPathComponent("missing.txt").path))
+            #expect(missing.hasPrefix("ERROR:"))
+            #expect(hook.snapshot == .init(rule: .failures, count: 1, last: .failed))
+
+            let obsolete = hook.admission()
+            hook.select(.off)
+            hook.select(.all)
+            hook.record(.failed, admittedIn: obsolete)
+            #expect(hook.snapshot == .init(rule: .all, count: 0, last: nil))
+            _ = try await tool.call(arguments: .init(path: url.path))
+            #expect(hook.snapshot == .init(rule: .all, count: 1, last: .succeeded))
+
+            orchestrator.toolCallingMode = .disabled
+            let denied = try await tool.call(arguments: .init(path: url.path))
+            #expect(denied.contains("Tool calling mode is disabled"))
+            #expect(hook.snapshot == .init(rule: .all, count: 1, last: .succeeded))
+        }
+    }
+
+    @MainActor
     @Test func disabledToolDoesNotEmitExecutionLifecycle() async throws {
         orchestrator.toolCallingMode = .disabled
         let bus = TraceBus()

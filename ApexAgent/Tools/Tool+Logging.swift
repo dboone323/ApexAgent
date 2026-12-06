@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import Observation
 import os
 
 /// Optional result boundary for tools whose content can be invalidated locally.
@@ -149,14 +150,18 @@ extension Tool {
         await orchestrator.orchestrator.updateToolStatus(name: toolName, status: .running)
         let lifecycle = ToolLifecycleObservation(toolName: toolName)
         lifecycle.recordStart()
-        var lifecycleOutcome = ToolLifecycleObservation.Outcome.failed
-        defer { lifecycle.recordEnd(Task.isCancelled ? .cancelled : lifecycleOutcome) }
+        var lifecycleOutcome = ToolCompletionReceiptHook.Outcome.failed
+        var didExecuteBody = false
+        defer {
+            lifecycle.recordEnd(Task.isCancelled ? .cancelled : lifecycleOutcome, didExecuteBody: didExecuteBody)
+        }
 
         do {
             var result: String
             if let resultPublication, await !resultPublication.isCurrent() {
                 result = resultPublication.blockedMessage
             } else {
+                didExecuteBody = true
                 result = try await body()
             }
 
@@ -199,7 +204,11 @@ extension Tool {
             }
             // Logging and auditing suspend. The raw result is released only
             // after both are finished, and never stored as a browser receipt.
-            if let resultPublication { return await resultPublication.valueIfCurrent(result) }
+            if let resultPublication {
+                let published = await resultPublication.valueIfCurrent(result)
+                if published == resultPublication.blockedMessage { lifecycleOutcome = .failed }
+                return published
+            }
             return result
         } catch {
             if error is CancellationError { lifecycleOutcome = .cancelled }
@@ -221,18 +230,22 @@ extension Tool {
 /// are given to a listener, and observing a tool does not cause another action.
 enum ToolLifecycleObservationScope {
     @TaskLocal static var traceBus: TraceBus?
+    @TaskLocal static var receiptHook: ToolCompletionReceiptHook?
 }
 
 private struct ToolLifecycleObservation {
-    enum Outcome: String { case succeeded, failed, cancelled }
-
     private let callId = UUID()
     private let toolName: String
     private let bus: TraceBus
+    private let receiptHook: ToolCompletionReceiptHook
+    private let receiptGeneration: UUID?
 
     init(toolName: String) {
         self.toolName = SecretRedactor.redact(text: String(toolName.prefix(100)))
         self.bus = ToolLifecycleObservationScope.traceBus ?? .shared
+        let hook = ToolLifecycleObservationScope.receiptHook ?? .shared
+        self.receiptHook = hook
+        self.receiptGeneration = hook.admission()
     }
 
     func recordStart() {
@@ -242,11 +255,71 @@ private struct ToolLifecycleObservation {
         ))
     }
 
-    func recordEnd(_ outcome: Outcome) {
+    func recordEnd(_ outcome: ToolCompletionReceiptHook.Outcome, didExecuteBody: Bool) {
         bus.append(TraceEvent(
             source: "ToolLifecycle", operation: "after_execution", detail: toolName,
             metadata: ["callId": callId.uuidString, "outcome": outcome.rawValue]
         ))
+        if didExecuteBody { receiptHook.record(outcome, admittedIn: receiptGeneration) }
+    }
+}
+
+/// The first declarative hook: record one fixed outcome receipt after matching
+/// real executions. No script, command, tool name, input, output, or persistence.
+final class ToolCompletionReceiptHook: Sendable, Observable {
+    enum Rule: String, Sendable {
+        case off = "Off"
+        case failures = "Failures only"
+        case all = "All completions"
+    }
+
+    enum Outcome: String, Sendable { case succeeded, failed, cancelled }
+
+    struct Snapshot: Sendable, Equatable {
+        let rule: Rule
+        let count: Int
+        let last: Outcome?
+    }
+
+    private struct State: Sendable {
+        var generation = UUID()
+        var rule: Rule = .off
+        var count = 0
+        var last: Outcome?
+    }
+
+    static let shared = ToolCompletionReceiptHook()
+    private let registrar = ObservationRegistrar()
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var snapshot: Snapshot {
+        registrar.access(self, keyPath: \.snapshot)
+        return state.withLock { Snapshot(rule: $0.rule, count: $0.count, last: $0.last) }
+    }
+
+    func select(_ rule: Rule) {
+        registrar.withMutation(of: self, keyPath: \.snapshot) {
+            state.withLock { current in
+                guard current.rule != rule else { return }
+                current = State(rule: rule)
+            }
+        }
+    }
+
+    func admission() -> UUID? {
+        state.withLock { $0.rule == .off ? nil : $0.generation }
+    }
+
+    func record(_ outcome: Outcome, admittedIn generation: UUID?) {
+        guard let generation else { return }
+        registrar.withMutation(of: self, keyPath: \.snapshot) {
+            state.withLock { current in
+                guard current.generation == generation,
+                      current.rule == .all || (current.rule == .failures && outcome == .failed) else { return }
+                if current.count < Int.max { current.count += 1 }
+                current.last = outcome
+            }
+        }
     }
 }
 
