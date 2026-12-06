@@ -64,6 +64,44 @@ final class ApexAgentUITests: XCTestCase {
         XCTAssertTrue(hasMode("Off"))
     }
 
+    func testSettingsChecksRealAppleShortcutsInventoryWithoutRunningOne() throws {
+        continueAfterFailure = false
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-shortcuts-inventory-ui-\(UUID().uuidString)", isDirectory: true)
+        let workspace = home.appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let isolated = XCUIApplication()
+        isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolated.launchEnvironment["HOME"] = home.path
+        isolated.launchEnvironment["CFFIXED_USER_HOME"] = home.path
+        isolated.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolated.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        defer {
+            if testRun?.hasSucceeded == false {
+                UITestActivity.attachHierarchy(of: isolated, named: "ShortcutsInventory_Failure_UI_Hierarchy")
+            }
+            if isolated.state != .notRunning { isolated.terminate() }
+            try? FileManager.default.removeItem(at: home)
+        }
+        isolated.launch()
+        isolated.activate()
+        XCTAssertTrue(isolated.wait(for: .runningForeground, timeout: 10))
+        let settings = isolated.buttons["settingsButton"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.click()
+        let shortcuts = isolated.descendants(matching: .any)["openShortcutsInventory"].firstMatch
+        XCTAssertTrue(shortcuts.waitForExistence(timeout: 8))
+        shortcuts.click()
+        let check = isolated.buttons["checkShortcutsInventory"].firstMatch
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        check.click()
+        let status = isolated.staticTexts.matching(NSPredicate(
+            format: "identifier == %@ AND value == %@", "shortcutsInventoryStatus", "Apple Shortcuts connection verified"
+        )).firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 14), "The actual macOS Shortcuts inventory request must succeed")
+        XCTAssertTrue(isolated.descendants(matching: .any)["shortcutsInventoryCount"].firstMatch.exists)
+    }
+
     func testGitHubConnectorOpensForSyntheticSpaceWithOptInRequired() throws {
         continueAfterFailure = false
         let home = FileManager.default.temporaryDirectory

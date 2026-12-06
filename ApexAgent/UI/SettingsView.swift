@@ -146,6 +146,47 @@ private struct ToolCompletionHookSettings: View {
     }
 }
 
+private struct ShortcutsInventorySettings: View {
+    @State private var running = false
+    @State private var checked = false
+    @State private var count: Int?
+
+    var body: some View {
+        Form {
+            Section("Read-only connection check") {
+                Text("Ask macOS how many shortcuts are available. This does not run or change any shortcuts and does not show their names here.")
+                Button("Check Apple Shortcuts") {
+                    guard !running else { return }
+                    running = true
+                    count = nil
+                    Task {
+                        if let snapshot = try? await AppleShortcutInventory.load() {
+                            count = snapshot.count
+                        }
+                        checked = true
+                        running = false
+                    }
+                }
+                .disabled(running)
+                .accessibilityIdentifier("checkShortcutsInventory")
+                Text(statusText).accessibilityIdentifier("shortcutsInventoryStatus")
+                if let count {
+                    LabeledContent("Available shortcuts", value: String(count))
+                        .accessibilityIdentifier("shortcutsInventoryCount")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Apple Shortcuts")
+    }
+
+    private var statusText: String {
+        if running { return "Checking Apple Shortcuts…" }
+        if !checked { return "Not checked" }
+        return count == nil ? "Apple Shortcuts unavailable" : "Apple Shortcuts connection verified"
+    }
+}
+
 enum IsolationMode: String, CaseIterable, Identifiable {
     case none = "None"
     case appleContainer = "Apple Container"
@@ -242,6 +283,12 @@ struct SettingsView: View {
                             Label("Plugins", systemImage: "puzzlepiece.extension")
                         }
                         .accessibilityIdentifier("openPluginsHub")
+                        NavigationLink {
+                            ShortcutsInventorySettings()
+                        } label: {
+                            Label("Apple Shortcuts", systemImage: "square.on.square")
+                        }
+                        .accessibilityIdentifier("openShortcutsInventory")
                     }
                     Section("Automation") {
                         NavigationLink {
