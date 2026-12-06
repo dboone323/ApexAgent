@@ -1593,6 +1593,10 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
         bot: BotProfile? = nil,
         agentIdentity: AgentIdentity? = nil
     ) async throws -> String {
+        if SpaceDesktopToolBoundary.blocks(name) {
+            return SpaceDesktopToolBoundary.unavailable
+        }
+
         let effectiveAgentId: String = {
             if let identity = agentIdentity {
                 switch identity {
@@ -1616,6 +1620,10 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             )
             logToolEnd(name: name, result: "Denied: Agent '\(effectiveAgentId)' is blocked", status: .denied)
             throw err
+        }
+
+        if SpaceAccountToolBoundary.blocks(name) {
+            return SpaceAccountToolBoundary.unavailable
         }
 
         let browserEpoch = name == "control_browser" ? BrowserManager.shared.beginToolCall() : nil

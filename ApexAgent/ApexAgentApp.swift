@@ -1,11 +1,13 @@
 import AppKit
 import Carbon
 import CoreSpotlight
+import Darwin
 import Foundation
 import FoundationModels
 import Intents
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 import SharedKit
 import os
 
@@ -207,6 +209,73 @@ enum LocalMeetingNotes {
     static let maximumItems = 100
     enum ParseError: Error, Equatable { case tooLong, tooManyItems }
 
+    enum ImportError: LocalizedError, Equatable {
+        case unsupportedFile, tooLong, encoding, empty, unreadable
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedFile: "Choose a regular .txt file already available on a local volume."
+            case .tooLong: "Choose a transcript of 64 KiB or less."
+            case .encoding: "The transcript must be UTF-8 plain text."
+            case .empty: "The transcript is empty."
+            case .unreadable: "The transcript could not be read."
+            }
+        }
+    }
+
+    static func importTranscript(from url: URL) async throws -> String {
+        let worker = Task.detached(priority: .userInitiated) { try readTranscript(from: url) }
+        return try await withTaskCancellationHandler {
+            let transcript = try await worker.value
+            try Task.checkCancellation()
+            return transcript
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private static func readTranscript(from url: URL) throws -> String {
+        guard url.isFileURL, url.pathExtension.lowercased() == "txt" else {
+            throw ImportError.unsupportedFile
+        }
+        let hasScope = url.startAccessingSecurityScopedResource()
+        defer { if hasScope { url.stopAccessingSecurityScopedResource() } }
+
+        // No implicit placeholder hydration, final-component symlinks, or
+        // blocking opens of special files. Verify the opened file before reading.
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_EVTONLY)
+        guard fd >= 0 else { throw ImportError.unsupportedFile }
+        defer { _ = Darwin.close(fd) }
+        var attributes = stat()
+        var volume = statfs()
+        guard Darwin.fstat(fd, &attributes) == 0,
+              attributes.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              attributes.st_flags & UInt32(SF_DATALESS) == 0,
+              Darwin.fstatfs(fd, &volume) == 0,
+              volume.f_flags & UInt32(MNT_LOCAL) != 0 else {
+            throw ImportError.unsupportedFile
+        }
+        guard attributes.st_size <= off_t(maximumBytes) else { throw ImportError.tooLong }
+
+        try Task.checkCancellation()
+        let readerFD = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard readerFD >= 0 else { throw ImportError.unreadable }
+        let file = FileHandle(fileDescriptor: readerFD, closeOnDealloc: true)
+        defer { try? file.close() }
+        var opened = stat()
+        guard Darwin.fstat(readerFD, &opened) == 0, opened.st_dev == attributes.st_dev,
+              opened.st_ino == attributes.st_ino,
+              opened.st_flags & UInt32(SF_DATALESS) == 0 else { throw ImportError.unsupportedFile }
+        let data = try file.read(upToCount: maximumBytes + 1) ?? Data()
+        guard data.count <= maximumBytes else { throw ImportError.tooLong }
+        let payload = data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data[...]
+        guard !payload.contains(0), let text = String(bytes: payload, encoding: .utf8) else {
+            throw ImportError.encoding
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ImportError.empty }
+        return text
+    }
+
     static func actionItems(in transcript: String) throws -> [String] {
         guard transcript.utf8.count <= maximumBytes else { throw ParseError.tooLong }
         let labels = ["action item:", "action:", "todo:"]
@@ -231,14 +300,22 @@ struct LocalMeetingNotesView: View {
     @State private var transcript = ""
     @State private var items: [String]?
     @State private var validationMessage: String?
+    @State private var choosingTranscript = false
+    @State private var pendingImport: TranscriptSelection?
+
+    private struct TranscriptSelection {
+        let id = UUID()
+        let url: URL
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Local Meeting Notes").font(.title2)
-            Text("Paste a transcript or notes. Preview lines labeled Action, Action item, or TODO. Nothing is recorded, sent, or saved.")
+            Text("Paste notes or open a local UTF-8 .txt transcript. Preview lines labeled Action, Action item, or TODO. Nothing is recorded, sent, or saved.")
                 .foregroundStyle(.secondary)
             TextEditor(text: $transcript)
                 .accessibilityLabel("Meeting transcript or notes")
+                .disabled(pendingImport != nil)
                 .frame(minHeight: 180)
                 .border(Color.secondary.opacity(0.4))
                 .onChange(of: transcript) {
@@ -246,9 +323,16 @@ struct LocalMeetingNotesView: View {
                     validationMessage = nil
                 }
             HStack {
+                Button("Open Transcript…") { choosingTranscript = true }
+                    .disabled(pendingImport != nil)
                 Button("Preview Action Items") { preview() }
-                    .disabled(transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Clear Notes") { transcript = ""; items = nil; validationMessage = nil }
+                    .disabled(pendingImport != nil || transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Clear Notes") {
+                    pendingImport = nil
+                    transcript = ""
+                    items = nil
+                    validationMessage = nil
+                }
             }
             if let validationMessage {
                 Text(validationMessage).foregroundStyle(.secondary)
@@ -272,6 +356,33 @@ struct LocalMeetingNotesView: View {
         }
         .padding()
         .frame(minWidth: 540, minHeight: 330)
+        .fileImporter(isPresented: $choosingTranscript, allowedContentTypes: [.plainText]) { result in
+            switch result {
+            case .success(let url):
+                pendingImport = TranscriptSelection(url: url)
+            case .failure:
+                validationMessage = "The transcript could not be opened."
+            }
+        }
+        .task(id: pendingImport?.id) {
+            guard let selection = pendingImport else { return }
+            await importTranscript(selection)
+        }
+    }
+
+    private func importTranscript(_ selection: TranscriptSelection) async {
+        do {
+            let imported = try await LocalMeetingNotes.importTranscript(from: selection.url)
+            guard !Task.isCancelled, pendingImport?.id == selection.id else { return }
+            transcript = imported
+            items = nil
+            validationMessage = nil
+        } catch {
+            guard !Task.isCancelled, pendingImport?.id == selection.id else { return }
+            validationMessage = (error as? LocalMeetingNotes.ImportError)?.errorDescription
+                ?? "The transcript could not be read."
+        }
+        pendingImport = nil
     }
 
     private func preview() {

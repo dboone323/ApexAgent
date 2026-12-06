@@ -45,6 +45,9 @@ struct CalendarTool: Tool {
     }
 
     func call(arguments: Arguments) async throws -> String {
+        if SpaceAccountToolBoundary.requiresScopedAccount {
+            return SpaceAccountToolBoundary.unavailable
+        }
         return try await executeWithLogging(arguments: arguments, orchestrator: orchestrator) {
             let action = arguments.action.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
 

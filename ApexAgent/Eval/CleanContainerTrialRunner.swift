@@ -149,7 +149,7 @@ public final class CleanContainerTrialRunner: Sendable {
             )
             // This trial owns the directory and all input data. Do not instantiate an
             // app orchestrator or write these events to the shared production trace.
-            let result = try FileSearchTool.searchHost(arguments: arguments, allowedDirectory: tempBase.path)
+            let result = await FileSearchTool.searchHost(arguments: arguments, allowedDirectory: tempBase.path)
                 .replacingOccurrences(of: tempBase.path, with: "<trial-workspace>")
             let failed = result.hasPrefix("ERROR:")
             trialStdout = failed ? "" : result

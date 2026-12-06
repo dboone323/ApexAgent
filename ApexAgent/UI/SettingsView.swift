@@ -1,6 +1,7 @@
 import SwiftUI
 import Speech
 import AppKit
+import Foundation
 
 struct VoicePermissionStatus: View {
     @State private var status: SFSpeechRecognizerAuthorizationStatus = .notDetermined
@@ -215,6 +216,7 @@ struct SettingsView: View {
                     containersSection
                     permissionsSection
                     collaborativeSection
+                    TelegramIdentitySettingsSection()
                     a2aSection
                     cognitiveMemorySection
                     enterpriseSecuritySection
@@ -1483,5 +1485,163 @@ struct EnterpriseSecuritySettingsSection: View {
                 .foregroundStyle(AppTheme.Palette.textSecondary)
         }
         .padding(.vertical, AppTheme.Spacing.xs)
+    }
+}
+
+
+
+// MARK: - Telegram setup check (does not connect a messaging channel)
+
+struct TelegramBotIdentity: Decodable, Equatable, Sendable {
+    let id: Int64
+    let username: String
+    fileprivate let isBot: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, username
+        case isBot = "is_bot"
+    }
+}
+
+enum TelegramIdentityCheck {
+    enum Failure: LocalizedError, Equatable {
+        case invalidToken, rejected, unavailable, invalidResponse
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidToken: "Enter a Telegram bot token."
+            case .rejected: "Telegram rejected this bot token."
+            case .unavailable: "The Telegram identity check could not complete."
+            case .invalidResponse: "Telegram did not return a valid bot identity."
+            }
+        }
+    }
+
+    private struct Envelope: Decodable {
+        let ok: Bool
+        let result: TelegramBotIdentity?
+    }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    static func verify(token: String) async throws -> TelegramBotIdentity {
+        try await readIdentity(from: request(for: token))
+    }
+
+    static func request(for input: String) throws -> URLRequest {
+        let token = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fields = token.split(separator: ":", omittingEmptySubsequences: false)
+        guard token.utf8.count <= 256, fields.count == 2, !fields[0].isEmpty, !fields[1].isEmpty,
+              fields[0].utf8.allSatisfy({ (48...57).contains($0) }),
+              fields[1].utf8.allSatisfy(isIdentifierByte),
+              let url = URL(string: "https://api.telegram.org/bot\(token)/getMe")
+        else { throw Failure.invalidToken }
+
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    // The UI calls verify(token:) only. This internal HTTP boundary is also
+    // exercised against local sockets without a Telegram token or account.
+    static func readIdentity(from request: URLRequest) async throws -> TelegramBotIdentity {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else { throw Failure.invalidResponse }
+            if http.statusCode == 401 || http.statusCode == 403 { throw Failure.rejected }
+            guard http.statusCode == 200 else { throw Failure.unavailable }
+            let limit = 16_384
+            guard http.expectedContentLength <= Int64(limit) else { throw Failure.invalidResponse }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < limit else { throw Failure.invalidResponse }
+                data.append(byte)
+            }
+
+            guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+                  envelope.ok, let identity = envelope.result, identity.isBot, identity.id > 0,
+                  (1...64).contains(identity.username.utf8.count),
+                  identity.username.utf8.allSatisfy(isIdentifierByte)
+            else { throw Failure.invalidResponse }
+            return identity
+        } catch let failure as Failure {
+            throw failure
+        } catch {
+            // Foundation errors may embed the token-bearing URL. Never surface them.
+            try Task.checkCancellation()
+            throw Failure.unavailable
+        }
+    }
+
+    private static func isIdentifierByte(_ byte: UInt8) -> Bool {
+        (48...57).contains(byte) || (65...90).contains(byte) ||
+        (97...122).contains(byte) || byte == 45 || byte == 95
+    }
+}
+
+private struct TelegramIdentitySettingsSection: View {
+    @State private var token = ""
+    @State private var lookup: Task<Void, Never>?
+    @State private var status: String?
+
+    var body: some View {
+        Section("Telegram Bot Setup") {
+            Text("Check which bot a token belongs to. This sends the token to Telegram once. ApexAgent does not save it, read chats, or send messages.")
+                .foregroundStyle(.secondary)
+            SecureField("Telegram bot token", text: $token)
+                .disabled(lookup != nil)
+                .onChange(of: token) { _, value in
+                    if !value.isEmpty { status = nil }
+                }
+            Button("Verify Bot Identity", action: verify)
+                .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || lookup != nil)
+            if let status { Text(verbatim: status) }
+        }
+        .onDisappear {
+            lookup?.cancel()
+            lookup = nil
+            token = ""
+            status = nil
+        }
+    }
+
+    private func verify() {
+        let submitted = token
+        token = ""
+        status = "Checking Telegram…"
+        lookup = Task { @MainActor in
+            let result: String
+            do {
+                let identity = try await TelegramIdentityCheck.verify(token: submitted)
+                result = "Verified @\(identity.username) (bot ID \(identity.id))."
+            } catch let failure as TelegramIdentityCheck.Failure {
+                result = failure.localizedDescription
+            } catch {
+                result = "The Telegram identity check could not complete."
+            }
+            guard !Task.isCancelled else { return }
+            status = result
+            lookup = nil
+        }
     }
 }

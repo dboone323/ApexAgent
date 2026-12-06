@@ -288,5 +288,10 @@ public struct MCPRegistryItem: Codable, Sendable, Equatable, Identifiable, Hasha
 
 /// Top-level list response from GET /v0.1/servers.
 public struct MCPRegistryListResponse: Codable, Sendable {
+    struct Metadata: Codable, Sendable {
+        let nextCursor: String?
+    }
+
     public var servers: [MCPRegistryItem]?
+    var metadata: Metadata?
 }

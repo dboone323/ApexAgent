@@ -84,6 +84,15 @@ public final class AgentRequestRouter {
             return .failed(error: "The owning Space is not available.", isRetryable: false)
         }
         let workspacePath = owningSpace?.workspacePath ?? orchestrator.currentWorkspacePath
+        let curatedKnowledge: CuratedSpaceKnowledge
+        if let owningSpaceID {
+            let directory = ApexAgentStoragePaths.directory("curated-knowledge")
+            curatedKnowledge = await Task.detached(priority: .utility) {
+                CuratedSpaceKnowledge.load(for: owningSpaceID, from: directory)
+            }.value
+        } else {
+            curatedKnowledge = .empty
+        }
         // Do not infer that a caller's full composed instructions are public.
         // A new or omitted ingress gets only the bot persona (or no shared context).
         let hostedBase = AgentPrecedenceResolver.resolve(
@@ -153,16 +162,21 @@ public final class AgentRequestRouter {
             request.toolCallingMode
         }
 
-        let effectiveAllowedTools: [String]? = Self.resolveEffectiveAllowedTools(
+        let selectedTools: [String]? = Self.resolveEffectiveAllowedTools(
             resolvedContext: resolvedContext,
             toolCallingMode: requestedToolCallingMode,
             intentText: request.intentText,
             isDirectMention: request.isDirectMention
         )
         let explicitAccessibilityOnly = IntentToolSelector.requestsAccessibilityOnly(request.intentText)
+        let requiresGuestDesktop = owningSpaceID != nil || SpaceDesktopToolBoundary.requiresGuest
+        let desktopToolPlan = SpaceDesktopToolBoundary.toolPlan(
+            from: selectedTools, mode: requestedToolCallingMode, requiresGuest: requiresGuestDesktop
+        )
+        let effectiveAllowedTools = desktopToolPlan.tools
         let effectiveToolCallingMode = Self.accessibilityOnlyToolMode(
             isExplicit: explicitAccessibilityOnly,
-            requested: requestedToolCallingMode, allowedTools: effectiveAllowedTools
+            requested: desktopToolPlan.mode, allowedTools: effectiveAllowedTools
         )
 
         // Secrets hygiene: credentials never enter model context (issue #108).
@@ -198,31 +212,34 @@ public final class AgentRequestRouter {
         }
 
         // 4. Execute with bounded fallback
-        let terminalState = await ProviderFallbackExecutor.shared.execute(
-            candidates: candidates,
-            prompt: sanitizedPrompt,
-            attachments: request.attachments,
-            history: sanitizedHistory,
-            instructions: sanitizedInstructions,
-            toolCallingMode: effectiveToolCallingMode,
-            hostedInstructions: SecretRedactor.redact(text: hostedInstructions),
-            privateSpace: owningSpaceID != nil,
-            forceFreshOnDeviceSession: explicitAccessibilityOnly,
-            bot: bot,
-            session: session,
-            allowedTools: effectiveAllowedTools,
-            orchestrator: orchestrator,
-            requestId: request.id,
-            traceAttribution: RunTraceModelAttribution(spaceID: owningSpaceID, activatedSkillIDs: skillContext.activatedIDs),
-            activatedSkillBlock: skillContext.activatedIDs.isEmpty ? "" : SecretRedactor.redact(text: skillContext.text),
-            onEvent: { [weak self] event in
-                Task { @MainActor [weak self] in
-                    self?.broadcast(event)
-                }
-                onEvent?(event)
-            },
-            onUpdate: onUpdate
-        )
+        let terminalState = await SpaceDesktopToolBoundary.$spaceOwned.withValue(requiresGuestDesktop) {
+            await ProviderFallbackExecutor.shared.execute(
+                candidates: candidates,
+                prompt: sanitizedPrompt,
+                attachments: request.attachments,
+                history: sanitizedHistory,
+                instructions: sanitizedInstructions,
+                toolCallingMode: effectiveToolCallingMode,
+                hostedInstructions: SecretRedactor.redact(text: hostedInstructions),
+                privateSpace: owningSpaceID != nil,
+                curatedKnowledge: curatedKnowledge,
+                forceFreshOnDeviceSession: explicitAccessibilityOnly,
+                bot: bot,
+                session: session,
+                allowedTools: effectiveAllowedTools,
+                orchestrator: orchestrator,
+                requestId: request.id,
+                traceAttribution: RunTraceModelAttribution(spaceID: owningSpaceID, activatedSkillIDs: skillContext.activatedIDs),
+                activatedSkillBlock: skillContext.activatedIDs.isEmpty ? "" : SecretRedactor.redact(text: skillContext.text),
+                onEvent: { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        self?.broadcast(event)
+                    }
+                    onEvent?(event)
+                },
+                onUpdate: onUpdate
+            )
+        }
 
         // 4. Broadcast terminal event
         let completionEvent = RuntimeEvent.completed(requestId: request.id, state: terminalState)

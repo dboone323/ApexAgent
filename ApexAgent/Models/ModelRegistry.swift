@@ -764,6 +764,7 @@ public struct ModelRegistry: Sendable {
         bot: BotProfile? = nil,
         session: LanguageModelSession? = nil,
         customSessionCarriesInstructions: Bool = false,
+        curatedKnowledge: CuratedSpaceKnowledge = .empty,
         allowedTools: [String]? = nil,
         orchestrator: AgentOrchestrator
     ) -> any AgentEngine {
@@ -771,10 +772,11 @@ public struct ModelRegistry: Sendable {
         case .appleOnDevice, .applePCC:
             return NativeAppleEngine(
                 orchestrator: orchestrator, customSession: session,
-                customSessionCarriesInstructions: customSessionCarriesInstructions
+                customSessionCarriesInstructions: customSessionCarriesInstructions,
+                curatedKnowledge: provider == .appleOnDevice ? curatedKnowledge : .empty
             )
         case .fmCLI:
-            return FMCLIAgentEngine(orchestrator: orchestrator, backend: .system)
+            return FMCLIAgentEngine(orchestrator: orchestrator, backend: .system, curatedKnowledge: curatedKnowledge)
         case .cloudGemini:
             return GeminiAgentEngine(orchestrator: orchestrator, bot: bot, allowedTools: allowedTools)
         case .localOllama:

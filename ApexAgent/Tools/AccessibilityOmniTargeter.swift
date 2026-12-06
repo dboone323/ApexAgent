@@ -22,20 +22,11 @@ struct AccessibilityOmniTargeter: Tool {
                 return "ERROR: Accessibility permissions not granted. Please enable in System Settings -> Privacy & Security -> Accessibility."
             }
             
-            let ws = NSWorkspace.shared
-            var targetApp: NSRunningApplication?
-            
-            if let appName = arguments.appName, !appName.isEmpty {
-                targetApp = ws.runningApplications.first(where: { ($0.localizedName ?? "").lowercased() == appName.lowercased() })
-            } else {
-                targetApp = ws.frontmostApplication
+            guard let app = AccessibilityControlTool.locateApp(bundleId: nil, appName: arguments.appName) else {
+                return "ERROR: Could not locate an unambiguous running application. Nothing was inspected."
             }
-            
-            guard let app = targetApp else {
-                return "ERROR: Could not find target application."
-            }
-            
-            let appElement = AXUIElementCreateApplication(app.processIdentifier)
+
+            let appElement = AXUIElementCreateApplication(app.pid)
             var frontWindowRef: CFTypeRef?
             let err = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &frontWindowRef)
             
