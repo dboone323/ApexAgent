@@ -73,6 +73,56 @@ struct LongRunTests {
         #expect(try Data(contentsOf: file) == corrupt)
     }
 
+    @Test func testCheckpointSummaryReportsQueuedWorkWithoutDispatchOrPrivateDetails() async throws {
+        let dir = try createTempDirectory(prefix: "apex-checkpoint-summary")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LongRunCheckpointStore(baseDirectory: dir)
+        let empty = try await store.audit()
+        #expect(empty.summary.disposition == .noQueuedCheckpoints)
+
+        let id = UUID()
+        let spec = LongRunSpec(id: id, name: "SyntheticPrivateCheckpointLabel", steps: [])
+        let checkpoint = LongRunCheckpoint(runId: id, spec: spec, sequenceNumber: 1, status: .queued)
+        try await store.save(checkpoint: checkpoint)
+        let path = await store.latestCheckpointURL(for: id)
+        let bytes = try Data(contentsOf: path)
+        let audit = try await store.audit()
+        #expect(audit.summary.disposition == .queuedCheckpoints)
+        #expect(audit.summary.readComplete)
+        #expect(audit.summary.checkpointCount == 1)
+        #expect(audit.summary.countsByState["queued"] == 1)
+        #expect(audit.summary.countsByState["failed"] == 0)
+        let summary = String(decoding: try JSONEncoder().encode(audit.summary), as: UTF8.self)
+        #expect(!summary.contains(spec.name) && !summary.contains(id.uuidString))
+        #expect(try Data(contentsOf: path) == bytes)
+    }
+
+    @Test func testCheckpointSummaryDoesNotReportReadinessOverBlockedOrUnreadableWork() async throws {
+        let dir = try createTempDirectory(prefix: "apex-checkpoint-summary-review")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LongRunCheckpointStore(baseDirectory: dir)
+        let states: [LongRunStatus] = [.queued, .paused, .budgetExceeded(type: .tokens, limit: 1, actual: 2)]
+        for state in states {
+            let id = UUID()
+            let spec = LongRunSpec(id: id, name: "Synthetic summary test", steps: [])
+            try await store.save(checkpoint: LongRunCheckpoint(runId: id, spec: spec, sequenceNumber: 1, status: state))
+        }
+        let reviewed = try await store.audit()
+        #expect(reviewed.summary.disposition == .reviewNeeded)
+        #expect(reviewed.summary.countsByState["queued"] == 1)
+        #expect(reviewed.summary.countsByState["paused"] == 1)
+        #expect(reviewed.summary.countsByState["budgetExceeded"] == 1)
+
+        let corrupt = await store.runDirectory(for: UUID())
+        try FileManager.default.createDirectory(at: corrupt, withIntermediateDirectories: false)
+        let incomplete = try await store.audit()
+        #expect(incomplete.summary.disposition == .incompleteEvidence)
+        #expect(!incomplete.summary.readComplete)
+        #expect(incomplete.summary.checkpointCount == 4)
+        #expect(incomplete.summary.countsByState["unreadable"] == 1)
+        #expect(incomplete.summary.countsByState["queued"] == 1)
+    }
+
     // MARK: - 1. Checkpointed State Tests
 
     @Test("Checkpointed State: durable persistence, sequence numbering, and on-disk snapshotting")

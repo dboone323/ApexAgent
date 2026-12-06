@@ -5,7 +5,7 @@ import Darwin
 
 struct LongRunAudit: Encodable, Sendable {
     struct Entry: Encodable, Sendable {
-        enum State: String, Encodable, Sendable {
+        enum State: String, CaseIterable, Encodable, Sendable {
             case queued, paused, interrupted, completed, failed, budgetExceeded
             case processPresentUnverified, processAbsent, processUnverified
             case unreadable
@@ -20,6 +20,46 @@ struct LongRunAudit: Encodable, Sendable {
 
     let readComplete: Bool
     let entries: [Entry]
+
+    struct Summary: Encodable, Sendable {
+        enum Disposition: String, Encodable, Sendable {
+            case incompleteEvidence, reviewNeeded, queuedCheckpoints, noQueuedCheckpoints
+        }
+
+        let readComplete: Bool
+        let checkpointCount: Int
+        let countsByState: [String: Int]
+        let disposition: Disposition
+    }
+
+    // Saved checkpoint state is not a launch decision or proof of ownership.
+    var summary: Summary {
+        var counts = Dictionary(uniqueKeysWithValues: Entry.State.allCases.map { ($0.rawValue, 0) })
+        var requiresReview = false
+        for entry in entries {
+            counts[entry.state.rawValue, default: 0] += 1
+            switch entry.state {
+            case .queued, .completed, .unreadable:
+                break
+            case .paused, .interrupted, .failed, .budgetExceeded,
+                 .processPresentUnverified, .processAbsent, .processUnverified:
+                requiresReview = true
+            }
+        }
+
+        let disposition: Summary.Disposition
+        if !readComplete || counts[Entry.State.unreadable.rawValue, default: 0] > 0 {
+            disposition = .incompleteEvidence
+        } else if requiresReview {
+            disposition = .reviewNeeded
+        } else if counts[Entry.State.queued.rawValue, default: 0] > 0 {
+            disposition = .queuedCheckpoints
+        } else {
+            disposition = .noQueuedCheckpoints
+        }
+        return Summary(readComplete: readComplete, checkpointCount: entries.count,
+                       countsByState: counts, disposition: disposition)
+    }
 }
 
 private struct LongRunAuditCheckpoint: Decodable {
