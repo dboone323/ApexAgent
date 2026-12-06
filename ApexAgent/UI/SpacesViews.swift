@@ -360,6 +360,7 @@ private struct SpaceChannelHeaderBar: View {
     @Binding var inspectorTab: SpaceWorkspaceView.SpaceInspectorTab
     let onAddMember: () -> Void
     let onNewChannel: () -> Void
+    @State private var showGitHubConnector = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -482,6 +483,21 @@ private struct SpaceChannelHeaderBar: View {
             .controlSize(.small)
             .help("Open Inspectable Memory UI for this Space")
             .accessibilityIdentifier("spaceMemoryDrawerButton")
+
+            Button {
+                showGitHubConnector = true
+            } label: {
+                Image(systemName: "link")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("GitHub connection for this Space")
+            .accessibilityLabel("Space GitHub Connection")
+            .accessibilityIdentifier("spaceGitHubConnection")
+            .sheet(isPresented: $showGitHubConnector) {
+                GitHubSpaceConnectorView(spaceID: space.id, spaceName: space.name)
+                    .id(space.id)
+            }
 
             // Inspector Toggle
             Button {
