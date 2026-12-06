@@ -45,7 +45,7 @@ import Testing
         let connector = GitHubSpaceConnector.loopbackFixture(port: UInt16(port))
         let a = UUID(), b = UUID()
         do {
-            let device = try await connector.begin(in: a, clientID: "FixtureApp01", repository: GitHubRepository("Fixtures/Cover"))
+            let device = try await connector.begin(in: a, clientID: "Iv1.fixtureclient99", repository: GitHubRepository("Fixtures/Cover"))
             #expect(device.userCode == "TEST-ABCD")
             await #expect(throws: GitHubConnectorError.self) { try await connector.finish(device.attempt, in: b) }
             try await connector.finish(device.attempt, in: a)
@@ -77,7 +77,8 @@ import Testing
             #expect(writes.count == 1)
             #expect(writes.first?.hasPrefix("POST /repos/fixtures/cover/issues/8/comments ") == true)
             #expect(writes.first?.contains(#"{"body":"Local contract check"}"#) == true)
-            #expect(fixture.requests.first?.hasSuffix("client_id=FixtureApp01") == true)
+            #expect(fixture.requests.first?.hasSuffix("client_id=Iv1.fixtureclient99") == true)
+            #expect(fixture.requests.dropFirst().first?.contains("client_id=Iv1.fixtureclient99&") == true)
             #expect(fixture.requests.dropFirst().first?.contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code") == true)
             try await reopened.forget(in: a)
             #expect(try await reopened.status(in: a) == nil)
@@ -101,6 +102,12 @@ import Testing
         for value in ["../repo", "owner/..", "owner/repo?next=other", "owner/repo/nested", "owner/%2e%2e"] {
             #expect(throws: GitHubConnectorError.self) { try GitHubRepository(value) }
         }
+        for malformed in ["Iv1..fixture99", "Iv1.fixture&client=oops", "Iv1.fixture/next"] {
+            await #expect(throws: GitHubConnectorError.setup) {
+                try await connector.begin(in: space, clientID: malformed, repository: GitHubRepository("owner/repo"))
+            }
+        }
+        #expect(origin.requests.isEmpty)
         await #expect(throws: GitHubConnectorError.self) {
             try await connector.begin(in: space, clientID: "FixtureApp01", repository: GitHubRepository("owner/repo"))
         }

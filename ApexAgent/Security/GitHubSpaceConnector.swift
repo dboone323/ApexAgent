@@ -216,7 +216,11 @@ actor GitHubSpaceConnector {
     }
 
     func begin(in space: UUID, clientID: String, repository: GitHubRepository) async throws -> DeviceCode {
-        guard clientID.wholeMatch(of: #/[A-Za-z0-9_]{8,100}/#) != nil else { throw GitHubConnectorError.setup }
+        // GitHub App IDs include undotted IDs and dotted forms such as Iv1.<id>.
+        guard (8...100).contains(clientID.utf8.count),
+              clientID.wholeMatch(of: #/[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?/#) != nil else {
+            throw GitHubConnectorError.setup
+        }
         let attempt = UUID()
         attempts[space] = attempt
         pending.removeValue(forKey: space)
