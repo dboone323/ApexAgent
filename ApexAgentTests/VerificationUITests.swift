@@ -1,6 +1,8 @@
 import XCTest
 import Foundation
 import AppKit
+import Network
+import os
 @testable import ApexAgentCore
 
 final class VerificationUITests: XCTestCase {
@@ -91,6 +93,139 @@ final class VerificationUITests: XCTestCase {
         XCTAssertThrowsError(try LocalMeetingNotes.actionItems(in: oversizedList)) {
             XCTAssertEqual($0 as? LocalMeetingNotes.ParseError, .tooManyItems)
         }
+    }
+
+    func testTelegramIdentityUsesRealHTTPAndDecodesBotIdentity() async throws {
+        let request = try TelegramIdentityCheck.request(for: "  0:test-fixture\n")
+        let url = try XCTUnwrap(request.url)
+        XCTAssertEqual(url.scheme, "https")
+        XCTAssertEqual(url.host, "api.telegram.org")
+        XCTAssertEqual(url.path, "/bot0:test-fixture/getMe")
+        XCTAssertNil(url.query)
+        XCTAssertNil(request.httpBody)
+
+        let body = #"{"ok":true,"result":{"id":9000000001,"is_bot":true,"username":"LocalFixtureBot"}}"#
+        let (listener, requests) = try await telegramFixture { _ in
+            Self.telegramHTTP("200 OK", body: body)
+        }
+        defer { listener.cancel() }
+        let port = try XCTUnwrap(listener.port).rawValue
+        var local = request
+        local.url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(url.path)"))
+        let identity = try await TelegramIdentityCheck.readIdentity(from: local)
+        XCTAssertEqual(identity.id, 9_000_000_001)
+        XCTAssertEqual(identity.username, "LocalFixtureBot")
+        XCTAssertEqual(requests.withLock { $0 }, ["POST /bot0:test-fixture/getMe HTTP/1.1"])
+    }
+
+    func testTelegramIdentityRejectsRedirectAndDoesNotForwardARequest() async throws {
+        let (listener, requests) = try await telegramFixture { line in
+            if line.contains("/redirect") {
+                return Self.telegramHTTP("307 Temporary Redirect", extra: "Location: /unexpected\r\n")
+            }
+            return Self.telegramHTTP("200 OK", body: #"{"ok":true,"result":{"id":1,"is_bot":true,"username":"UnexpectedBot"}}"#)
+        }
+        defer { listener.cancel() }
+        let port = try XCTUnwrap(listener.port).rawValue
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/redirect"))
+        do {
+            _ = try await TelegramIdentityCheck.readIdentity(from: URLRequest(url: url))
+            XCTFail("A redirect must not return an identity.")
+        } catch {
+            XCTAssertEqual(error as? TelegramIdentityCheck.Failure, .unavailable)
+        }
+        XCTAssertEqual(requests.withLock { $0 }, ["GET /redirect HTTP/1.1"])
+    }
+
+    func testTelegramIdentityRejectsMalformedTokenAndUntrustedResponses() async throws {
+        XCTAssertThrowsError(try TelegramIdentityCheck.request(for: "0:bad/value")) {
+            XCTAssertEqual($0 as? TelegramIdentityCheck.Failure, .invalidToken)
+        }
+        let (listener, _) = try await telegramFixture { line in
+            if line.contains("/rejected") {
+                return Self.telegramHTTP("401 Unauthorized", body: "untrusted remote description")
+            }
+            if line.contains("/large") {
+                return Self.telegramHTTP("200 OK", body: String(repeating: "x", count: 16_385))
+            }
+            return Self.telegramHTTP("200 OK", body: #"{"ok":true,"result":{"id":3,"is_bot":false,"username":"NotABot"}}"#)
+        }
+        defer { listener.cancel() }
+        let port = try XCTUnwrap(listener.port).rawValue
+        let cases: [(String, TelegramIdentityCheck.Failure)] = [
+            ("rejected", .rejected), ("large", .invalidResponse), ("not-a-bot", .invalidResponse)
+        ]
+        for (path, expected) in cases {
+            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(path)"))
+            do {
+                _ = try await TelegramIdentityCheck.readIdentity(from: URLRequest(url: url))
+                XCTFail("Expected the real HTTP response for \(path) to be rejected.")
+            } catch {
+                XCTAssertEqual(error as? TelegramIdentityCheck.Failure, expected)
+                XCTAssertFalse(error.localizedDescription.contains("untrusted remote"))
+            }
+        }
+    }
+
+    private func telegramFixture(
+        respond: @escaping @Sendable (String) -> Data
+    ) async throws -> (NWListener, OSAllocatedUnfairLock<[String]>) {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: params)
+        let requests = OSAllocatedUnfairLock(initialState: [String]())
+        let ready = expectation(description: "Telegram fixture TCP listener is ready")
+        let queue = DispatchQueue(label: "test.telegram-identity-fixture")
+        let signaled = OSAllocatedUnfairLock(initialState: false)
+        listener.stateUpdateHandler = { state in
+            if case .ready = state {
+                signaled.withLock {
+                    guard !$0 else { return }
+                    $0 = true
+                    ready.fulfill()
+                }
+            }
+        }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            Self.receiveTelegramHeaders(on: connection, bytes: Data()) { line in
+                requests.withLock { $0.append(line) }
+                return respond(line)
+            }
+        }
+        listener.start(queue: queue)
+        await fulfillment(of: [ready], timeout: 5)
+        guard listener.port != nil else {
+            listener.cancel()
+            throw URLError(.cannotConnectToHost)
+        }
+        return (listener, requests)
+    }
+
+    private static func receiveTelegramHeaders(
+        on connection: NWConnection,
+        bytes: Data,
+        respond: @escaping @Sendable (String) -> Data
+    ) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4_096) { data, _, complete, error in
+            guard error == nil, let data, bytes.count + data.count <= 16_384 else {
+                connection.cancel()
+                return
+            }
+            let received = bytes + data
+            let text = String(decoding: received, as: UTF8.self)
+            if text.contains("\r\n\r\n"), let line = text.components(separatedBy: "\r\n").first {
+                connection.send(content: respond(line), completion: .contentProcessed { _ in connection.cancel() })
+            } else if complete {
+                connection.cancel()
+            } else {
+                Self.receiveTelegramHeaders(on: connection, bytes: received, respond: respond)
+            }
+        }
+    }
+
+    private static func telegramHTTP(_ status: String, extra: String = "", body: String = "") -> Data {
+        Data("HTTP/1.1 \(status)\r\n\(extra)Content-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8)
     }
 
     // MARK: - Test 1: Artifact List Rendering from Real Run Trace
