@@ -1624,6 +1624,10 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             throw err
         }
 
+        if SpaceAccountToolBoundary.blocks(name) {
+            return SpaceAccountToolBoundary.unavailable
+        }
+
         let browserEpoch = browserDiagnostics == nil ? nil : BrowserManager.shared.beginToolCall()
         if let browserDiagnostics, browserEpoch == nil {
             await recordBrowserDenial(arguments: browserDiagnostics, reason: BrowserManager.pausedMessage)

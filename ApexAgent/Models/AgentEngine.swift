@@ -138,6 +138,7 @@ struct NativeAppleEngine: AgentEngine {
     let orchestrator: AgentOrchestrator
     var customSession: LanguageModelSession?
     var customSessionCarriesInstructions = false
+    var curatedKnowledge: CuratedSpaceKnowledge = .empty
     var timeoutOverride: TimeInterval? = nil
     var customResponder: (@Sendable (Prompt, GenerationOptions) async throws -> String)? = nil
     @MainActor static var testResponder: (@Sendable (Prompt, GenerationOptions) async throws -> String)? = nil
@@ -148,6 +149,22 @@ struct NativeAppleEngine: AgentEngine {
         guard !explicitlyNoTools, !baseInstructions.isEmpty,
               instructions.hasPrefix(baseInstructions) else { return "" }
         return String(instructions.dropFirst(baseInstructions.count))
+    }
+
+    func makeToolFreeSession() -> LanguageModelSession {
+        let baseline = "You are an expert AI assistant and Swift software engineer on macOS. Answer the user's request and write any requested code directly and concisely in your response."
+        guard let reference = curatedKnowledge.referenceBlock else {
+            return orchestrator.sessionCoordinator.createCompactionSession(
+                model: SystemLanguageModel.default, instructions: baseline
+            )
+        }
+
+        // Keep the lean instruction-only session. Carry only curated reference data,
+        // not the tool schemas or the original instructions and memory.
+        let transcript = orchestrator.sessionCoordinator.buildRehydratedTranscript(
+            messages: [], instructions: baseline + "\n\n" + SecretRedactor.redact(text: reference)
+        )
+        return LanguageModelSession(model: SystemLanguageModel.default, tools: [], transcript: transcript)
     }
 
     @discardableResult
@@ -170,11 +187,7 @@ struct NativeAppleEngine: AgentEngine {
         if customResponder != nil || Self.testResponder != nil {
             session = customSession ?? orchestrator.session
         } else if explicitlyNoTools {
-            let cleanInst = "You are an expert AI assistant and Swift software engineer on macOS. Answer the user's request and write any requested code directly and concisely in your response."
-            session = orchestrator.sessionCoordinator.createCompactionSession(
-                model: SystemLanguageModel.default,
-                instructions: cleanInst
-            )
+            session = makeToolFreeSession()
         } else if let customSession {
             session = customSession
             if customSessionCarriesInstructions { RunTraceSkillReceipt.noteSentContext(instructions) }
@@ -442,6 +455,49 @@ struct FMCLIAgentEngine: AgentEngine {
     let orchestrator: AgentOrchestrator
     let backend: FMCLILanguageModel.Backend
 
+    var curatedKnowledge: CuratedSpaceKnowledge = .empty
+
+    func makeProcess(
+        prompt: String, hasAttachments: Bool, instructions: String, toolCallingMode: AgentToolCallingMode
+    ) -> Process {
+        let lowerPrompt = prompt.lowercased()
+        let explicitlyNoTools = toolCallingMode == .disabled || !IntentToolSelector.shouldEnableTools(for: prompt, hasAttachments: hasAttachments)
+            || lowerPrompt.contains("without tools")
+            || lowerPrompt.contains("without running tools")
+            || lowerPrompt.contains("without using tools")
+            || lowerPrompt.contains("no tools")
+            || lowerPrompt.contains("don't use tools")
+            || lowerPrompt.contains("do not use tools")
+            || lowerPrompt.contains("without running any tools")
+            || (!hasAttachments && AgentOrchestrator.isConversationalGreetingOrSmallTalk(prompt))
+
+        // On free-tier Apple accounts without the paid com.apple.developer.private-cloud-compute
+        // provisioning profile, /usr/bin/fm --model pcc exits 1. Route cleanly to the licensed
+        // on-device Apple Foundation Model (--model system) instead.
+        let effectiveBackend: FMCLILanguageModel.Backend = (backend == .pcc && !AgentOrchestrator.isPrivateCloudComputeAvailable())
+            ? .system
+            : backend
+
+        var args = ["respond", "--model", effectiveBackend.rawValue, "--no-stream"]
+        let cleanInstructions = SecretRedactor.redact(text: instructions.trimmingCharacters(in: .whitespacesAndNewlines))
+        if explicitlyNoTools {
+            if effectiveBackend == .system, let reference = curatedKnowledge.referenceBlock {
+                args += ["--instructions", SecretRedactor.redact(text: reference)]
+            }
+        } else if !cleanInstructions.isEmpty {
+            args += ["--instructions", cleanInstructions]
+            RunTraceSkillReceipt.noteSentContext(cleanInstructions)
+        }
+        args.append(SecretRedactor.redact(text: prompt.trimmingCharacters(in: .whitespacesAndNewlines)))
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/fm")
+        process.arguments = args
+        process.standardInput = FileHandle.nullDevice
+
+        return process
+    }
+
     @discardableResult
     func streamResponse(
         prompt: String,
@@ -460,37 +516,10 @@ struct FMCLIAgentEngine: AgentEngine {
             )
         }
 
-        let lowerPrompt = prompt.lowercased()
-        let explicitlyNoTools = !IntentToolSelector.shouldEnableTools(for: prompt, hasAttachments: !attachments.isEmpty)
-            || lowerPrompt.contains("without tools")
-            || lowerPrompt.contains("without running tools")
-            || lowerPrompt.contains("without using tools")
-            || lowerPrompt.contains("no tools")
-            || lowerPrompt.contains("don't use tools")
-            || lowerPrompt.contains("do not use tools")
-            || lowerPrompt.contains("without running any tools")
-            || (attachments.isEmpty && AgentOrchestrator.isConversationalGreetingOrSmallTalk(prompt))
-
-        // On free-tier Apple accounts without the paid com.apple.developer.private-cloud-compute
-        // provisioning profile, /usr/bin/fm --model pcc exits 1. Route cleanly to the licensed
-        // on-device Apple Foundation Model (--model system) instead.
-        let effectiveBackend: FMCLILanguageModel.Backend = (backend == .pcc && !AgentOrchestrator.isPrivateCloudComputeAvailable())
-            ? .system
-            : backend
-
-        var args = ["respond", "--model", effectiveBackend.rawValue, "--no-stream"]
-        let cleanInstructions = SecretRedactor.redact(text: instructions.trimmingCharacters(in: .whitespacesAndNewlines))
-        if !explicitlyNoTools && !cleanInstructions.isEmpty {
-            args += ["--instructions", cleanInstructions]
-            RunTraceSkillReceipt.noteSentContext(cleanInstructions)
-        }
-        args.append(SecretRedactor.redact(text: prompt.trimmingCharacters(in: .whitespacesAndNewlines)))
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: fmPath)
-        process.arguments = args
-        process.standardInput = FileHandle.nullDevice
-
+        let process = makeProcess(
+            prompt: prompt, hasAttachments: !attachments.isEmpty,
+            instructions: instructions, toolCallingMode: toolCallingMode
+        )
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
         process.standardOutput = stdoutPipe
