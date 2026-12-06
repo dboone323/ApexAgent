@@ -95,6 +95,75 @@ struct NativeToolsP3Tests {
         #expect(result.contains("Waited"))
     }
 
+    @Test
+    @MainActor
+    func testSpaceOwnedDirectDesktopToolCannotFallBackToHost() async throws {
+        let tool = ComputerUseTool(orchestrator: AgentOrchestrator())
+        // Wait is an inert command on the old implementation: no access to
+        // screen, input devices or window state is required for the negative test.
+        let arguments = ComputerUseTool.Arguments(action: "wait", seconds: 0)
+        let ordinary = try await tool.call(arguments: arguments)
+        #expect(ordinary.contains("Waited"))
+        let scoped = try await SpaceDesktopToolBoundary.$spaceOwned.withValue(true) {
+            try await tool.call(arguments: arguments)
+        }
+        #expect(scoped == SpaceDesktopToolBoundary.unavailable)
+    }
+
+    @Test
+    @MainActor
+    func testSpaceOwnedChildNamedDesktopDispatchCannotFallBackToHost() async throws {
+        let orchestrator = AgentOrchestrator()
+        let scoped = try await SpaceDesktopToolBoundary.$spaceOwned.withValue(true) {
+            try await Task { @MainActor in
+                try await orchestrator.executeToolByName(
+                    name: "computer_use", jsonArguments: #"{"action":"wait","seconds":0}"#
+                )
+            }.value
+        }
+        #expect(scoped == SpaceDesktopToolBoundary.unavailable)
+        // This proves the named gate can refuse observation before argument
+        // decoding; even a regression here cannot cause an actual capture.
+        let observation = try await SpaceDesktopToolBoundary.$spaceOwned.withValue(true) {
+            try await orchestrator.executeToolByName(name: "take_screenshot", jsonArguments: "invalid placeholder JSON")
+        }
+        #expect(observation == SpaceDesktopToolBoundary.unavailable)
+    }
+
+    @Test
+    @MainActor
+    func testSpaceTraceCannotLoseDesktopIsolationWhenExplicitScopeIsAbsent() async throws {
+        let scope = RunTraceRecorder.spaceUsage(spaceID: UUID())
+        let tool = ComputerUseTool(orchestrator: AgentOrchestrator())
+        let scoped = try await RunTraceContext.$current.withValue(scope) {
+            try await tool.call(arguments: .init(action: "wait", seconds: 0))
+        }
+        #expect(scoped == SpaceDesktopToolBoundary.unavailable)
+    }
+
+    @Test
+    func testSpaceDesktopSchemaFilteringKeepsNonDesktopToolsAndDisablesEmptyProfile() {
+        let desktop = [
+            "computer_use", "take_screenshot", "capture_window_image", "screen_perception",
+            "screen_diff", "control_accessibility", "ax_target_element", "control_app",
+            "get_frontmost_app", "read_clipboard", "write_clipboard", "control_browser",
+            "run_applescript", "run_shortcut", "deep_link"
+        ]
+        let regular = ["read_file", "list_tasks"]
+        let mixed = SpaceDesktopToolBoundary.toolPlan(from: desktop + regular, mode: .auto, requiresGuest: true)
+        #expect(mixed.tools == regular)
+        #expect(mixed.mode == .auto)
+        let guestOnly = SpaceDesktopToolBoundary.toolPlan(from: desktop, mode: .required, requiresGuest: true)
+        #expect(guestOnly.tools == [])
+        #expect(guestOnly.mode == .disabled)
+        let noInventory = SpaceDesktopToolBoundary.toolPlan(from: nil, mode: .required, requiresGuest: true)
+        #expect(noInventory.tools == [])
+        #expect(noInventory.mode == .disabled)
+        let ordinary = SpaceDesktopToolBoundary.toolPlan(from: desktop, mode: .auto, requiresGuest: false)
+        #expect(ordinary.tools == desktop)
+        #expect(ordinary.mode == .auto)
+    }
+
     @Test("ComputerUseTool unknown action reported cleanly")
     @MainActor
     func testComputerUseToolUnknownAction() async throws {

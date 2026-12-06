@@ -13,6 +13,38 @@ struct ToolResultPublication: Sendable {
     }
 }
 
+/// Authoritative Space ownership is captured by the request router.
+enum SpaceDesktopToolBoundary {
+    @TaskLocal static var spaceOwned = false
+    static let unavailable = "ERROR: Space desktop tools require a running guest. No host desktop action was taken."
+
+    // Explicit built-in desktop paths. This is not arbitrary process confinement
+    // and does not authorize a guest, inject input, or grant host permissions.
+    private static let hostDesktopTools: Set<String> = [
+        "computer_use", "take_screenshot", "capture_window_image", "screen_perception",
+        "screen_diff", "control_accessibility", "ax_target_element", "control_app",
+        "get_frontmost_app", "read_clipboard", "write_clipboard", "control_browser",
+        "run_applescript", "run_shortcut", "deep_link"
+    ]
+
+    static var requiresGuest: Bool {
+        spaceOwned || RunTraceContext.current?.usageSpaceID != nil
+    }
+
+    static func blocks(_ toolName: String) -> Bool {
+        requiresGuest && hostDesktopTools.contains(toolName)
+    }
+
+    static func toolPlan(
+        from tools: [String]?, mode: AgentToolCallingMode, requiresGuest: Bool
+    ) -> (tools: [String]?, mode: AgentToolCallingMode) {
+        guard requiresGuest else { return (tools, mode) }
+        let remaining = (tools ?? []).filter { !hostDesktopTools.contains($0) }
+        // Empty must mean no tools, not an engine's default toolset.
+        return (remaining, remaining.isEmpty ? .disabled : mode)
+    }
+}
+
 extension Tool {
     /// Executes the tool logic with built-in start/end event logging and safety confirmation gates.
     func executeWithLogging(
@@ -28,6 +60,9 @@ extension Tool {
         body: () async throws -> String
     ) async throws -> String {
         let toolName = self.name
+        if SpaceDesktopToolBoundary.blocks(toolName) {
+            return SpaceDesktopToolBoundary.unavailable
+        }
         let argsString = String(describing: arguments)
         let signpostID = AgentSignpost.begin("ToolCall", detail: toolName)
         defer { AgentSignpost.end("ToolCall", signpostID, detail: toolName) }
