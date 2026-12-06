@@ -37,6 +37,23 @@ public final class ProviderFallbackExecutor {
 
     public init() {}
 
+    /// No inference from missing token counters, candidate prices, or the
+    /// legacy governance estimator, whose unknown-price fallback is also zero.
+    static func recordableOnDeviceCost(
+        provider: ModelProvider, usesDedicatedNativeSession: Bool
+    ) -> Decimal? {
+        switch provider {
+        case .appleOnDevice where usesDedicatedNativeSession:
+            // The executor supplied SystemLanguageModel.default explicitly.
+            return .zero
+        case .fmCLI:
+            // ModelRegistry.engine always selects the FM CLI's .system backend.
+            return .zero
+        default:
+            return nil
+        }
+    }
+
     /// Executes a request across an ordered chain of provider candidates with bounded fallback.
     func execute(
         candidates: [ProviderCandidate],
@@ -180,6 +197,9 @@ public final class ProviderFallbackExecutor {
                         prompt: prompt,
                         tokenCounts: capturedTokenCounts,
                         durationMs: elapsedMs,
+                        costEstimateUSD: Self.recordableOnDeviceCost(
+                            provider: candidate.provider, usesDedicatedNativeSession: explicitNativeContext
+                        ),
                         origin: .confirmedExecution,
                         attribution: traceAttribution.map { attribution in
                             guard let matched = attribution.activatedSkillIDs else { return attribution }

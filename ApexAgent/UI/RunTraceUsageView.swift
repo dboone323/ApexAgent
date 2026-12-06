@@ -7,6 +7,9 @@ struct RunTraceUsageView: View {
     var body: some View {
         DisclosureGroup("Model Usage") {
             summaryView(usage.summary)
+            Text("Cost estimates cover recorded calls only and are not billing totals.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             if !usage.modelBreakdown.isEmpty {
                 DisclosureGroup("By recorded model or provider") {
                     ScrollView {
@@ -99,6 +102,21 @@ struct RunTraceUsageView: View {
 
     private func summaryView(_ summary: RunTraceUsage.Summary) -> some View {
         VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let estimate = summary.totalCostEstimateUSD {
+                    if summary.hasPartialCostTotal {
+                        Text("Model cost estimate (partial): \(estimate, format: .number.precision(.fractionLength(2...6))) USD")
+                    } else {
+                        Text("Model cost estimate: \(estimate, format: .number.precision(.fractionLength(2...6))) USD")
+                    }
+                } else {
+                    Text("Model cost estimate: Unavailable")
+                }
+                Text("Cost estimated for \(summary.costEstimateCallCount) of \(summary.callCount) confirmed calls")
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+
             VStack(alignment: .leading, spacing: 2) {
                 if let tokens = summary.totalReportedTokens {
                     if summary.hasPartialTokenTotal {
