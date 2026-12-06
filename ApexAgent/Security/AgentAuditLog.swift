@@ -23,10 +23,18 @@ actor AgentAuditLog {
         // which rule. Optional so previously-written rows still decode.
         var decisionSource: String?   // ApprovalVerdictSource rawValue, or "user"
         var decisionRule: String?     // guard regex source or granted key
+        // Absent for older rows and ordinary, non-Space activity.
+        let spaceID: UUID?
+        let runID: String?
     }
 
     private(set) var entries: [AuditEntry] = []
     private let maxInMemoryEntries = 500
+    private let customFileURL: URL?
+
+    init(customFileURL: URL? = nil) {
+        self.customFileURL = customFileURL
+    }
 
     /// Resolved lazily; overridable for tests via APEX_AUDIT_LOG_PATH.
     /// Uses getenv (not ProcessInfo) so runtime setenv overrides are honored —
@@ -49,24 +57,40 @@ actor AgentAuditLog {
         return e
     }()
 
+    private struct SpaceAttribution: Sendable {
+        let spaceID: UUID
+        let runID: String
+    }
+
+    private static var spaceAttribution: SpaceAttribution? {
+        guard let recorder = RunTraceContext.current, let spaceID = recorder.usageSpaceID else { return nil }
+        return SpaceAttribution(spaceID: spaceID, runID: recorder.runId)
+    }
+
+    private static func storedArguments(_ arguments: String, attribution: SpaceAttribution?) -> String {
+        // Space rows record what happened, not what the agent typed or read.
+        guard attribution == nil else { return "" }
+        let boundedArgs = String(arguments.prefix(4000))
+        return String(SecretRedactor.redact(text: boundedArgs).prefix(2000))
+    }
+
     func record(
         toolName: String,
         arguments: String,
         wasConfirmed: Bool = false,
         status: String = "success"
     ) {
-        // Cap input arguments before regex redaction to avoid catastrophic backtracking on huge payloads
-        let boundedArgs = String(arguments.prefix(4000))
-        let redacted = SecretRedactor.redact(text: boundedArgs)
+        let attribution = Self.spaceAttribution
         let entry = AuditEntry(
             id: UUID(),
             timestamp: Date(),
             toolName: toolName,
-            // Cap stored arguments — they can contain large file contents.
-            arguments: String(redacted.prefix(2000)),
+            arguments: Self.storedArguments(arguments, attribution: attribution),
             riskLevel: AgentSecurity.riskLevel(for: toolName).rawValue,
             wasConfirmed: wasConfirmed,
-            status: status
+            status: status,
+            spaceID: attribution?.spaceID,
+            runID: attribution?.runID
         )
         entries.append(entry)
         if entries.count > maxInMemoryEntries {
@@ -75,10 +99,8 @@ actor AgentAuditLog {
         persist(entry)
     }
 
-    /// Append an authorization DECISION row: which tool call was allowed or
-    /// denied, by which rule, from which source (O6, port of bot runtime
-    /// decision-log.ts). Arguments are redacted through SecretRedactor first —
-    /// summaries carry whatever the agent typed, credentials included.
+    /// Append an authorization decision. Space-owned rows keep only safe
+    /// metadata: the matched rule or granted key can contain Space data.
     func recordDecision(
         toolName: String,
         arguments: String,
@@ -86,18 +108,19 @@ actor AgentAuditLog {
         source: ApprovalVerdictSource?,
         rule: String?
     ) {
-        let boundedArgs = String(arguments.prefix(4000))
-        let redacted = SecretRedactor.redact(text: boundedArgs)
+        let attribution = Self.spaceAttribution
         let entry = AuditEntry(
             id: UUID(),
             timestamp: Date(),
             toolName: toolName,
-            arguments: String(redacted.prefix(2000)),
+            arguments: Self.storedArguments(arguments, attribution: attribution),
             riskLevel: AgentSecurity.riskLevel(for: toolName).rawValue,
             wasConfirmed: approved,
             status: approved ? "auto-approved" : "denied",
             decisionSource: source?.rawValue,
-            decisionRule: rule
+            decisionRule: attribution == nil ? rule : nil,
+            spaceID: attribution?.spaceID,
+            runID: attribution?.runID
         )
         entries.append(entry)
         if entries.count > maxInMemoryEntries {
@@ -112,7 +135,7 @@ actor AgentAuditLog {
     }
 
     private func persist(_ entry: AuditEntry) {
-        let url = Self.logFileURL
+        let url = customFileURL ?? Self.logFileURL
         do {
             let dir = url.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

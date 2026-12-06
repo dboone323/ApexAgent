@@ -8,6 +8,7 @@ struct RunTraceUsage: Sendable, Equatable {
         let model: String?
         let latencyMilliseconds: Double?
         let reportedTokens: TokenCountInfo?
+        let costEstimateUSD: Decimal?
         let spaceID: UUID?
         let activatedSkillIDs: [String]?
 
@@ -18,6 +19,7 @@ struct RunTraceUsage: Sendable, Equatable {
             model = modelName.flatMap { $0.isEmpty ? nil : RunTraceEvent.sanitizeSummary($0) }
             latencyMilliseconds = event.durationMs.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
             reportedTokens = event.tokenCounts
+            costEstimateUSD = event.modelCostEstimateUSD.flatMap { !$0.isNaN && $0 >= .zero ? $0 : nil }
             spaceID = event.modelAttribution?.spaceID
             activatedSkillIDs = event.modelAttribution?.activatedSkillIDs.flatMap(RunTraceModelAttribution.validatedSkillIDs)
         }
@@ -27,6 +29,8 @@ struct RunTraceUsage: Sendable, Equatable {
         let callCount: Int
         let tokenCallCount: Int
         let latencyCallCount: Int
+        let costEstimateCallCount: Int
+        let totalCostEstimateUSD: Decimal?
         let totalReportedTokens: Decimal?
         let averageCallLatencyMilliseconds: Double?
 
@@ -34,15 +38,25 @@ struct RunTraceUsage: Sendable, Equatable {
             tokenCallCount > 0 && tokenCallCount < callCount
         }
 
+        var hasPartialCostTotal: Bool {
+            costEstimateCallCount > 0 && costEstimateCallCount < callCount
+        }
+
         fileprivate init(calls: [Call]) {
             var tokenTotal: Decimal = 0
             var tokensReported = 0
+            var costTotal: Decimal = 0
+            var costsRecorded = 0
             var latencyAverage = 0.0
             var latenciesRecorded = 0
             for call in calls {
                 if let tokens = call.reportedTokens {
                     tokensReported += 1
                     tokenTotal += Decimal(tokens.totalTokens)
+                }
+                if let cost = call.costEstimateUSD {
+                    costsRecorded += 1
+                    costTotal += cost
                 }
                 if let latency = call.latencyMilliseconds {
                     latenciesRecorded += 1
@@ -53,6 +67,8 @@ struct RunTraceUsage: Sendable, Equatable {
             callCount = calls.count
             tokenCallCount = tokensReported
             latencyCallCount = latenciesRecorded
+            costEstimateCallCount = costsRecorded
+            totalCostEstimateUSD = costsRecorded == 0 || costTotal.isNaN ? nil : costTotal
             totalReportedTokens = tokensReported == 0 ? nil : tokenTotal
             averageCallLatencyMilliseconds = latenciesRecorded == 0 ? nil : latencyAverage
         }

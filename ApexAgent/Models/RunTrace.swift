@@ -64,6 +64,8 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
     public let model: String?
     public let promptSummary: String?
     public let tokenCounts: TokenCountInfo?
+    /// Execution-time app estimate, not an invoice. Nil means unmeasured.
+    public let modelCostEstimateUSD: Decimal?
     public let modelCallOrigin: ModelCallOrigin?
     public internal(set) var modelAttribution: RunTraceModelAttribution?
     public let durationMs: Double?
@@ -105,6 +107,7 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
         promptSummary: String? = nil,
         tokenCounts: TokenCountInfo? = nil,
         durationMs: Double? = nil,
+        modelCostEstimateUSD: Decimal? = nil,
         modelCallOrigin: ModelCallOrigin? = nil,
         modelAttribution: RunTraceModelAttribution? = nil,
         toolName: String? = nil,
@@ -133,6 +136,7 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
         self.model = model
         self.promptSummary = promptSummary.map { Self.sanitizeSummary($0) }
         self.tokenCounts = tokenCounts
+        self.modelCostEstimateUSD = modelCostEstimateUSD
         self.modelCallOrigin = modelCallOrigin
         self.modelAttribution = modelAttribution
         self.durationMs = durationMs
@@ -180,6 +184,7 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
         prompt: String,
         tokenCounts: TokenCountInfo? = nil,
         durationMs: Double? = nil,
+        costEstimateUSD: Decimal? = nil,
         origin: ModelCallOrigin? = nil,
         attribution: RunTraceModelAttribution? = nil
     ) -> RunTraceEvent {
@@ -190,6 +195,7 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
             promptSummary: sanitizeSummary(prompt),
             tokenCounts: tokenCounts,
             durationMs: durationMs,
+            modelCostEstimateUSD: costEstimateUSD,
             modelCallOrigin: origin,
             modelAttribution: attribution
         )

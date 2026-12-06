@@ -84,6 +84,15 @@ public final class AgentRequestRouter {
             return .failed(error: "The owning Space is not available.", isRetryable: false)
         }
         let workspacePath = owningSpace?.workspacePath ?? orchestrator.currentWorkspacePath
+        let curatedKnowledge: CuratedSpaceKnowledge
+        if let owningSpaceID {
+            let directory = ApexAgentStoragePaths.directory("curated-knowledge")
+            curatedKnowledge = await Task.detached(priority: .utility) {
+                CuratedSpaceKnowledge.load(for: owningSpaceID, from: directory)
+            }.value
+        } else {
+            curatedKnowledge = .empty
+        }
         // Do not infer that a caller's full composed instructions are public.
         // A new or omitted ingress gets only the bot persona (or no shared context).
         let hostedBase = AgentPrecedenceResolver.resolve(
@@ -213,6 +222,7 @@ public final class AgentRequestRouter {
                 toolCallingMode: effectiveToolCallingMode,
                 hostedInstructions: SecretRedactor.redact(text: hostedInstructions),
                 privateSpace: owningSpaceID != nil,
+                curatedKnowledge: curatedKnowledge,
                 forceFreshOnDeviceSession: explicitAccessibilityOnly,
                 bot: bot,
                 session: session,

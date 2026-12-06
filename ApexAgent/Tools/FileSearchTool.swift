@@ -72,20 +72,17 @@ struct FileSearchTool: Tool {
                 return "ERROR: Access to path is disabled in settings: \(expandedDir)"
             }
             
-            return try Self.searchHost(arguments: arguments, allowedDirectory: expandedDir)
+            return await Self.searchHost(arguments: arguments, allowedDirectory: expandedDir)
         }
     }
 
     /// Shares the production host search with isolated evals that own their fixture directory.
     /// The app-facing caller checks its access policy before dispatch.
-    static func searchHost(arguments: Arguments, allowedDirectory expandedDir: String) throws -> String {
+    static func searchHost(arguments: Arguments, allowedDirectory expandedDir: String) async -> String {
         let fm = FileManager.default
         guard fm.fileExists(atPath: expandedDir) else {
             return "ERROR: Directory not found: \(expandedDir)"
         }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/grep")
 
         var args = ["-rnI", "--exclude-dir=.git", "--exclude-dir=.build", "--exclude-dir=.swiftpm"]
         if let pattern = arguments.filePattern {
@@ -95,29 +92,17 @@ struct FileSearchTool: Tool {
         args.append(arguments.query)
         args.append(expandedDir)
 
-        process.arguments = args
-
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-
-        let timeoutTask = Task {
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
-            if process.isRunning {
-                process.terminate()
-            }
-        }
-        defer { timeoutTask.cancel() }
-
-        try process.run()
-
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-
-        let output = String(data: data, encoding: .utf8) ?? ""
-        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard process.terminationStatus == 0 || process.terminationStatus == 1 else {
-            return "ERROR: grep exited with status \(process.terminationStatus): \(trimmed)"
+        // Drain output without blocking a cooperative thread or waiting
+        // indefinitely on the EOF of a subprocess-owned pipe.
+        let result = await ProcessRunner.runProcessSafely(
+            executableURL: URL(fileURLWithPath: "/usr/bin/grep"),
+            arguments: args,
+            timeoutSeconds: 15
+        )
+        let trimmed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard result.exitCode == 0 || result.exitCode == 1 else {
+            let diagnostic = result.stderr.isEmpty ? trimmed : result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "ERROR: grep exited with status \(result.exitCode): \(diagnostic)"
         }
         if trimmed.isEmpty {
             return "No matches found for '\(arguments.query)' in directory: \(expandedDir)"

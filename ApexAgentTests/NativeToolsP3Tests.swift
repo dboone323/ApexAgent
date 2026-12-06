@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AppKit
 @testable import ApexAgentCore
 
 @Suite("NativeToolsP3Tests")
@@ -54,20 +55,65 @@ struct NativeToolsP3Tests {
                 || result.contains("🔒"))
     }
 
-    @Test("AccessibilityControlTool inspect_ui with unknown app name falls back or reports cleanly")
+    @Test("AccessibilityControlTool inspect_ui never substitutes the frontmost app for an unknown name")
     @MainActor
     func testInspectUnknownApp() async throws {
         let orchestrator = AgentOrchestrator()
         let tool = AccessibilityControlTool(orchestrator: orchestrator)
         let args = AccessibilityControlTool.Arguments(action: "inspect_ui", elementId: nil, textValue: nil, appName: "Definitely Not Running App XYZ", bundleId: nil, maxDepth: 2, includeValues: false)
         let result = try await tool.call(arguments: args)
-        // No crash either way: outline fallback OR not-found/permission notice.
-        #expect(!result.isEmpty)
-        #expect(result.contains("UI Outline")
-                || result.contains("Could not locate")
+        #expect(!result.contains("UI Outline"))
+        #expect(result.contains("Nothing was inspected.")
                 || result.contains("Accessibility permission")
-                || result.contains("ERROR")
                 || result.contains("🔒"))
+    }
+
+    @Test
+    @MainActor
+    func testAXMissingExplicitAppDoesNotSubstituteFrontmost() {
+        let absentName = "ApexAgent AX test " + UUID().uuidString
+        let absentBundle = "org.example.apexagent-ax." + UUID().uuidString
+        #expect(AccessibilityControlTool.locateApp(bundleId: nil, appName: absentName) == nil)
+        #expect(AccessibilityControlTool.locateApp(bundleId: absentBundle, appName: nil) == nil)
+        #expect(AccessibilityControlTool.locateApp(bundleId: nil, appName: " \n ") == nil)
+    }
+
+    @Test
+    @MainActor
+    func testAXBundleIdentifierDoesNotFallBackToAppName() throws {
+        let active = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        let named = active.compactMap(\.localizedName).filter { !$0.isEmpty }
+        let name = try #require(named.first { name in
+            named.filter { $0.caseInsensitiveCompare(name) == .orderedSame }.count == 1
+        })
+        let actual = try #require(active.first { $0.localizedName == name })
+        #expect(AccessibilityControlTool.locateApp(bundleId: nil, appName: name)?.pid == actual.processIdentifier)
+        let absentBundle = "org.example.apexagent-ax." + UUID().uuidString
+        #expect(AccessibilityControlTool.locateApp(bundleId: absentBundle, appName: name) == nil)
+        #expect(AccessibilityControlTool.locateApp(bundleId: " ", appName: name) == nil)
+    }
+
+    @Test
+    @MainActor
+    func testAXExactRunningBundleMatchesActualPID() throws {
+        let active = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        let identifiers = active.compactMap(\.bundleIdentifier).filter { !$0.isEmpty }
+        let identifier = try #require(identifiers.first { id in
+            identifiers.filter { $0.caseInsensitiveCompare(id) == .orderedSame }.count == 1
+        })
+        let actual = try #require(active.first { $0.bundleIdentifier == identifier })
+        let unrelatedName = "Not the selected application"
+        #expect(AccessibilityControlTool.locateApp(bundleId: identifier.uppercased(), appName: unrelatedName)?.pid
+                == actual.processIdentifier)
+    }
+
+    @Test
+    @MainActor
+    func testAXListElementsRejectsAnExplicitAppRatherThanInspectingFrontmost() async throws {
+        let tool = AccessibilityControlTool(orchestrator: AgentOrchestrator())
+        let arguments = AccessibilityControlTool.Arguments(action: "list_elements", appName: "Example application")
+        let result = try await tool.call(arguments: arguments)
+        #expect(result == "ERROR: list_elements is frontmost-only. Use inspect_ui for an explicit app.")
     }
 
     @Test("AccessibilityControlTool inspect_ui respects node budget with deep tree cap")
