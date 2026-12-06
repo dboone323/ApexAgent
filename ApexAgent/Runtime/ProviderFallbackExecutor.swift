@@ -71,6 +71,13 @@ public final class ProviderFallbackExecutor {
             return .fallbackExhausted(errors: ["No provider candidates available"])
         }
 
+        let requiresScopedAccount = privateSpace || SpaceAccountToolBoundary.requiresScopedAccount
+        let accountToolPlan = SpaceAccountToolBoundary.toolPlan(
+            from: allowedTools, mode: toolCallingMode, requiresScopedAccount: requiresScopedAccount
+        )
+        let allowedTools = accountToolPlan.tools
+        let toolCallingMode = accountToolPlan.mode
+
         var attemptedErrors: [String] = []
         var previousProvider: ModelProvider?
 
@@ -145,21 +152,23 @@ public final class ProviderFallbackExecutor {
 
             let skillReceipt = activatedSkillBlock.isEmpty ? nil : RunTraceSkillReceipt(expectedBlock: activatedSkillBlock)
             do {
-                let capturedTokenCounts = try await RunTraceSkillReceipt.$current.withValue(skillReceipt) {
-                    try await engine.streamResponse(
-                        prompt: prompt,
-                        attachments: attachments,
-                        history: attemptHistory,
-                        instructions: attemptInstructions,
-                        toolCallingMode: toolCallingMode,
-                        onUpdate: { partial in
-                            accumulatedText = partial
-                            if !partial.hasPrefix("⚠️ The on-device model returned no output") || index == activeCandidates.count - 1 {
-                                onUpdate?(partial)
-                                onEvent?(.streamingDelta(requestId: requestId, delta: partial))
+                let capturedTokenCounts = try await SpaceAccountToolBoundary.$spaceOwned.withValue(requiresScopedAccount) {
+                    try await RunTraceSkillReceipt.$current.withValue(skillReceipt) {
+                        try await engine.streamResponse(
+                            prompt: prompt,
+                            attachments: attachments,
+                            history: attemptHistory,
+                            instructions: attemptInstructions,
+                            toolCallingMode: toolCallingMode,
+                            onUpdate: { partial in
+                                accumulatedText = partial
+                                if !partial.hasPrefix("⚠️ The on-device model returned no output") || index == activeCandidates.count - 1 {
+                                    onUpdate?(partial)
+                                    onEvent?(.streamingDelta(requestId: requestId, delta: partial))
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
 
                 let trimmed = accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
