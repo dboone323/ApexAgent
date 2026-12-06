@@ -12,6 +12,7 @@ struct ContentView: View {
     @State private var columnVisibility = NavigationSplitViewVisibility.all
     @State private var showSettings = false
     @State private var showDiagnostics = false
+    @State private var showBrowserWatch = false
     @State private var showVerification = false
     @State private var showsDeepLinkedSpace = false
     @AppStorage("apex.showActivityLog") private var showActivityLog = true
@@ -192,6 +193,15 @@ struct ContentView: View {
                 .accessibilityLabel("System diagnostics")
 
                 Button {
+                    showBrowserWatch = true
+                } label: {
+                    Image(systemName: "eye")
+                }
+                .help("Embedded Browser Watch")
+                .accessibilityIdentifier("browserWatchButton")
+                .accessibilityLabel("Browser Watch")
+
+                Button {
                     showVerification.toggle()
                 } label: {
                     Image(systemName: "checkmark.shield")
@@ -253,6 +263,10 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showDiagnostics) {
             DiagnosticsView()
+        }
+        .sheet(isPresented: $showBrowserWatch) {
+            let browser = BrowserManager.shared
+            BrowserWatchSheet(status: browser.watchStatus, pause: browser.pauseAutomation, resume: browser.resumeAutomation)
         }
         .sheet(isPresented: $showVerification) {
             if botManager.activeSession == nil, showsSelectedSpace,
@@ -334,6 +348,54 @@ struct ContentView: View {
         for index in offsets {
             let conversation = conversations[index]
             orchestrator.deleteConversation(conversation)
+        }
+    }
+}
+
+// MARK: - Embedded Browser Watch
+
+private struct BrowserWatchSheet: View {
+    let status: BrowserWatchStatus
+    let pause: () -> Void
+    let resume: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("Browser Watch", systemImage: "eye").font(.headline)
+            Text(phaseText)
+                .font(.title3)
+                .accessibilityIdentifier("browserWatchPhase")
+            Text("This local view shows status only. It does not show page content, URLs, screenshots, or credentials. It covers the embedded browser, not the separate public reader.")
+                .foregroundStyle(.secondary)
+            Text("Pausing stops embedded browser tool access and clears the loaded page. Closing this panel does not resume access.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                if status.phase == .paused {
+                    Button("Resume Browser Access", action: resume)
+                        .accessibilityIdentifier("browserWatchResume")
+                } else {
+                    Button("Pause Browser Access", action: pause)
+                        .accessibilityIdentifier("browserWatchPause")
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("browserWatchDone")
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    private var phaseText: String {
+        switch status.phase {
+        case .idle: "No page loaded"
+        case .loading: "Navigation in progress"
+        case .ready: "Navigation complete"
+        case .failed: "Navigation did not complete"
+        case .paused: "Browser access paused for privacy"
         }
     }
 }

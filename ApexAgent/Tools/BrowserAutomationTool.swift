@@ -1,6 +1,18 @@
 import Foundation
 import FoundationModels
+import Observation
 import WebKit
+
+/// A local, payload-free projection of the embedded browser. The Watch view
+/// cannot obtain the URL, title, DOM, screenshot, credentials, or web view.
+@Observable @MainActor
+final class BrowserWatchStatus {
+    enum Phase: Equatable {
+        case idle, loading, ready, failed, paused
+    }
+
+    fileprivate(set) var phase: Phase = .idle
+}
 
 // MARK: - Browser Manager (Main Actor bound)
 
@@ -23,7 +35,9 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     private var loadedDocumentHtml: String?
     private var loadedDocumentTitle: String?
 
+    let watchStatus = BrowserWatchStatus()
     private(set) var isAutomationPaused = false
+    private var watchNavigation: UInt64 = 0
     private var accessEpoch: UInt64 = 0
     nonisolated static let pausedMessage = "ERROR: Browser automation is paused for privacy."
     nonisolated static let privateResultReceipt = "Browser result omitted from logs for privacy."
@@ -41,6 +55,7 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     func pauseAutomation() {
         guard !isAutomationPaused else { return }
         isAutomationPaused = true
+        watchStatus.phase = .paused
         accessEpoch &+= 1
         cleanup()
     }
@@ -48,6 +63,7 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     func resumeAutomation() {
         guard isAutomationPaused else { return }
         isAutomationPaused = false
+        watchStatus.phase = .idle
         accessEpoch &+= 1
     }
 
@@ -70,6 +86,8 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
     
     func cleanup() {
+        watchNavigation &+= 1
+        if !isAutomationPaused { watchStatus.phase = .idle }
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.removeFromSuperview()
@@ -107,6 +125,9 @@ class BrowserManager: NSObject, WKNavigationDelegate {
 
         let finalUrlStr = safeURL.absoluteString
         let url = safeURL
+        watchNavigation &+= 1
+        let navigation = watchNavigation
+        watchStatus.phase = .loading
 
         if finalUrlStr.hasPrefix("data:text/html,") {
             let rawHtml = String(finalUrlStr.dropFirst("data:text/html,".count))
@@ -118,11 +139,13 @@ class BrowserManager: NSObject, WKNavigationDelegate {
                 title = String(html[startRange.upperBound..<endRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
             self.loadedDocumentTitle = title
+            watchStatus.phase = .ready
             return "✅ Successfully loaded page: '\(title)'"
         }
 
         initializeWebView()
         guard let webView = webView else {
+            watchStatus.phase = .failed
             throw NSError(domain: "BrowserManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "WebView not initialized"])
         }
         
@@ -146,10 +169,13 @@ class BrowserManager: NSObject, WKNavigationDelegate {
                 webView.load(URLRequest(url: url))
             }
             timer.cancel()
-            return canReturnResult(from: epoch) ? result : Self.pausedMessage
+            guard canReturnResult(from: epoch) else { return Self.pausedMessage }
+            if watchNavigation == navigation { watchStatus.phase = .ready }
+            return result
         } catch {
             timer.cancel()
             guard canReturnResult(from: epoch) else { return Self.pausedMessage }
+            if watchNavigation == navigation { watchStatus.phase = .failed }
             throw error
         }
     }

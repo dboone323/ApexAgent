@@ -163,6 +163,35 @@ struct RoadmapHardeningTests {
     }
 
     @Test @MainActor
+    func testBrowserWatchProjectionTracksNavigationAndLetsPrivacyRemainAuthoritative() async throws {
+        let browser = BrowserManager()
+        let watch = browser.watchStatus
+        let fileStore = browser.dataStore
+        let testPage = "data:text/html,%3Ctitle%3ESynthetic%20Title%3C%2Ftitle%3E%3Cp%3EHarmless%20fixture%3C%2Fp%3E"
+        #expect(watch.phase == .idle)
+        let receipt = try await browser.navigate(to: testPage)
+        #expect(receipt.contains("Synthetic Title"))
+        #expect(watch.phase == .ready)
+        #expect(!String(describing: watch.phase).contains("Synthetic Title"))
+
+        browser.pauseAutomation()
+        #expect(watch.phase == .paused)
+        #expect(browser.beginToolCall() == nil)
+        #expect(try await browser.navigate(to: testPage) == BrowserManager.pausedMessage)
+        #expect(watch.phase == .paused)
+        #expect(browser.dataStore === fileStore)
+
+        browser.resumeAutomation()
+        #expect(watch.phase == .idle)
+        #expect(browser.beginToolCall() != nil)
+        #expect(try await browser.scrapePage().contains("Browser has not been opened yet"))
+        _ = try await browser.navigate(to: testPage)
+        #expect(watch.phase == .ready)
+        browser.cleanup()
+        #expect(watch.phase == .idle)
+    }
+
+    @Test @MainActor
     func testBrowserToolDiscardsResultWhenPrivacyPauseOccursDuringRealLogging() async throws {
         let browser = BrowserManager()
         let orchestrator = AgentOrchestrator()

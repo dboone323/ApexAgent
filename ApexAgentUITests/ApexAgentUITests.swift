@@ -102,6 +102,55 @@ final class ApexAgentUITests: XCTestCase {
         XCTAssertTrue(isolated.descendants(matching: .any)["shortcutsInventoryCount"].firstMatch.exists)
     }
 
+    func testBrowserWatchShowsPrivacyPausePersistsWhenClosedUntilExplicitResume() throws {
+        continueAfterFailure = false
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-browser-watch-ui-\(UUID().uuidString)", isDirectory: true)
+        let workspace = home.appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let isolated = XCUIApplication()
+        isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolated.launchEnvironment["HOME"] = home.path
+        isolated.launchEnvironment["CFFIXED_USER_HOME"] = home.path
+        isolated.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolated.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        defer {
+            if testRun?.hasSucceeded == false {
+                UITestActivity.attachHierarchy(of: isolated, named: "BrowserWatch_Failure_UI_Hierarchy")
+            }
+            if isolated.state != .notRunning { isolated.terminate() }
+            try? FileManager.default.removeItem(at: home)
+        }
+        isolated.launch()
+        isolated.activate()
+        XCTAssertTrue(isolated.wait(for: .runningForeground, timeout: 10))
+
+        let watch = isolated.buttons["browserWatchButton"].firstMatch
+        XCTAssertTrue(watch.waitForExistence(timeout: 8))
+        let done = isolated.buttons["browserWatchDone"].firstMatch
+        let pause = isolated.buttons["browserWatchPause"].firstMatch
+        let resume = isolated.buttons["browserWatchResume"].firstMatch
+        func showsPhase(_ value: String) -> Bool {
+            isolated.staticTexts.matching(NSPredicate(
+                format: "identifier == %@ AND value == %@", "browserWatchPhase", value
+            )).firstMatch.waitForExistence(timeout: 5)
+        }
+        watch.click()
+        XCTAssertTrue(showsPhase("No page loaded"))
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        pause.click()
+        XCTAssertTrue(showsPhase("Browser access paused for privacy"))
+
+        done.click()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        watch.click()
+        XCTAssertTrue(showsPhase("Browser access paused for privacy"), "Closing Watch must not restore access")
+        XCTAssertTrue(resume.waitForExistence(timeout: 5))
+        resume.click()
+        XCTAssertTrue(showsPhase("No page loaded"), "Explicit resume must not restore the pre-pause page")
+        XCTAssertTrue(pause.exists)
+    }
+
     func testGitHubConnectorOpensForSyntheticSpaceWithOptInRequired() throws {
         continueAfterFailure = false
         let home = FileManager.default.temporaryDirectory
