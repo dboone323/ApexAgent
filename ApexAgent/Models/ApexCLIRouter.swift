@@ -7,6 +7,7 @@ import SwiftData
 public enum ApexCLIError: Error, LocalizedError, Sendable, Equatable {
     case missingOptionValue(flag: String)
     case emptyPrompt
+    case invalidSpaceLinkArguments
     case unknownSubcommand(String)
     case missingSubcommandArgument(subcommand: String, expected: String)
 
@@ -16,6 +17,8 @@ public enum ApexCLIError: Error, LocalizedError, Sendable, Equatable {
             return "Flag '\(flag)' requires a value."
         case .emptyPrompt:
             return "Usage: ApexAgent --cli [--allow-tools|--no-tools] <prompt>"
+        case .invalidSpaceLinkArguments:
+            return "Usage: ApexAgent [--json] space link <space-uuid>"
         case .unknownSubcommand(let sub):
             return "Unknown CLI subcommand '\(sub)'. Run 'ApexAgent --help' for usage."
         case .missingSubcommandArgument(let subcommand, let expected):
@@ -72,6 +75,7 @@ public enum ApexCLICommand: Sendable, Equatable {
     case approvals(subcommandArgs: [String], jsonOutput: Bool)
     case daemon
     case spaceCLI(subcommandArgs: [String])
+    case spaceLink(id: UUID, jsonOutput: Bool)
     case gateQueue(subcommandArgs: [String])
     case scheduler(subcommandArgs: [String])
     case longRun(subcommandArgs: [String])
@@ -220,6 +224,14 @@ public enum ApexCLIRouter {
 
         case "--space-cli", "space", "--space":
             let subArgs = Array(remaining.dropFirst())
+            if subArgs.first == "link" {
+                guard subArgs.count == 2,
+                      let id = UUID(uuidString: subArgs[1]),
+                      subArgs[1].lowercased() == id.uuidString.lowercased() else {
+                    throw ApexCLIError.invalidSpaceLinkArguments
+                }
+                return ParsedCLIInvocation(command: .spaceLink(id: id, jsonOutput: jsonOutput), jsonOutput: jsonOutput)
+            }
             return ParsedCLIInvocation(command: .spaceCLI(subcommandArgs: subArgs), providerOverride: providerOverride, modelOverride: modelOverride, jsonOutput: jsonOutput)
 
         case "memory-search", "--memory-search", "memory-get", "--memory-get", "memory", "memory-flush", "--memory-flush", "memory-consolidate", "--memory-consolidate":
@@ -527,6 +539,7 @@ public enum ApexCLIRouter {
                                   Run a single headless agent turn and exit
           --daemon                Start ApexGatewayServer on port 1337
           --space-cli [list|post] Manage collaborative Spaces from the terminal
+          space link <space-uuid>  Print a local Space link without opening it (supports --json)
           scheduler [action]      Scheduler trio: exact cron, heartbeat checklist passes, event triggers
           longrun [action]        Resumable long runs: checkpointed state, pause/resume, budgets
           goal [action]           Goal mode: persistent objective with progress ledger
@@ -740,6 +753,14 @@ public enum ApexCLIRouter {
 
         case .version:
             return ("ApexAgent \(appVersion)", 0)
+
+        case .spaceLink(let id, let jsonOutput):
+            let url = DeepLinkRouter.url(for: .space(id: id)).absoluteString
+            guard jsonOutput else { return (url, 0) }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            guard let data = try? encoder.encode(["spaceId": id.uuidString, "url": url]) else { return ("", 70) }
+            return (String(decoding: data, as: UTF8.self), 0)
 
         case .doctor(let jsonOutput):
             let report = runDoctor()

@@ -38,6 +38,10 @@ case .spaceCLI(let subArgs):
     await runSpaceCLIMode(subcommandArgs: subArgs)
     exit(0)
 
+case .spaceLink:
+    // The immediate renderer must finish without initializing the app or its Space store.
+    exit(70)
+
 case .gateQueue(let subArgs):
     let exitCode = await GateQueueCLI.run(arguments: subArgs)
     exit(exitCode)

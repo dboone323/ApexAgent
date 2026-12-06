@@ -59,6 +59,39 @@ struct ApexCLIRouterTests {
         }
     }
 
+    @Test("Space link renders an existing URL route without app initialization")
+    @MainActor
+    func generateSpaceLink() throws {
+        let id = try #require(UUID(uuidString: "8a4132da-c628-4135-b5f6-17cb89a95e2b"))
+        let expected = "apexagent://space/\(id.uuidString)"
+
+        for alias in ["space", "--space", "--space-cli"] {
+            let invocation = try ApexCLIRouter.parse(arguments: ["ApexAgent", alias, "link", id.uuidString.lowercased()])
+            #expect(invocation.command == .spaceLink(id: id, jsonOutput: false))
+            let result = try #require(ApexCLIRouter.renderImmediateSubcommand(invocation.command))
+            #expect(result.exitCode == 0)
+            #expect(result.output == expected)
+            let url = try #require(URL(string: result.output))
+            #expect(try DeepLinkRouter.parse(url).get() == .space(id: id))
+        }
+
+        let jsonInvocation = try ApexCLIRouter.parse(arguments: ["ApexAgent", "space", "link", id.uuidString, "--json"])
+        let result = try #require(ApexCLIRouter.renderImmediateSubcommand(jsonInvocation.command))
+        #expect(result.exitCode == 0)
+        let payload = try JSONDecoder().decode([String: String].self, from: Data(result.output.utf8))
+        #expect(payload == ["spaceId": id.uuidString, "url": expected])
+    }
+
+    @Test("Space link rejects missing, noncanonical, or extra arguments before handing off to Space CLI")
+    func rejectInvalidSpaceLink() {
+        let id = "8A4132DA-C628-4135-B5F6-17CB89A95E2B"
+        for args in [[], ["My Space"], [id + "/"], [id + "?x=y"], [id, "post"]] {
+            #expect(throws: ApexCLIError.invalidSpaceLinkArguments) {
+                try ApexCLIRouter.parse(arguments: ["ApexAgent", "space", "link"] + args)
+            }
+        }
+    }
+
     @Test("ApexCLIRouter.runDoctor executes all 12 real subsystem checks and formats text and JSON reports")
     func doctorRunsSubsystemChecksAndFormatsOutput() throws {
         let report = ApexCLIRouter.runDoctor()
