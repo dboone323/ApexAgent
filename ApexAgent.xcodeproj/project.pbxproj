@@ -219,6 +219,7 @@
 		409D8956AD7617A10AD14D56 /* TeamPlaybookTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7B056D8B3C53F610E89AF18 /* TeamPlaybookTests.swift */; };
 		40B3328EFB511FAFF2CF69AE /* SwiftSyntaxLintGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F861E6CEDA3A9E1132C9D09A /* SwiftSyntaxLintGateTests.swift */; };
 		410C948C8EEF39378FE972C7 /* SpaceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8CBDDD8539C304129ACCA2A /* SpaceModels.swift */; };
+		A234F9128C0B43E592B18010 /* WorkspaceReadProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A234F9128C0B43E592B18011 /* WorkspaceReadProjection.swift */; };
 		3BBBFA049E318CFD6BF3E707 /* SpaceTeamTemplate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D0E9B7CC919F08DCD9CE4CA /* SpaceTeamTemplate.swift */; };
 		41AC7DA38810DC69D3ADF0C9 /* BotSecurityRBACPermissionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C4A4E1752AB10B822ECA961 /* BotSecurityRBACPermissionTests.swift */; };
 		41B24D72179D5C3488DBC9A9 /* ResilientJSONStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C5B806F807932CD76502A9C /* ResilientJSONStoreTests.swift */; };
@@ -1651,6 +1652,7 @@
 		D7D3F487104803F2CBEBC28B /* PassToTheKGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PassToTheKGate.swift; sourceTree = "<group>"; };
 		D83DBAE17C5F514D3048C7A5 /* AnthropicLanguageModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnthropicLanguageModelTests.swift; sourceTree = "<group>"; };
 		D8CBDDD8539C304129ACCA2A /* SpaceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceModels.swift; sourceTree = "<group>"; };
+		A234F9128C0B43E592B18011 /* WorkspaceReadProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceReadProjection.swift; sourceTree = "<group>"; };
 		9D0E9B7CC919F08DCD9CE4CA /* SpaceTeamTemplate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceTeamTemplate.swift; sourceTree = "<group>"; };
 		D91C06E7F88679C5C794F2D6 /* BrowserAndDaemonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserAndDaemonTests.swift; sourceTree = "<group>"; };
 		D955F9053CBEA47C64833342 /* ContextCompactor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextCompactor.swift; sourceTree = "<group>"; };
@@ -2403,6 +2405,7 @@
 				84A100028400000000000002 /* SharedMemoryBlocksLiveVerifier.swift */,
 				1668DF819B6EAE39BAB00A5E /* SpaceModelMigrationGate.swift */,
 				D8CBDDD8539C304129ACCA2A /* SpaceModels.swift */,
+				A234F9128C0B43E592B18011 /* WorkspaceReadProjection.swift */,
 				9D0E9B7CC919F08DCD9CE4CA /* SpaceTeamTemplate.swift */,
 				6B8351E09D210269E8399EEB /* SpacePageLinker.swift */,
 				2E16B254EC6E7D544CB62A48 /* SpaceProposalAuditTrail.swift */,
@@ -3700,6 +3703,7 @@
 				83B100038300000000000003 /* SpaceMemoryViews.swift in Sources */,
 				2F4A18BEF0E5437105E10C70 /* SpaceModelMigrationGate.swift in Sources */,
 				410C948C8EEF39378FE972C7 /* SpaceModels.swift in Sources */,
+				A234F9128C0B43E592B18010 /* WorkspaceReadProjection.swift in Sources */,
 				3BBBFA049E318CFD6BF3E707 /* SpaceTeamTemplate.swift in Sources */,
 				98F222497A73BE75FFCE3796 /* SpacePageLinker.swift in Sources */,
 				90DBF8F050D09CD796200901 /* SpacePageTools.swift in Sources */,
