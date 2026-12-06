@@ -1597,6 +1597,8 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             return SpaceDesktopToolBoundary.unavailable
         }
 
+        let browserDiagnostics = name == BrowserToolTelemetry.toolName
+            ? BrowserToolTelemetry.summary(json: jsonArguments) : nil
         let effectiveAgentId: String = {
             if let identity = agentIdentity {
                 switch identity {
@@ -1618,7 +1620,11 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
                 code: 403,
                 userInfo: [NSLocalizedDescriptionKey: "Tool '\(name)' execution refused: Agent '\(effectiveAgentId)' is blocked by governance policy."]
             )
-            logToolEnd(name: name, result: "Denied: Agent '\(effectiveAgentId)' is blocked", status: .denied)
+            if let browserDiagnostics {
+                await recordBrowserDenial(arguments: browserDiagnostics, reason: "Denied by agent governance.")
+            } else {
+                logToolEnd(name: name, result: "Denied: Agent '\(effectiveAgentId)' is blocked", status: .denied)
+            }
             throw err
         }
 
@@ -1626,8 +1632,11 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             return SpaceAccountToolBoundary.unavailable
         }
 
-        let browserEpoch = name == "control_browser" ? BrowserManager.shared.beginToolCall() : nil
-        if name == "control_browser", browserEpoch == nil { return BrowserManager.pausedMessage }
+        let browserEpoch = browserDiagnostics == nil ? nil : BrowserManager.shared.beginToolCall()
+        if let browserDiagnostics, browserEpoch == nil {
+            await recordBrowserDenial(arguments: browserDiagnostics, reason: BrowserManager.pausedMessage)
+            return BrowserManager.pausedMessage
+        }
 
         // Mandatory confirmation gate (gap #5): ensures MLX/Ollama engines
         // — which call orchestrator.executeToolByName directly — are subject
@@ -1651,7 +1660,11 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
                     code: 403,
                     userInfo: [NSLocalizedDescriptionKey: "Tool '\(name)' denied by user confirmation."]
                 )
-                logToolEnd(name: name, result: "Denied by confirmation gate", status: .denied)
+                if let browserDiagnostics {
+                    await recordBrowserDenial(arguments: browserDiagnostics, reason: "Denied by confirmation gate.")
+                } else {
+                    logToolEnd(name: name, result: "Denied by confirmation gate", status: .denied)
+                }
                 throw err
             }
             userConfirmed = true
@@ -1683,9 +1696,10 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             let safeResult = publication?.valueIfCurrent(cleanResult) ?? cleanResult
             RunTraceManager.shared.recordToolCall(
                 toolName: name,
-                arguments: SecretRedactor.redact(text: jsonArguments),
+                arguments: browserDiagnostics ?? SecretRedactor.redact(text: jsonArguments),
                 result: publication?.receipt ?? safeResult,
-                status: safeResult.hasPrefix("ERROR:") && publication != nil ? "failed" : "success",
+                status: safeResult == BrowserManager.pausedMessage && publication != nil
+                    ? "denied" : (safeResult.hasPrefix("ERROR:") && publication != nil ? "failed" : "success"),
                 durationMs: ms
             )
             if name == "delegate_task" {
@@ -1701,7 +1715,7 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             let cleanError = SecretRedactor.redact(text: error.localizedDescription)
             RunTraceManager.shared.recordToolCall(
                 toolName: name,
-                arguments: SecretRedactor.redact(text: jsonArguments),
+                arguments: browserDiagnostics ?? SecretRedactor.redact(text: jsonArguments),
                 result: browserEpoch == nil ? cleanError : BrowserManager.privateResultReceipt,
                 status: "failed",
                 durationMs: ms
@@ -1813,6 +1827,19 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
 
     // MARK: - ToolEventLogger Conformance
 
+    // Denying before execution must not increment the execution call counter.
+    func recordBrowserDenial(arguments: String, reason: String) async {
+        let name = BrowserToolTelemetry.toolName
+        var event = ToolEvent(toolName: name, arguments: arguments)
+        event.result = reason
+        event.status = .denied
+        logToolEvent(event)
+        await AgentAuditLog.shared.record(toolName: name, arguments: arguments, status: "denied")
+        if !ToolTraceScope.isTraced {
+            RunTraceManager.shared.recordToolCall(toolName: name, arguments: arguments, result: reason, status: "denied")
+        }
+    }
+
     public func logToolStart(name: String, arguments: String) {
         activeTurnToolCallCount += 1
         let event = ToolEvent(toolName: name, arguments: arguments)
@@ -1910,8 +1937,16 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
         command: String? = nil,
         directory: String? = nil,
         allowlist: ApprovalAllowlist = .shared,
-        agentId: String = "supervisor"
+        agentId: String = "supervisor",
+        browserActionForDiagnostics: String? = nil
     ) async -> Bool {
+        let diagnosticArguments: String
+        if toolName == BrowserToolTelemetry.toolName {
+            diagnosticArguments = browserActionForDiagnostics.map { BrowserToolTelemetry.summary(action: $0) }
+                ?? BrowserToolTelemetry.summary(json: arguments)
+        } else {
+            diagnosticArguments = arguments
+        }
         let (extractedCmd, extractedDir) = Self.extractCommandAndDirectory(
             toolName: toolName,
             arguments: arguments,
@@ -1935,7 +1970,7 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
         if !govVerdict.allowed {
             await AgentAuditLog.shared.recordDecision(
                 toolName: toolName,
-                arguments: arguments,
+                arguments: diagnosticArguments,
                 approved: false,
                 source: .governanceBlock,
                 rule: govVerdict.riskCategory ?? "agent-blocked"
@@ -1984,7 +2019,7 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             let decisionSource: ApprovalVerdictSource = (autoReview.assessment.category == .allowlisted) ? .allowlist : .autoReview
             await AgentAuditLog.shared.recordDecision(
                 toolName: toolName,
-                arguments: arguments,
+                arguments: diagnosticArguments,
                 approved: true,
                 source: decisionSource,
                 rule: autoReview.assessment.category.rawValue
@@ -2024,7 +2059,7 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
         }
         if verdict.approve != nil && !govVerdict.requiresHumanApproval {
             await AgentAuditLog.shared.recordDecision(
-                toolName: toolName, arguments: arguments, approved: true,
+                toolName: toolName, arguments: diagnosticArguments, approved: true,
                 source: verdict.source, rule: verdict.rule)
             RunTraceManager.shared.recordApproval(
                 toolName: toolName,
@@ -2039,7 +2074,7 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             // the guard (or the absence of a grant on an unattended turn)
             // stood in the way.
             await AgentAuditLog.shared.recordDecision(
-                toolName: toolName, arguments: arguments, approved: false,
+                toolName: toolName, arguments: diagnosticArguments, approved: false,
                 source: verdict.source, rule: verdict.rule)
             RunTraceManager.shared.recordApproval(
                 toolName: toolName,
@@ -2055,7 +2090,7 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
                 allowlist.allow(command: extractedCmd, directory: extractedDir)
             }
             await AgentAuditLog.shared.recordDecision(
-                toolName: toolName, arguments: arguments, approved: approved,
+                toolName: toolName, arguments: diagnosticArguments, approved: approved,
                 source: .user, rule: nil)
             RunTraceManager.shared.recordApproval(
                 toolName: toolName,
@@ -2103,7 +2138,7 @@ public final class AgentOrchestrator: OrchestratorProvider, ToolEventLogger {
             }
         }
         await AgentAuditLog.shared.recordDecision(
-            toolName: toolName, arguments: arguments, approved: approved,
+            toolName: toolName, arguments: diagnosticArguments, approved: approved,
             source: .user, rule: nil)
         RunTraceManager.shared.recordApproval(
             toolName: toolName,
