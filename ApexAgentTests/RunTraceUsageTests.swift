@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 import Testing
 @testable import ApexAgentCore
 
@@ -514,6 +515,70 @@ struct CuratedSpaceKnowledgeTests {
                 provider: provider, local: "Local instructions", hosted: nil, curatedKnowledge: facts
             ).isEmpty)
         }
+    }
+
+    @Test @MainActor func nativeToolFreeSessionCarriesOnlyScopedFactsWithoutTools() throws {
+        let directory = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let alpha = UUID()
+        try Data("App timezone is Central.".utf8).write(to: directory.appendingPathComponent("app.txt"))
+        try Data("Alpha release codename is Juniper.".utf8).write(to: factURL(alpha, in: directory))
+        let orchestrator = AgentOrchestrator()
+        for (id, inAlpha) in [(alpha, true), (UUID(), false)] {
+            let knowledge = CuratedSpaceKnowledge.load(for: id, from: directory)
+            let engine = try #require(ModelRegistry.engine(
+                for: .appleOnDevice, customSessionCarriesInstructions: true,
+                curatedKnowledge: knowledge, orchestrator: orchestrator
+            ) as? NativeAppleEngine)
+            let session = engine.makeToolFreeSession()
+            let entries = Array(session.transcript)
+            #expect(entries.count == 1)
+            guard case .instructions(let instructions) = try #require(entries.first) else {
+                Issue.record("Tool-free session must contain a real Foundation Models instruction entry")
+                return
+            }
+            #expect(instructions.toolDefinitions.isEmpty)
+            let text = instructions.segments.compactMap { segment in
+                if case .text(let text) = segment { return text.content }
+                return nil
+            }.joined()
+            #expect(text.contains("App-wide fact: App timezone is Central."))
+            #expect(text.contains("Current Space fact: Alpha release codename is Juniper.") == inAlpha)
+        }
+        let hosted = try #require(ModelRegistry.engine(
+            for: .applePCC, curatedKnowledge: .load(for: alpha, from: directory), orchestrator: orchestrator
+        ) as? NativeAppleEngine)
+        #expect(hosted.curatedKnowledge.referenceBlock == nil)
+    }
+
+    @Test @MainActor func fmToolFreeProcessCarriesFactsAndDropsOrdinaryInstructions() throws {
+        let directory = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let alpha = UUID()
+        try Data("App timezone is Central.".utf8).write(to: directory.appendingPathComponent("app.txt"))
+        try Data("Alpha release codename is Juniper.".utf8).write(to: factURL(alpha, in: directory))
+        let orchestrator = AgentOrchestrator()
+        let scope = CuratedSpaceKnowledge.load(for: alpha, from: directory)
+        let engine = try #require(ModelRegistry.engine(
+            for: .fmCLI, curatedKnowledge: scope, orchestrator: orchestrator
+        ) as? FMCLIAgentEngine)
+        let ordinary = "Ordinary system instructions must not survive the tool-free branch."
+        let reference = try #require(scope.referenceBlock)
+        for (prompt, mode) in [
+            ("Without tools, what is our codename?", AgentToolCallingMode.auto),
+            ("Read the README and report the release codename.", AgentToolCallingMode.disabled)
+        ] {
+            let process = engine.makeProcess(
+                prompt: prompt, hasAttachments: false, instructions: ordinary, toolCallingMode: mode
+            )
+            #expect(process.executableURL?.path == "/usr/bin/fm")
+            #expect(process.arguments == ["respond", "--model", "system", "--no-stream", "--instructions", reference, prompt])
+        }
+        let unscoped = try #require(ModelRegistry.engine(for: .fmCLI, orchestrator: orchestrator) as? FMCLIAgentEngine)
+        let process = unscoped.makeProcess(
+            prompt: "Without tools, answer the question.", hasAttachments: false, instructions: ordinary, toolCallingMode: .auto
+        )
+        #expect(process.arguments == ["respond", "--model", "system", "--no-stream", "Without tools, answer the question."])
     }
 
     @Test func malformedOversizedAndLinkedFilesCannotBecomeFacts() throws {

@@ -59,6 +59,7 @@ public final class ProviderFallbackExecutor {
         onEvent: (@Sendable (RuntimeEvent) -> Void)? = nil,
         onUpdate: (@Sendable (String) -> Void)? = nil
     ) async -> RuntimeTerminalState {
+        let spaceKnowledge = privateSpace ? curatedKnowledge : .empty
         let eligible: [ProviderCandidate]
         if forceFreshOnDeviceSession {
             eligible = candidates.filter { $0.provider == .appleOnDevice }
@@ -94,7 +95,7 @@ public final class ProviderFallbackExecutor {
             let attemptHistory = Self.historyForAttempt(provider: candidate.provider, history: history)
             let attemptInstructions = Self.instructionsForAttempt(
                 provider: candidate.provider, local: instructions, hosted: hostedInstructions,
-                curatedKnowledge: privateSpace ? curatedKnowledge : .empty
+                curatedKnowledge: spaceKnowledge
             )
             let explicitNativeContext = candidate.provider == .appleOnDevice
                 && (forceFreshOnDeviceSession || privateSpace || (hostedInstructions != nil && attemptInstructions != hostedInstructions))
@@ -137,6 +138,7 @@ public final class ProviderFallbackExecutor {
                 bot: bot,
                 session: attemptSession,
                 customSessionCarriesInstructions: explicitNativeContext,
+                curatedKnowledge: spaceKnowledge,
                 allowedTools: allowedTools ?? [],
                 orchestrator: orchestrator
             )
