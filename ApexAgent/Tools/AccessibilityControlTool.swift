@@ -78,6 +78,9 @@ struct AccessibilityControlTool: Tool {
 
     func call(arguments: Arguments) async throws -> String {
         return try await executeWithLogging(arguments: arguments, orchestrator: orchestrator, riskDescription: "Controlling system user interface via Accessibility APIs") {
+            if arguments.action == "list_elements", arguments.bundleId != nil || arguments.appName != nil {
+                return "ERROR: list_elements is frontmost-only. Use inspect_ui for an explicit app."
+            }
             if !AXIsProcessTrusted() {
                 return "ERROR: Accessibility permissions are disabled. Please enable accessibility access for Apex Agent in System Settings > Privacy & Security > Accessibility."
             }
@@ -94,7 +97,7 @@ struct AccessibilityControlTool: Tool {
                     let depthLimit = min(max(arguments.maxDepth ?? 8, 1), 12)
                     let includeValues = arguments.includeValues ?? true
                     guard let target = Self.locateApp(bundleId: arguments.bundleId, appName: arguments.appName) else {
-                        return "❌ Could not locate a matching running application. Check 'appName' or 'bundleId'."
+                        return "❌ Could not locate an unambiguous running application. Nothing was inspected."
                     }
                     let appElement = AXUIElementCreateApplication(target.pid)
                     var lines: [String] = []
@@ -249,25 +252,38 @@ struct AccessibilityControlTool: Tool {
         return val as? [AXUIElement] ?? []
     }
 
-    private struct TargetApp {
+    struct TargetApp {
         let pid: pid_t
         let title: String
     }
 
-    private static func locateApp(bundleId: String?, appName: String?) -> TargetApp? {
-        let ws = NSWorkspace.shared
-        if let bid = bundleId?.lowercased(), !bid.isEmpty,
-           let app = ws.runningApplications.first(where: { $0.bundleIdentifier?.lowercased() == bid }) {
-            return TargetApp(pid: app.processIdentifier, title: app.localizedName ?? bid)
+    @MainActor
+    static func locateApp(bundleId: String?, appName: String?) -> TargetApp? {
+        let workspace = NSWorkspace.shared
+        let app: NSRunningApplication?
+        if let bundleId {
+            // The explicit bundle takes precedence even when invalid or not found.
+            app = uniqueApp(in: workspace.runningApplications, matching: bundleId, by: \.bundleIdentifier)
+        } else if let appName {
+            app = uniqueApp(in: workspace.runningApplications, matching: appName, by: \.localizedName)
+        } else {
+            // Inspect frontmost only when the caller did not select an application.
+            app = workspace.frontmostApplication
         }
-        if let name = appName?.lowercased(), !name.isEmpty,
-           let app = ws.runningApplications.first(where: { ($0.localizedName ?? "").lowercased() == name }) {
-            return TargetApp(pid: app.processIdentifier, title: app.localizedName ?? name)
+        guard let app, !app.isTerminated, app.processIdentifier > 0 else { return nil }
+        return TargetApp(pid: app.processIdentifier, title: app.localizedName ?? app.bundleIdentifier ?? "frontmost app")
+    }
+
+    private static func uniqueApp(
+        in apps: [NSRunningApplication], matching requested: String,
+        by field: KeyPath<NSRunningApplication, String?>
+    ) -> NSRunningApplication? {
+        let selector = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !selector.isEmpty else { return nil }
+        let matches = apps.filter {
+            !$0.isTerminated && $0[keyPath: field]?.caseInsensitiveCompare(selector) == .orderedSame
         }
-        if let frontmost = ws.frontmostApplication {
-            return TargetApp(pid: frontmost.processIdentifier, title: frontmost.localizedName ?? "frontmost app")
-        }
-        return nil
+        return matches.count == 1 ? matches.first : nil
     }
 
     private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {

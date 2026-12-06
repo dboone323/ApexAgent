@@ -40,6 +40,9 @@ struct MailAutomationTool: Tool {
     }
 
     func call(arguments: Arguments) async throws -> String {
+        if SpaceAccountToolBoundary.requiresScopedAccount {
+            return SpaceAccountToolBoundary.unavailable
+        }
         return try await executeWithLogging(arguments: arguments, orchestrator: orchestrator, riskDescription: "Reading/managing email via Mail.app") {
             let script: String
             let action = arguments.action.lowercased()

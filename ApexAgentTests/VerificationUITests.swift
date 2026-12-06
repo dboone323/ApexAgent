@@ -95,6 +95,78 @@ final class VerificationUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testLocalMeetingNotesImportsReadOnlyTranscriptWithBOMAndPreviewsActions() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("notes.TXT")
+        let transcript = "Release discussion.\r\n- Action: Review café signage.\r\nTODO: Confirm the date.\r\n"
+        let bytes = Data(("\u{FEFF}" + transcript).utf8)
+        try bytes.write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: file.path)
+        let imported = try await LocalMeetingNotes.importTranscript(from: file)
+        XCTAssertEqual(imported, transcript)
+        XCTAssertEqual(try LocalMeetingNotes.actionItems(in: imported), ["Review café signage.", "Confirm the date."])
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["notes.TXT"])
+
+        let handle = ViewHost.hostWithHandle(LocalMeetingNotesView())
+        defer { handle.window.close() }
+        XCTAssertTrue(handle.hosting.window === handle.window)
+        XCTAssertGreaterThanOrEqual(handle.hosting.fittingSize.width, 540)
+    }
+
+    func testLocalMeetingNotesRejectsInvalidAndOversizedTranscriptFiles() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("notes.txt")
+        let limit = LocalMeetingNotes.maximumBytes
+        let accepted = String(repeating: "é", count: limit / 2)
+        try Data(accepted.utf8).write(to: file)
+        let imported = try await LocalMeetingNotes.importTranscript(from: file)
+        XCTAssertEqual(imported, accepted)
+        let cases: [(Data, LocalMeetingNotes.ImportError)] = [
+            (Data(String(repeating: "é", count: limit / 2 + 1).utf8), .tooLong),
+            (Data([255]), .encoding),
+            (Data([65, 0, 66]), .encoding),
+            (Data("\u{FEFF} \n".utf8), .empty)
+        ]
+        for (bytes, expected) in cases {
+            try bytes.write(to: file)
+            do {
+                _ = try await LocalMeetingNotes.importTranscript(from: file)
+                XCTFail("Expected \(expected).")
+            } catch {
+                XCTAssertEqual(error as? LocalMeetingNotes.ImportError, expected)
+            }
+        }
+    }
+
+    func testLocalMeetingNotesRejectsNonregularAndNonLocalTranscriptSelections() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("notes.txt")
+        try Data("Action: Review".utf8).write(to: file)
+        let link = directory.appendingPathComponent("link.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        let folder = directory.appendingPathComponent("folder.txt")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let other = directory.appendingPathComponent("notes.md")
+        try Data("Action: Review".utf8).write(to: other)
+        let remote = try XCTUnwrap(URL(string: "https://example.invalid/notes.txt"))
+        for url in [link, folder, other, remote] {
+            do {
+                _ = try await LocalMeetingNotes.importTranscript(from: url)
+                XCTFail("Expected \(url.lastPathComponent) to be rejected.")
+            } catch {
+                XCTAssertEqual(error as? LocalMeetingNotes.ImportError, .unsupportedFile)
+            }
+        }
+    }
+
     func testTelegramIdentityUsesRealHTTPAndDecodesBotIdentity() async throws {
         let request = try TelegramIdentityCheck.request(for: "  0:test-fixture\n")
         let url = try XCTUnwrap(request.url)
