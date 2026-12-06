@@ -196,7 +196,8 @@ struct WebReaderToolTests {
         let readyPort = try await iterator.next()
         let port = try #require(readyPort)
         let reader = WebReaderTool(configuration: .init(
-            disallowPrivateIPs: false, detectPromptInjections: detect
+            disallowPrivateIPs: false, detectPromptInjections: detect,
+            allowedOrigins: ["http://127.0.0.1:\(port.rawValue)"]
         ))
         return try await reader.call(arguments: .init(
             url: "http://127.0.0.1:\(port.rawValue)/document", maxLength: maxLength
@@ -229,6 +230,91 @@ struct WebReaderToolTests {
         #expect(content.contains("[... Content truncated at 18 characters ...]"))
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func readerDeniesUnlistedInitialDestinationBeforeConnecting() async throws {
+        let fixture = try await ReaderOriginFixture.start { _ in .ok("Unexpected request") }
+        defer { fixture.stop() }
+        let reader = WebReaderTool(configuration: .init(disallowPrivateIPs: false, allowedOrigins: []))
+        let result = try await reader.call(arguments: .init(url: fixture.origin + "/document"))
+        #expect(result == "Security Error: Web reader destination is not allowlisted.")
+        #expect(fixture.requests.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func readerDeniesUnlistedRedirectDestinationBeforeConnecting() async throws {
+        let other = try await ReaderOriginFixture.start { _ in .ok("Unapproved destination") }
+        defer { other.stop() }
+        let source = try await ReaderOriginFixture.start { _ in .init(
+            status: "302 Found", headers: ["Location: " + other.origin + "/document"], body: ""
+        ) }
+        defer { source.stop() }
+        let reader = WebReaderTool(configuration: .init(disallowPrivateIPs: false, allowedOrigins: [source.origin]))
+        let result = try await reader.call(arguments: .init(url: source.origin + "/start"))
+        #expect(result == "Security Error: Web reader redirect was rejected.")
+        #expect(source.requests.count == 1)
+        #expect(other.requests.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func readerFollowsAllowedRedirectWithoutReplayingCookies() async throws {
+        let fixture = try await ReaderOriginFixture.start { request in
+            if request.hasPrefix("GET /start ") {
+                return .init(status: "302 Found", headers: [
+                    "Location: /document", "Set-Cookie: preview=synthetic; Path=/document"
+                ], body: "")
+            }
+            return .ok("Ordinary public text")
+        }
+        defer { fixture.stop() }
+        let reader = WebReaderTool(configuration: .init(disallowPrivateIPs: false, allowedOrigins: [fixture.origin]))
+        let result = try await reader.call(arguments: .init(url: fixture.origin + "/start"))
+        #expect(result == "Ordinary public text")
+        let requests = fixture.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.hasPrefix("GET /document ") == true)
+        #expect(!requests.contains { $0.lowercased().contains("\r\ncookie:") })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func readerDeclinesAuthenticationWithStoredSessionCredential() async throws {
+        let realm = "ReaderFixture-" + UUID().uuidString
+        let fixture = try await ReaderOriginFixture.start { _ in .init(
+            status: "401 Unauthorized", headers: ["WWW-Authenticate: Basic realm=\"\(realm)\""], body: ""
+        ) }
+        defer { fixture.stop() }
+        let url = try #require(URL(string: fixture.origin + "/document"))
+        let host = try #require(url.host)
+        let port = try #require(url.port)
+        let protectionSpace = URLProtectionSpace(
+            host: host, port: port, protocol: "http", realm: realm,
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic
+        )
+        let credential = URLCredential(user: "fixture-user", password: "fixture-only", persistence: .forSession)
+        let storage = URLCredentialStorage.shared
+        storage.setDefaultCredential(credential, for: protectionSpace)
+        defer { storage.remove(credential, for: protectionSpace) }
+        #expect(storage.defaultCredential(for: protectionSpace) == credential)
+
+        let reader = WebReaderTool(configuration: .init(disallowPrivateIPs: false, allowedOrigins: [fixture.origin]))
+        do {
+            let result = try await reader.call(arguments: .init(url: url.absoluteString))
+            #expect(result == "Error: Server returned HTTP status 401.")
+        } catch let error as URLError {
+            #expect([.cancelled, .userCancelledAuthentication, .userAuthenticationRequired].contains(error.code))
+        }
+        #expect(fixture.requests.count == 1)
+        #expect(!fixture.requests.contains { $0.lowercased().contains("\r\nauthorization:") })
+    }
+
+    @Test func readerDestinationPreferencesRoundTripAndRejectInvalidEntries() {
+        let entries = ["http://swift.example:8080", "https://swift.example"]
+        let text = WebReaderDestinationPreferences.editingText(for: entries)
+        #expect(text == "http://swift.example:8080\nhttps://swift.example")
+        #expect(WebReaderDestinationPreferences.validatedEntries(from: text) == entries)
+        #expect(WebReaderDestinationPreferences.validatedEntries(from: " \n ") == [])
+        #expect(WebReaderDestinationPreferences.validatedEntries(from: text + "\nhttps://swift.example/docs") == nil)
+    }
+
     @Test("formatWebReaderReportMarkdown produces structured markdown table")
     func testMarkdownFormatting() {
         let report = WebReaderAuditReport(
@@ -244,5 +330,102 @@ struct WebReaderToolTests {
         #expect(md.contains("### 🌐 Web Reader Security & Sanitization Audit"))
         #expect(md.contains("example.com/docs"))
         #expect(md.contains("`1500` chars"))
+    }
+}
+
+/// Real HTTP over an ephemeral loopback listener; records complete request
+/// headers before replying so the assertions check what reached the wire.
+private final class ReaderOriginFixture: @unchecked Sendable {
+    struct Response: Sendable {
+        let status: String
+        let headers: [String]
+        let body: String
+
+        static func ok(_ body: String) -> Self {
+            .init(status: "200 OK", headers: [], body: body)
+        }
+
+        var bytes: Data {
+            let fields = ["HTTP/1.1 " + status, "Content-Type: text/plain; charset=utf-8",
+                          "Content-Length: " + String(body.utf8.count), "Connection: close"] + headers
+            return Data((fields.joined(separator: "\r\n") + "\r\n\r\n" + body).utf8)
+        }
+    }
+
+    private let listener: NWListener
+    private let queue: DispatchQueue
+    private let receiveRequest: @Sendable (String) -> Response
+    // Queue-confined. Xcode's strict concurrency cannot infer DispatchQueue confinement.
+    private var received: [String] = []
+    let origin: String
+
+    private init(listener: NWListener, queue: DispatchQueue, port: NWEndpoint.Port,
+                 receiveRequest: @escaping @Sendable (String) -> Response) {
+        self.listener = listener
+        self.queue = queue
+        self.receiveRequest = receiveRequest
+        self.origin = "http://127.0.0.1:" + String(port.rawValue)
+    }
+
+    static func start(respond: @escaping @Sendable (String) -> Response) async throws -> ReaderOriginFixture {
+        let queue = DispatchQueue(label: "ApexAgentTests.ReaderOriginFixture")
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: params)
+        let ready = AsyncThrowingStream<ReaderOriginFixture, Error> { continuation in
+            listener.newConnectionHandler = { $0.cancel() }
+            listener.stateUpdateHandler = { [weak listener] state in
+                switch state {
+                case .ready:
+                    if let listener, let port = listener.port {
+                        let fixture = ReaderOriginFixture(listener: listener, queue: queue, port: port, receiveRequest: respond)
+                        listener.newConnectionHandler = { [weak fixture] connection in
+                            guard let fixture else { connection.cancel(); return }
+                            connection.start(queue: queue)
+                            fixture.receive(connection, buffer: Data())
+                        }
+                        continuation.yield(fixture)
+                    }
+                    continuation.finish()
+                case .failed(let error):
+                    continuation.finish(throwing: error)
+                case .cancelled:
+                    continuation.finish()
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        var iterator = ready.makeAsyncIterator()
+        do {
+            let fixture = try await iterator.next()
+            return try #require(fixture)
+        } catch {
+            listener.cancel()
+            throw error
+        }
+    }
+
+    var requests: [String] { queue.sync { received } }
+
+    func stop() { listener.cancel() }
+
+    private func receive(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [self] data, _, ended, error in
+            guard error == nil, let data else { connection.cancel(); return }
+            let all = buffer + data
+            let text = String(decoding: all, as: UTF8.self)
+            guard let end = text.range(of: "\r\n\r\n") else {
+                if ended || all.count > 16_384 { connection.cancel() }
+                else { receive(connection, buffer: all) }
+                return
+            }
+            let request = String(text[..<end.lowerBound])
+            received.append(request)
+            connection.send(content: receiveRequest(request).bytes, isComplete: true, completion: .contentProcessed { _ in
+                connection.cancel()
+            })
+        }
     }
 }

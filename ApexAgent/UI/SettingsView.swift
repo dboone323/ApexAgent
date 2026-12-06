@@ -134,6 +134,8 @@ struct SettingsView: View {
     @State private var ollamaHostURL: String = "http://localhost:11434"
     @State private var ollamaModel: String = "gemma4:12b"
     @State private var localInstructions: String = ""
+    @State private var publicReaderOrigins = ""
+    @State private var publicReaderOriginsStatus = ""
     @State private var showingResetConfirm = false
     @State private var showingQuickModeConfirm = false
     @State private var pendingQuickModeAction: (() -> Void)?
@@ -209,6 +211,7 @@ struct SettingsView: View {
                     tieringStrategySection
                     ollamaSection
                     safetySection
+                    publicWebReaderSection
                     voiceSection
                     containersSection
                     permissionsSection
@@ -261,6 +264,7 @@ struct SettingsView: View {
                  ollamaHostURL = UserDefaults.standard.string(forKey: "apex.ollamaHostURL") ?? "http://localhost:11434"
                  ollamaModel = UserDefaults.standard.string(forKey: "apex.ollamaModel") ?? "gemma4:12b"
                  localInstructions = orchestrator.agentInstructions
+                 publicReaderOrigins = WebReaderDestinationPreferences.editingText(for: WebReaderDestinationPreferences.entries)
                  orchestrator.multiAgentModeEnabled = multiAgentModeEnabled
                  startSandboxStatusPolling()
                  refreshDaemonStatus()
@@ -556,6 +560,30 @@ struct SettingsView: View {
                 .onChange(of: ollamaModel) {
                     UserDefaults.standard.set(ollamaModel, forKey: "apex.ollamaModel")
                 }
+        }
+    }
+
+    @ViewBuilder
+    private var publicWebReaderSection: some View {
+        Section("Public Web Reader") {
+            TextField("Allowed origins, one per line", text: $publicReaderOrigins, axis: .vertical)
+                .lineLimit(2...5)
+                .autocorrectionDisabled()
+            Text("Enter exact HTTP(S) origins, such as https://swift.org. No paths or sign-ins. An empty list blocks all requests.")
+                .font(AppTheme.Font.caption(11))
+                .foregroundStyle(AppTheme.Palette.textSecondary)
+            Button("Save Allowed Origins") {
+                if WebReaderDestinationPreferences.save(lines: publicReaderOrigins) {
+                    publicReaderOrigins = WebReaderDestinationPreferences.editingText(for: WebReaderDestinationPreferences.entries)
+                    publicReaderOriginsStatus = "Saved for new reader requests."
+                } else {
+                    publicReaderOriginsStatus = "Not saved. Each line must be an HTTP(S) origin without credentials, a path, a query, or a fragment."
+                }
+            }
+            if !publicReaderOriginsStatus.isEmpty {
+                Text(publicReaderOriginsStatus)
+                    .font(AppTheme.Font.caption(11))
+            }
         }
     }
 
