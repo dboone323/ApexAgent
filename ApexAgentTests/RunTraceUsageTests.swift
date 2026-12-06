@@ -449,3 +449,98 @@ struct RunTraceUsageTests {
     }
 
 }
+
+/// Exercises the on-disk store and the executor's real provider instruction boundary.
+struct CuratedSpaceKnowledgeTests {
+    private func testDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        return directory
+    }
+
+    private func factURL(_ id: UUID, in directory: URL) -> URL {
+        directory.appendingPathComponent("space-\(id.uuidString.lowercased()).txt")
+    }
+
+    @Test @MainActor func localAgentsShareFactsOnlyInTheirOwningSpace() throws {
+        let directory = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let alpha = SpaceModel(name: "Alpha")
+        let beta = SpaceModel(name: "Beta")
+        let planner = BotProfile(name: "Planner", title: "Planning", descriptionText: "Plan the rollout.")
+        let reviewer = BotProfile(name: "Reviewer", title: "Review", descriptionText: "Review the release.")
+        let global = "Our desk clock uses Central time."
+        let alphaOnly = "The Alpha codename is Juniper."
+        try Data((global + "\n").utf8).write(to: directory.appendingPathComponent("app.txt"), options: .atomic)
+        try Data(alphaOnly.utf8).write(to: factURL(alpha.id, in: directory), options: .atomic)
+
+        let turns: [(BotProfile, SpaceModel, ModelProvider, Bool)] = [
+            (planner, alpha, .appleOnDevice, true),
+            (reviewer, alpha, .appleOnDevice, true),
+            (planner, beta, .appleOnDevice, false),
+            (reviewer, beta, .fmCLI, false)
+        ]
+        for (bot, space, provider, sharesAlpha) in turns {
+            let facts = CuratedSpaceKnowledge.load(for: space.id, from: directory)
+            let instructions = ProviderFallbackExecutor.instructionsForAttempt(
+                provider: provider, local: bot.systemInstructions, hosted: bot.hostedSystemInstructions,
+                curatedKnowledge: facts
+            )
+            #expect(instructions.hasPrefix(bot.systemInstructions))
+            #expect(instructions.contains("App-wide fact: " + global))
+            #expect(instructions.contains("Current Space fact: " + alphaOnly) == sharesAlpha)
+        }
+        #expect(ProviderFallbackExecutor.instructionsForAttempt(
+            provider: .appleOnDevice, local: "Unscoped turn", hosted: nil
+        ) == "Unscoped turn")
+    }
+
+    @Test @MainActor func curatedFactsAreExcludedFromEveryOtherProvider() throws {
+        let directory = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let id = UUID()
+        try Data("Global fact".utf8).write(to: directory.appendingPathComponent("app.txt"))
+        try Data("Space fact".utf8).write(to: factURL(id, in: directory))
+        let facts = CuratedSpaceKnowledge.load(for: id, from: directory)
+        let reference = try #require(facts.referenceBlock)
+        #expect(reference.contains("Global fact"))
+        #expect(reference.contains("Space fact"))
+        for provider in ModelProvider.allCases where provider != .appleOnDevice && provider != .fmCLI {
+            #expect(ProviderFallbackExecutor.instructionsForAttempt(
+                provider: provider, local: "Local instructions", hosted: "Hosted persona", curatedKnowledge: facts
+            ) == "Hosted persona")
+            #expect(ProviderFallbackExecutor.instructionsForAttempt(
+                provider: provider, local: "Local instructions", hosted: nil, curatedKnowledge: facts
+            ).isEmpty)
+        }
+    }
+
+    @Test func malformedOversizedAndLinkedFilesCannotBecomeFacts() throws {
+        let directory = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let id = UUID()
+        let app = directory.appendingPathComponent("app.txt")
+        let space = factURL(id, in: directory)
+        try Data("Other Space fact".utf8).write(to: app)
+        try FileManager.default.createSymbolicLink(at: space, withDestinationURL: app)
+        #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock?.contains("Current Space fact") == false)
+        try FileManager.default.removeItem(at: space)
+        try FileManager.default.linkItem(at: app, to: space)
+        #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock == nil)
+        try FileManager.default.removeItem(at: space)
+
+        for rejected in [
+            Data(repeating: 0x41, count: CuratedSpaceKnowledge.maximumFactBytes + 1),
+            Data([0xc0, 0xaf]), Data(" ".utf8), Data("two\nlines".utf8), Data("ab\u{2028}cd".utf8)
+        ] {
+            try rejected.write(to: space, options: .atomic)
+            let block = try #require(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock)
+            #expect(!block.contains("Current Space fact"))
+        }
+        try Data("New single-line fact".utf8).write(to: space, options: .atomic)
+        #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock?.contains("New single-line fact") == true)
+        try FileManager.default.removeItem(at: space)
+        #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock?.contains("Current Space fact") == false)
+    }
+}
