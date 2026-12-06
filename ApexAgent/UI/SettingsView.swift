@@ -195,6 +195,41 @@ enum IsolationMode: String, CaseIterable, Identifiable {
     var id: String { self.rawValue }
 }
 
+private struct LocalMCPServerSettings: View {
+    @State private var running = false
+    @State private var status = "Not checked"
+
+    var body: some View {
+        Form {
+            Section("Public capabilities only") {
+                Text("A local MCP client can launch ApexAgent over standard input and output. This exposes only the public capability card, not Spaces, tasks, chats, files, or tools.")
+                if let path = Bundle.main.executableURL?.path {
+                    LabeledContent("Executable", value: path).textSelection(.enabled)
+                    LabeledContent("Argument", value: LocalMCPStdioServer.launchArgument).textSelection(.enabled)
+                    Button("Check Local Connection") {
+                        guard !running, let executable = Bundle.main.executableURL else { return }
+                        running = true
+                        status = "Checking local connection…"
+                        Task {
+                            let verified = await LocalMCPStdioServer.verifyConnection(executable: executable)
+                            status = verified ? "Local MCP connection verified" : "Local MCP connection failed"
+                            running = false
+                        }
+                    }
+                    .disabled(running)
+                    .accessibilityIdentifier("checkLocalMCPConnection")
+                }
+                Text(status).accessibilityIdentifier("localMCPConnectionStatus")
+                Text("The check launches and closes one local process. It never opens a network port.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Local MCP Server")
+    }
+}
+
 struct SettingsView: View {
     @Environment(AgentOrchestrator.self) private var orchestrator
     @Environment(\.dismiss) private var dismiss
@@ -297,6 +332,14 @@ struct SettingsView: View {
                             Label("Lifecycle Hooks", systemImage: "arrow.triangle.branch")
                         }
                         .accessibilityIdentifier("openLifecycleHooks")
+                    }
+                    Section("Local server") {
+                        NavigationLink {
+                            LocalMCPServerSettings()
+                        } label: {
+                            Label("Local MCP Server", systemImage: "terminal")
+                        }
+                        .accessibilityIdentifier("openLocalMCPServer")
                     }
                     modelConfigSection
                     reasoningSection

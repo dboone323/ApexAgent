@@ -4,6 +4,57 @@ import Testing
 
 @Suite("Batch 33 — Unified ApexAgent CLI Subcommand Router & Doctor Tests", .serialized)
 struct ApexCLIRouterTests {
+    @Test func localMCPExposesOnlyPublicMetadataOverActualStdioFrames() throws {
+        let invocation = try ApexCLIRouter.parse(arguments: ["ApexAgent", "--mcp-stdio"])
+        #expect(invocation.command == .localMCPServer)
+        #expect(throws: ApexCLIError.self) {
+            try ApexCLIRouter.parse(arguments: ["ApexAgent", "--mcp-stdio", "--daemon"])
+        }
+
+        let input = Pipe()
+        let output = Pipe()
+        let request = """
+        {"jsonrpc":"2.0","id":1,"method":"resources/list"}
+        {"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+        {"jsonrpc":"2.0","id":3,"method":"resources/list"}
+        {"jsonrpc":"2.0","method":"notifications/initialized"}
+        {"jsonrpc":"2.0","id":"list","method":"resources/list","params":{"_meta":{}}}
+        {"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"apexagent://public/capabilities"}}
+        {"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"file:///not-a-resource"}}
+        {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nonexistent"}}
+        {"jsonrpc":"2.0","id":true,"method":"ping"}
+        invalid-json
+        """ + "\n"
+        try input.fileHandleForWriting.write(contentsOf: Data(request.utf8))
+        try input.fileHandleForWriting.close()
+        try LocalMCPStdioServer.serve(input: input.fileHandleForReading, output: output.fileHandleForWriting)
+        try output.fileHandleForWriting.close()
+        let raw = output.fileHandleForReading.readDataToEndOfFile()
+        let frames = try raw.split(separator: 10).map { bytes in
+            try #require(JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any])
+        }
+        try #require(frames.count == 9)
+        #expect(frames.allSatisfy { $0["jsonrpc"] as? String == "2.0" })
+        let errorCodes = frames.compactMap { ($0["error"] as? [String: Any])?["code"] as? Int }
+        #expect(errorCodes == [-32000, -32000, -32002, -32601, -32600, -32700])
+        let initResult = try #require(frames[1]["result"] as? [String: Any])
+        #expect(initResult["protocolVersion"] as? String == "2024-11-05")
+        let capabilities = try #require(initResult["capabilities"] as? [String: Any])
+        #expect(Set(capabilities.keys) == ["resources"])
+        #expect(frames[3]["id"] as? String == "list")
+        let list = try #require(frames[3]["result"] as? [String: Any])
+        let resources = try #require(list["resources"] as? [[String: Any]])
+        #expect(resources.count == 1 && resources.first?["uri"] as? String == LocalMCPStdioServer.uri)
+        let read = try #require(frames[4]["result"] as? [String: Any])
+        let contents = try #require(read["contents"] as? [[String: Any]])
+        let text = try #require(contents.first?["text"] as? String)
+        let card = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        #expect(Set(card.keys) == ["privateWorkspaceAccess", "protocol", "readOnly", "resource", "server", "tools", "transport"])
+        #expect(card["readOnly"] as? Bool == true)
+        #expect(card["privateWorkspaceAccess"] as? Bool == false)
+        #expect(!String(decoding: raw, as: UTF8.self).contains("file:///"))
+    }
+
 
     @Test("Full CLI argument parsing matrix resolves commands, global flags, and structured errors")
     func cliArgumentParsingMatrix() throws {
