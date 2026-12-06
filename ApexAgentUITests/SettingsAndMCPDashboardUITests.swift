@@ -5,7 +5,7 @@ final class SettingsAndMCPDashboardUITests: XCTestCase {
 
     private var app: XCUIApplication!
 
-    private func launchFreshApp() {
+    private func launchFreshApp(isolatedHome: String? = nil) {
         continueAfterFailure = false
         if let app {
             app.terminate()
@@ -13,6 +13,13 @@ final class SettingsAndMCPDashboardUITests: XCTestCase {
         }
         let fresh = XCUIApplication()
         fresh.launchEnvironment["APEX_TEST_MODE"] = "1"
+        if let isolatedHome {
+            fresh.launchEnvironment["HOME"] = isolatedHome
+            fresh.launchEnvironment["CFFIXED_USER_HOME"] = isolatedHome
+            fresh.launchEnvironment["APEX_WORKSPACE"] = isolatedHome + "/workspace"
+            fresh.launchEnvironment["GH_CONFIG_DIR"] = isolatedHome + "/gh"
+            fresh.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        }
         app = fresh
         fresh.launch()
         fresh.activate()
@@ -24,6 +31,38 @@ final class SettingsAndMCPDashboardUITests: XCTestCase {
             app.terminate()
             _ = app.wait(for: .notRunning, timeout: 5)
         }
+    }
+
+    func testSettingsPluginsHubExposesExistingMCPConnectionAndSetup() throws {
+        let home = ProcessInfo.processInfo.environment["APEX_75_UI_HOME"]
+        let scratch = home.map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-plugins-ui-\(UUID().uuidString)", isDirectory: true)
+        for directory in ["Library/Preferences", "workspace", "gh"] {
+            try FileManager.default.createDirectory(at: scratch.appendingPathComponent(directory),
+                                                    withIntermediateDirectories: true)
+        }
+        defer {
+            if let app, app.state != .notRunning { app.terminate() }
+            if home == nil { try? FileManager.default.removeItem(at: scratch) }
+        }
+        launchFreshApp(isolatedHome: scratch.path)
+
+        let settings = app.buttons["settingsButton"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.click()
+
+        let entry = app.descendants(matching: .any)["openPluginsHub"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 8), "Settings should offer the Plugins hub")
+        entry.click()
+
+        let hub = app.descendants(matching: .any)["pluginsHub"].firstMatch
+        XCTAssertTrue(hub.waitForExistence(timeout: 8), "Plugins should open from Settings")
+        XCTAssertTrue(
+            hub.staticTexts["Filesystem MCP"].firstMatch.waitForExistence(timeout: 5),
+            "The existing default MCP connection should be visible without re-adding it"
+        )
+        XCTAssertTrue(hub.buttons["pluginConnectionHealth"].firstMatch.exists)
+        XCTAssertTrue(hub.textFields["pluginConnectionName"].firstMatch.exists)
     }
 
     func testDiagnosticsSheetSelfCheckLifecycle() throws {

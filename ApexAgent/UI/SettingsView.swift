@@ -137,10 +137,6 @@ struct SettingsView: View {
     @State private var showingResetConfirm = false
     @State private var showingQuickModeConfirm = false
     @State private var pendingQuickModeAction: (() -> Void)?
-    @State private var mcpManager = MCPManager.shared
-    @State private var newServerName = ""
-    @State private var newServerCommand = ""
-    @State private var newServerArgs = ""
     @State private var braveSaveTask: Task<Void, Never>?
     @State private var tavilySaveTask: Task<Void, Never>?
     @State private var geminiSaveTask: Task<Void, Never>?
@@ -203,6 +199,14 @@ struct SettingsView: View {
             ScrollViewReader { proxy in
                 Form {
                     accountAndWorkspaceSection
+                    Section("Integrations") {
+                        NavigationLink {
+                            PluginsHubView()
+                        } label: {
+                            Label("Plugins", systemImage: "puzzlepiece.extension")
+                        }
+                        .accessibilityIdentifier("openPluginsHub")
+                    }
                     modelConfigSection
                     reasoningSection
                     apiCredentialsSection
@@ -217,7 +221,7 @@ struct SettingsView: View {
                     a2aSection
                     cognitiveMemorySection
                     enterpriseSecuritySection
-                    mcpSection
+                    skillSettingsSections
                     routinesSection
                     daemonSection
                     proactivitySection
@@ -816,47 +820,12 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private var mcpSection: some View {
-        Section("Model Context Protocol (MCP) Servers") {
-            DynamicToolboxManagerSection()
-        }
-
+    private var skillSettingsSections: some View {
         SkillsSection()
             .id("skillsSection")
 
         Section("Workspace skill approvals") {
             WorkspaceSkillApprovalView(workspacePath: orchestrator.currentWorkspacePath)
-        }
-
-        Section("Add New MCP Server") {
-            VStack(alignment: .leading, spacing: AppTheme.Spacing.sm) {
-                Text("Add New MCP Server")
-                    .font(AppTheme.Font.headline(11))
-                    .bold()
-                TextField("Server Name (e.g. Postgres)", text: $newServerName)
-                    .accessibilityLabel("New Server Name")
-                TextField("Command (e.g. node, npx, python)", text: $newServerCommand)
-                    .autocorrectionDisabled()
-                    .accessibilityLabel("New Server Command")
-                TextField("Arguments (space-separated)", text: $newServerArgs)
-                    .autocorrectionDisabled()
-                    .accessibilityLabel("New Server Arguments")
-
-                Button("Add Server & Load Tools") {
-                    let args = newServerArgs.split(separator: " ").map { String($0) }
-                    let config = MCPServerConfig(name: newServerName, command: newServerCommand, arguments: args)
-                    mcpManager.addServer(config)
-
-                    newServerName = ""
-                    newServerCommand = ""
-                    newServerArgs = ""
-
-                    DynamicToolbox.shared.loadTools()
-                }
-                .disabled(newServerName.isEmpty || newServerCommand.isEmpty)
-                .buttonStyle(.bordered)
-                .padding(.top, AppTheme.Spacing.sm)
-            }
         }
     }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - DynamicToolboxManagerSection: registered MCP server list for Settings
+// MARK: - Plugins and existing MCP connections
 
 /// Lists the MCP servers registered with the shared `MCPManager` and exposes a
 /// per-server delete action. Removing a server also refreshes the dynamic tool
@@ -18,7 +18,7 @@ struct DynamicToolboxManagerSection: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(config.name)
                             .fontWeight(.medium)
-                        Text("\(config.command) \(config.arguments.joined(separator: " "))")
+                        Text("MCP")
                             .font(AppTheme.Font.mono(10))
                             .foregroundStyle(AppTheme.Palette.textSecondary)
                     }
@@ -40,8 +40,9 @@ struct DynamicToolboxManagerSection: View {
                 Button {
                     showDashboard = true
                 } label: {
-                    Label("MCP Dashboard", systemImage: "server.rack")
+                    Label("Connection Health", systemImage: "server.rack")
                 }
+                .accessibilityIdentifier("pluginConnectionHealth")
 
                 Button {
                     showRegistry = true
@@ -86,6 +87,60 @@ struct DynamicToolboxManagerSection: View {
                         .padding()
                 }
                 DynamicScriptEditorView()
+            }
+        }
+    }
+}
+
+/// One entry point for existing connections and the existing manual MCP setup.
+struct PluginsHubView: View {
+    @State private var mcpManager = MCPManager.shared
+    @State private var newServerName = ""
+    @State private var newServerCommand = ""
+    @State private var newServerArgs = ""
+
+    var body: some View {
+        Form {
+            Section("Connections") {
+                DynamicToolboxManagerSection()
+            }
+            addConnectionSection
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Plugins")
+        .accessibilityIdentifier("pluginsHub")
+    }
+
+    private var addConnectionSection: some View {
+        Section("Add a connection") {
+            VStack(alignment: .leading, spacing: AppTheme.Spacing.sm) {
+                Text("MCP command")
+                    .font(AppTheme.Font.headline(11))
+                    .bold()
+                TextField("Server Name (e.g. Postgres)", text: $newServerName)
+                    .accessibilityLabel("New Server Name")
+                    .accessibilityIdentifier("pluginConnectionName")
+                TextField("Command (e.g. node, npx, python)", text: $newServerCommand)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("New Server Command")
+                TextField("Arguments (space-separated)", text: $newServerArgs)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("New Server Arguments")
+
+                Button("Add Server & Load Tools") {
+                    let args = newServerArgs.split(separator: " ").map { String($0) }
+                    let config = MCPServerConfig(name: newServerName, command: newServerCommand, arguments: args)
+                    mcpManager.addServer(config)
+
+                    newServerName = ""
+                    newServerCommand = ""
+                    newServerArgs = ""
+
+                    DynamicToolbox.shared.loadTools()
+                }
+                .disabled(newServerName.isEmpty || newServerCommand.isEmpty)
+                .buttonStyle(.bordered)
+                .padding(.top, AppTheme.Spacing.sm)
             }
         }
     }
