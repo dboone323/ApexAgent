@@ -361,6 +361,13 @@ private struct SpaceChannelHeaderBar: View {
     let onAddMember: () -> Void
     let onNewChannel: () -> Void
     @State private var showGitHubConnector = false
+    @State private var showReviewerDefinitions = false
+
+    private var localTeammates: [SpaceParticipant] {
+        space.agentParticipants.filter {
+            $0.kind == .botProfile && $0.role == .agentTeammate && $0.botProfileId != nil
+        }
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -377,6 +384,17 @@ private struct SpaceChannelHeaderBar: View {
                     Text("#\(channel.name)")
                         .font(.system(size: 14, weight: .bold, design: .rounded))
                         .foregroundStyle(.primary)
+                    if !localTeammates.isEmpty {
+                        Button("Reviewer") { showReviewerDefinitions = true }
+                            .controlSize(.small)
+                            .help("Configure a local Reviewer for this Space")
+                            .accessibilityIdentifier("configureSpaceTeammate")
+                            .sheet(isPresented: $showReviewerDefinitions) {
+                                SpaceTeammatePickerSheet(
+                                    space: space, teammates: localTeammates, spaceManager: spaceManager
+                                )
+                            }
+                    }
                 }
                 if !channel.topic.isEmpty {
                     Text(channel.topic)
@@ -1476,6 +1494,117 @@ struct CreateSpaceChannelSheet: View {
         }
         .padding(20)
         .frame(width: 400)
+    }
+}
+
+private struct SpaceTeammatePickerSheet: View {
+    let space: SpaceModel
+    let teammates: [SpaceParticipant]
+    let spaceManager: SpaceManager
+    @State private var selectedID: UUID?
+
+    init(space: SpaceModel, teammates: [SpaceParticipant], spaceManager: SpaceManager) {
+        self.space = space
+        self.teammates = teammates
+        self.spaceManager = spaceManager
+        _selectedID = State(initialValue: teammates.first?.id)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Picker("Local teammate", selection: $selectedID) {
+                ForEach(teammates) { teammate in
+                    Text(teammate.displayName).tag(Optional(teammate.id))
+                }
+            }
+            .padding([.horizontal, .top], 20)
+            if let member = teammates.first(where: { $0.id == selectedID }) {
+                SpaceTeammateDefinitionSheet(space: space, participant: member, spaceManager: spaceManager)
+                    .id(member.id)
+            }
+        }
+    }
+}
+
+private struct SpaceTeammateDefinitionSheet: View {
+    let space: SpaceModel
+    let participant: SpaceParticipant
+    let spaceManager: SpaceManager
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var brief: String
+    @State private var readFiles: Bool
+    @State private var searchFiles: Bool
+    @State private var mayDraft: Bool
+    @State private var saveError: String?
+
+    init(space: SpaceModel, participant: SpaceParticipant, spaceManager: SpaceManager) {
+        self.space = space
+        self.participant = participant
+        self.spaceManager = spaceManager
+        let saved = participant.teammateDefinition
+        _brief = State(initialValue: saved?.brief ?? "")
+        _readFiles = State(initialValue: saved?.tools.contains(.readFile) ?? false)
+        _searchFiles = State(initialValue: saved?.tools.contains(.searchFiles) ?? false)
+        _mayDraft = State(initialValue: saved?.permission == .draftForReview)
+    }
+
+    private var definition: SpaceTeammateDefinition {
+        var tools: Set<SpaceTeammateDefinition.Tool> = []
+        if readFiles { tools.insert(.readFile) }
+        if searchFiles { tools.insert(.searchFiles) }
+        return .init(brief: brief, tools: tools, permission: mayDraft ? .draftForReview : .reviewOnly)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Reviewer in \(space.name)")
+                .font(.headline)
+                .accessibilityIdentifier("spaceTeammateDefinitionTitle")
+            Text("Local configuration for \(participant.displayName). Saving does not start work or grant tool access.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextField("Review brief", text: $brief)
+                .accessibilityIdentifier("spaceTeammateBrief")
+            GroupBox("Tools to request when execution is supported") {
+                VStack(alignment: .leading) {
+                    Toggle("Read files", isOn: $readFiles)
+                        .accessibilityIdentifier("spaceTeammateReadFiles")
+                    Toggle("Search files", isOn: $searchFiles)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            GroupBox("Reviewer permissions") {
+                VStack(alignment: .leading) {
+                    Toggle("Allow drafting proposals for human review", isOn: $mayDraft)
+                        .accessibilityIdentifier("spaceTeammateMayDraft")
+                    Text("Never grants write, dispatch, or network access.")
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let saveError {
+                Text(saveError).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save Definition") {
+                    do {
+                        try spaceManager.saveTeammateDefinition(definition, for: participant.id, in: space)
+                        dismiss()
+                    } catch {
+                        saveError = error.localizedDescription
+                    }
+                }
+                .disabled(!definition.isValid)
+                .accessibilityIdentifier("spaceTeammateSave")
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
     }
 }
 

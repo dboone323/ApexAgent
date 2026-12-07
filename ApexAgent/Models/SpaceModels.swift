@@ -123,6 +123,33 @@ public enum SpaceProposalState: String, Codable, CaseIterable, Sendable {
     case modified = "modified"
 }
 
+/// Local role configuration only. It is not a runtime tool grant or a work queue.
+struct SpaceTeammateDefinition: Codable, Equatable, Sendable {
+    enum Role: String, Codable, Sendable { case reviewer }
+    enum Tool: String, Codable, CaseIterable, Sendable {
+        case readFile = "read_file"
+        case searchFiles = "file_search"
+    }
+    enum Permission: String, Codable, Sendable {
+        case reviewOnly
+        case draftForReview
+    }
+
+    let role: Role
+    let brief: String
+    let tools: [Tool]
+    let permission: Permission
+
+    init(brief: String, tools: Set<Tool>, permission: Permission) {
+        self.role = .reviewer
+        self.brief = brief.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.tools = Tool.allCases.filter { tools.contains($0) }
+        self.permission = permission
+    }
+
+    var isValid: Bool { !brief.isEmpty && brief.count <= 2_000 }
+}
+
 // MARK: - SwiftData Models
 
 @Model
@@ -252,6 +279,8 @@ public final class SpaceParticipant {
     public var presenceStateRaw: String
     public var botProfileId: UUID?
     public var a2aEndpointURL: String?
+    // Optional for existing memberships. Only the local roster editor writes it.
+    var teammateDefinitionData: Data?
     public var joinedAt: Date
 
     public var space: SpaceModel?
@@ -296,6 +325,14 @@ public final class SpaceParticipant {
     public var presenceState: SpacePresenceState {
         get { SpacePresenceState(rawValue: presenceStateRaw) ?? .online }
         set { presenceStateRaw = newValue.rawValue }
+    }
+
+    var teammateDefinition: SpaceTeammateDefinition? {
+        guard kind == .botProfile, role == .agentTeammate, botProfileId != nil,
+              let teammateDefinitionData,
+              let stored = try? JSONDecoder().decode(SpaceTeammateDefinition.self, from: teammateDefinitionData),
+              stored.isValid else { return nil }
+        return stored
     }
 
     public static func normalizeHandle(_ raw: String) -> String {
