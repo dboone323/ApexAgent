@@ -123,6 +123,8 @@ public final class SpaceManager {
     }
 
     /// Turn request queue for concurrent channel messages (`channelId -> [QueuedChannelTurn]`).
+    @ObservationIgnored private var processingTeammateReviews = false
+    @ObservationIgnored private var teammateReviewNeedsAnotherPass = false
     private var channelTurnQueues: [UUID: [QueuedChannelTurn]] = [:]
 
     init(orchestrator: AgentOrchestrator? = nil, botManager: BotManager? = nil) {
@@ -526,6 +528,111 @@ public final class SpaceManager {
             try context.save()
         } catch {
             participant.teammateDefinitionData = previous
+            throw error
+        }
+    }
+
+    enum TeammateLinkReviewError: LocalizedError {
+        case unavailable, pending, inputTooLarge
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: "Select a page and a configured local Reviewer in your Space."
+            case .pending: "This Reviewer already has a queued check."
+            case .inputTooLarge: "The page or Space page list is too large for this local check."
+            }
+        }
+    }
+
+    /// Owner opt-in. The durable queue contains only identifiers, never page text.
+    func queueTeammateLinkReview(pageID: UUID, memberID: UUID, in space: SpaceModel) throws {
+        guard activeSpace === space, let human = activeHumanSender,
+              human.kind == .humanLocal, human.role == .owner,
+              let member = linkReviewer(memberID: memberID, in: space), let profile = member.botProfileId,
+              let page = space.pages.first(where: { $0.id == pageID && $0.space === space }) else {
+            throw TeammateLinkReviewError.unavailable
+        }
+        guard member.teammateLinkReview?.phase != .queued else { throw TeammateLinkReviewError.pending }
+        guard page.markdownBody.utf8.count <= 65_536, space.pages.count <= 256 else {
+            throw TeammateLinkReviewError.inputTooLarge
+        }
+        try saveLinkReview(.init(id: UUID(), spaceID: space.id, memberID: member.id, profileID: profile,
+                                 pageID: page.id, pageVersion: page.updatedAt), on: member)
+    }
+
+    /// Resumes checkpointed, explicitly requested reviews when the app is open.
+    /// The only background work is deterministic, off-main parsing of one local
+    /// page. No tools, shared edits, external calls, or user data outside this Space.
+    func resumeTeammateLinkReviews() async {
+        if processingTeammateReviews {
+            teammateReviewNeedsAnotherPass = true
+            return
+        }
+        processingTeammateReviews = true
+        defer { processingTeammateReviews = false }
+        repeat {
+            teammateReviewNeedsAnotherPass = false
+            for space in spaces {
+                for member in space.participants {
+                    if Task.isCancelled { return }
+                    guard linkReviewer(memberID: member.id, in: space) === member,
+                          let claim = member.teammateLinkReview, claim.phase == .queued else { continue }
+                    do {
+                        try await completeLinkReview(claim, space: space, member: member)
+                    } catch {
+                        AppLog.error(.space, "Local Reviewer report could not be saved.")
+                    }
+                }
+            }
+        } while teammateReviewNeedsAnotherPass
+    }
+
+    private func completeLinkReview(_ claim: SpaceTeammateLinkReview, space: SpaceModel,
+                                    member: SpaceParticipant) async throws {
+        var report = claim
+        guard let page = space.pages.first(where: { $0.id == claim.pageID && $0.space === space }),
+              page.updatedAt == claim.pageVersion, page.markdownBody.utf8.count <= 65_536,
+              space.pages.count <= 256 else {
+            report.phase = .inputChanged
+            try saveLinkReview(report, on: member)
+            return
+        }
+        let title = page.title, body = page.markdownBody
+        let titles = Set(space.pages.lazy.filter { $0.space === space }.map(\.title))
+        let counts = await Task.detached(priority: .utility) {
+            let links = SpacePageLinker.extractLinks(from: body, sourceTitle: title)
+            return (links.count, links.lazy.filter { !titles.contains($0.targetPageTitle) }.count)
+        }.value
+        guard !Task.isCancelled, linkReviewer(memberID: claim.memberID, in: space) === member,
+              member.teammateLinkReview == claim else { return }
+        let currentTitles = Set(space.pages.lazy.filter { $0.space === space }.map(\.title))
+        if space.pages.contains(where: { $0 === page }), page.space === space,
+           page.updatedAt == claim.pageVersion, page.markdownBody == body, currentTitles == titles {
+            report.phase = .completed
+            report.linkCount = counts.0
+            report.missingCount = counts.1
+        } else {
+            report.phase = .inputChanged
+        }
+        try saveLinkReview(report, on: member)
+    }
+
+    private func linkReviewer(memberID: UUID, in space: SpaceModel) -> SpaceParticipant? {
+        guard let context = modelContext, space.modelContext === context, !space.isDeleted,
+              let member = space.participants.first(where: { $0.id == memberID }),
+              member.modelContext === context, !member.isDeleted, member.space === space,
+              member.teammateDefinition?.role == .reviewer else { return nil }
+        return member
+    }
+
+    private func saveLinkReview(_ report: SpaceTeammateLinkReview, on member: SpaceParticipant) throws {
+        guard let context = modelContext else { throw TeammateLinkReviewError.unavailable }
+        let encoded = try JSONEncoder().encode(report)
+        let previous = member.teammateLinkReviewData
+        member.teammateLinkReviewData = encoded
+        do { try context.save() }
+        catch {
+            member.teammateLinkReviewData = previous
             throw error
         }
     }

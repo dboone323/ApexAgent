@@ -150,6 +150,26 @@ struct SpaceTeammateDefinition: Codable, Equatable, Sendable {
     var isValid: Bool { !brief.isEmpty && brief.count <= 2_000 }
 }
 
+/// One owner-requested local review checkpoint. Not a model memory store.
+struct SpaceTeammateLinkReview: Codable, Equatable, Sendable {
+    enum Phase: String, Codable, Sendable { case queued, completed, inputChanged }
+    let id: UUID
+    let spaceID: UUID
+    let memberID: UUID
+    let profileID: UUID
+    let pageID: UUID
+    let pageVersion: Date
+    var phase: Phase = .queued
+    var linkCount: Int?
+    var missingCount: Int?
+
+    func phase(for selectedPage: SpacePage?) -> Phase? {
+        guard let selectedPage, selectedPage.space?.id == spaceID, selectedPage.id == pageID else { return nil }
+        if phase == .completed, selectedPage.updatedAt != pageVersion { return nil }
+        return phase
+    }
+}
+
 // MARK: - SwiftData Models
 
 @Model
@@ -281,6 +301,7 @@ public final class SpaceParticipant {
     public var a2aEndpointURL: String?
     // Optional for existing memberships. Only the local roster editor writes it.
     var teammateDefinitionData: Data?
+    var teammateLinkReviewData: Data?
     public var joinedAt: Date
 
     public var space: SpaceModel?
@@ -333,6 +354,14 @@ public final class SpaceParticipant {
               let stored = try? JSONDecoder().decode(SpaceTeammateDefinition.self, from: teammateDefinitionData),
               stored.isValid else { return nil }
         return stored
+    }
+
+    var teammateLinkReview: SpaceTeammateLinkReview? {
+        guard teammateDefinition != nil, let data = teammateLinkReviewData,
+              let review = try? JSONDecoder().decode(SpaceTeammateLinkReview.self, from: data),
+              let space, review.spaceID == space.id, review.memberID == id,
+              review.profileID == botProfileId else { return nil }
+        return review
     }
 
     public static func normalizeHandle(_ raw: String) -> String {

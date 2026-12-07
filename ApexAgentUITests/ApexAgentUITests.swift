@@ -569,6 +569,93 @@ final class ApexAgentUITests: XCTestCase {
         XCTAssertTrue(brief.waitForNonExistence(timeout: 5))
     }
 
+    func testSpaceReviewerQueuesAndReportsRealPageLinkCheck() throws {
+        continueAfterFailure = false
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-reviewer-ui-\(UUID().uuidString)", isDirectory: true)
+        let workspace = home.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let isolated = XCUIApplication()
+        // AppKit can restore a stale scene even with HOME redirected. Use a
+        // fresh window session for this isolated test process only.
+        isolated.launchArguments += ["-ApplePersistenceIgnoreState", "YES"]
+        isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolated.launchEnvironment["HOME"] = home.path
+        isolated.launchEnvironment["CFFIXED_USER_HOME"] = home.path
+        isolated.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolated.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        defer {
+            if testRun?.hasSucceeded == false {
+                UITestActivity.attachHierarchy(of: isolated, named: "SpaceReviewer_Failure_UI_Hierarchy")
+            }
+            if isolated.state != .notRunning { isolated.terminate() }
+            try? FileManager.default.removeItem(at: home)
+        }
+
+        isolated.launch()
+        isolated.activate()
+        XCTAssertTrue(isolated.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(isolated.windows.firstMatch.waitForExistence(timeout: 8),
+                      "Launching Apex Agent must present its main workspace window.")
+        let create = isolated.buttons["createSpaceSidebarButton"]
+        XCTAssertTrue(create.waitForExistence(timeout: 8))
+        create.click()
+        let name = isolated.textFields["Space Name (e.g. Core Platform, Product Launch)"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText("Reviewer Link Fixture")
+        isolated.buttons["Create Space"].click()
+
+        let pages = isolated.buttons["spacePagesDrawerButton"].firstMatch
+        XCTAssertTrue(pages.waitForExistence(timeout: 8))
+        pages.click()
+        // The freshly created synthetic Space already has a real charter.
+        // Select that page as the fixture; this test is not a New Page test.
+        let fixtureTitle = "Workspace Charter & Shared Context"
+        let fixturePage = isolated.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "spacePagePill_", fixtureTitle)
+        ).firstMatch
+        XCTAssertTrue(fixturePage.waitForExistence(timeout: 5))
+        fixturePage.click()
+        let editor = isolated.textViews["spaceSharedPageBody"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.click()
+        editor.typeKey("a", modifierFlags: .command)
+        editor.typeText("[[Missing fixture page]]")
+        XCTAssertTrue((editor.value as? String)?.contains("[[Missing fixture page]]") == true)
+
+        let configure = isolated.buttons.matching(identifier: "configureSpaceTeammate").firstMatch
+        XCTAssertTrue(configure.waitForExistence(timeout: 8))
+        configure.click()
+        let brief = isolated.textFields["spaceTeammateBrief"]
+        let save = isolated.buttons["spaceTeammateSave"]
+        let read = isolated.descendants(matching: .any)["spaceTeammateReadFiles"].firstMatch
+        let draft = isolated.descendants(matching: .any)["spaceTeammateMayDraft"].firstMatch
+        XCTAssertTrue(brief.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        brief.click()
+        brief.typeText("Review synthetic notes")
+        read.click()
+        draft.click()
+        XCTAssertTrue(save.isEnabled)
+        save.click()
+        XCTAssertTrue(brief.waitForNonExistence(timeout: 5))
+
+        configure.click()
+        XCTAssertTrue(brief.waitForExistence(timeout: 5))
+        let selectedPage = isolated.staticTexts["spaceReviewerSelectedPage"].firstMatch
+        XCTAssertTrue(selectedPage.waitForExistence(timeout: 5))
+        XCTAssertEqual(selectedPage.value as? String, "Page: \(fixtureTitle)")
+        let queue = isolated.buttons["spaceReviewerQueueLinkReview"].firstMatch
+        XCTAssertTrue(queue.isEnabled)
+        queue.click()
+        let report = isolated.staticTexts["spaceReviewerLinkReport"].firstMatch
+        XCTAssertTrue(report.waitForExistence(timeout: 8))
+        XCTAssertEqual(report.value as? String, "Checked 1 links; 1 missing targets.")
+        isolated.buttons["Cancel"].click()
+        XCTAssertTrue(report.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor func testTerminalPanelToggles() throws {
         launchFreshApp()
         let terminal = app.buttons["toggleTerminalButton"].firstMatch

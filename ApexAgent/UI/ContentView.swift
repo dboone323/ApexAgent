@@ -299,6 +299,7 @@ struct ContentView: View {
             spaceManager.botManager = botManager
             spaceManager.modelContext = modelContext
             spaceManager.loadSpacesFromDisk()
+            Task { await spaceManager.resumeTeammateLinkReviews() }
             navigateToPendingSpace()
         }
         .onReceive(NotificationCenter.default.publisher(for: .showDiagnosticsSheet)) { _ in
