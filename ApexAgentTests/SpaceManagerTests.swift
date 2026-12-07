@@ -382,6 +382,75 @@ final class SpaceManagerTests: XCTestCase {
         }
     }
 
+    func testLocalReviewerResumesDiskCheckpointWithoutReadingAnotherSpacesPageCatalog() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let config = ModelConfiguration(schema: schema, url: folder.appendingPathComponent("review.store"))
+        let firstID = UUID(), otherID = UUID(), profile = UUID()
+        let sample = "[[Local target]] and [[Only in Other Space]]"
+        var checkpointID: UUID?
+
+        do {
+            let container = try ModelContainer(for: schema, configurations: [config])
+            let manager = SpaceManager()
+            manager.modelContext = container.mainContext
+            let first = SpaceModel(id: firstID, name: "First Fixture", workspacePath: folder.path)
+            let other = SpaceModel(id: otherID, name: "Other Fixture", workspacePath: folder.path)
+            container.mainContext.insert(first)
+            container.mainContext.insert(other)
+            manager.spaces = [first, other]
+            manager.activeSpaceId = firstID
+            let reviewer = SpaceParticipant(displayName: "Fixture Reviewer", kind: .botProfile,
+                                            role: .agentTeammate, botProfileId: profile)
+            let otherReviewer = SpaceParticipant(displayName: "Same Profile", kind: .botProfile,
+                                                 role: .agentTeammate, botProfileId: profile)
+            let owner = SpaceParticipant(displayName: "Owner", kind: .humanLocal, role: .owner)
+            first.participants = [owner, reviewer]
+            other.participants = [otherReviewer]
+            let brief = SpaceTeammateDefinition(brief: "Check local links", tools: [], permission: .reviewOnly)
+            try manager.saveTeammateDefinition(brief, for: reviewer.id, in: first)
+            try manager.saveTeammateDefinition(brief, for: otherReviewer.id, in: other)
+            let source = manager.createPage(in: first, title: "Source", markdownBody: sample)
+            _ = manager.createPage(in: first, title: "Local target", markdownBody: "fixture")
+            let foreign = manager.createPage(in: other, title: "Only in Other Space", markdownBody: "fixture")
+            XCTAssertThrowsError(try manager.queueTeammateLinkReview(pageID: foreign.id, memberID: reviewer.id, in: first))
+            XCTAssertThrowsError(try manager.queueTeammateLinkReview(pageID: source.id, memberID: otherReviewer.id, in: first))
+            try manager.queueTeammateLinkReview(pageID: source.id, memberID: reviewer.id, in: first)
+            let checkpoint = try XCTUnwrap(reviewer.teammateLinkReview)
+            checkpointID = checkpoint.id
+            XCTAssertEqual(checkpoint.phase, .queued)
+            XCTAssertNil(checkpoint.linkCount)
+            XCTAssertThrowsError(try manager.queueTeammateLinkReview(pageID: source.id, memberID: reviewer.id, in: first))
+            XCTAssertNil(otherReviewer.teammateLinkReview)
+        }
+
+        do {
+            let reopened = try ModelContainer(for: schema, configurations: [config])
+            let manager = SpaceManager()
+            manager.modelContext = reopened.mainContext
+            manager.spaces = try reopened.mainContext.fetch(FetchDescriptor<SpaceModel>())
+            await manager.resumeTeammateLinkReviews()
+            await manager.resumeTeammateLinkReviews()
+        }
+
+        let result = try ModelContainer(for: schema, configurations: [config])
+        let spaces = try result.mainContext.fetch(FetchDescriptor<SpaceModel>())
+        let first = try XCTUnwrap(spaces.first { $0.id == firstID })
+        let other = try XCTUnwrap(spaces.first { $0.id == otherID })
+        let receipt = try XCTUnwrap(first.agentParticipants.first?.teammateLinkReview)
+        XCTAssertEqual(receipt.id, checkpointID)
+        XCTAssertEqual(receipt.spaceID, firstID)
+        XCTAssertEqual(receipt.profileID, profile)
+        XCTAssertEqual(receipt.phase, .completed)
+        XCTAssertEqual(receipt.linkCount, 2)
+        XCTAssertEqual(receipt.missingCount, 1)
+        XCTAssertEqual(first.pages.first { $0.id == receipt.pageID }?.markdownBody, sample)
+        XCTAssertNil(other.agentParticipants.first?.teammateLinkReview)
+    }
+
     func testSpaceTeammateDefinitionRejectsOtherMembershipAndInvalidBrief() throws {
         let container = try makeInMemoryContainer()
         let context = container.mainContext

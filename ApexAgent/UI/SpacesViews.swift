@@ -1295,6 +1295,7 @@ private struct SpaceInspectorDrawer: View {
                             set: { spaceManager.updatePage(page, markdownBody: $0, editorName: spaceManager.activeHumanSender?.displayName ?? "User") }
                         )
                     )
+                    .accessibilityIdentifier("spaceSharedPageBody")
                     .font(.system(size: 12.5, design: .monospaced))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(6)
@@ -1583,6 +1584,39 @@ private struct SpaceTeammateDefinitionSheet: View {
                         .font(.caption)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if participant.teammateDefinition != nil {
+                GroupBox("Local page link review") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(spaceManager.activePage.map { "Page: \($0.title)" } ?? "Select a page in the Pages drawer.")
+                            .accessibilityIdentifier("spaceReviewerSelectedPage")
+                        Button("Queue Page Link Review") {
+                            guard let page = spaceManager.activePage, page.space === space else { return }
+                            do {
+                                try spaceManager.queueTeammateLinkReview(
+                                    pageID: page.id, memberID: participant.id, in: space
+                                )
+                                saveError = nil
+                                Task { await spaceManager.resumeTeammateLinkReviews() }
+                            } catch {
+                                saveError = error.localizedDescription
+                            }
+                        }
+                        .disabled(spaceManager.activePage?.space !== space || participant.teammateLinkReview?.phase == .queued)
+                        .accessibilityIdentifier("spaceReviewerQueueLinkReview")
+                        if let review = participant.teammateLinkReview {
+                            switch review.phase {
+                            case .queued:
+                                Text("Review queued").accessibilityIdentifier("spaceReviewerQueued")
+                            case .completed:
+                                Text("Checked \(review.linkCount ?? 0) links; \(review.missingCount ?? 0) missing targets.")
+                                    .accessibilityIdentifier("spaceReviewerLinkReport")
+                            case .inputChanged:
+                                Text("Page changed. Queue a new review.").accessibilityIdentifier("spaceReviewerInputChanged")
+                            }
+                        }
+                    }
+                }
             }
             if let saveError {
                 Text(saveError).foregroundStyle(.red)
