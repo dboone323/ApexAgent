@@ -418,6 +418,7 @@
 		858877614A6B2235468A0AC7 /* TraceBusEventStreamTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B47774CBBD2EE0A1C7038EFC /* TraceBusEventStreamTests.swift */; };
 		85A9398E0D08012CC1CF84B1 /* BotLayerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DEDDBD7431861E10DF03751 /* BotLayerTests.swift */; };
 		85FE176D6BD3E4CB9C84A96A /* ApexCLIRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED6FBB2219D0DD0F92D9E8A4 /* ApexCLIRouter.swift */; };
+		EA75286E6E8EE6BA4E993EC5 /* LocalMCPStdioServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6988FF49A900B4A6B426BE3 /* LocalMCPStdioServer.swift */; };
 		86412444E87D9788ACE92CCB /* BotManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 841BF98525C48FBFF94FC600 /* BotManager.swift */; };
 		872B5AEB64877E43F388F42D /* NetworkDiagnosticsTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBAAB188A7C66445669B5F3A /* NetworkDiagnosticsTool.swift */; };
 		87CF9ABA8109264E8A411ED3 /* RoutineRecorderVisionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61D91B61983A2299518F08FB /* RoutineRecorderVisionTests.swift */; };
@@ -1715,6 +1716,7 @@
 		EC6F91C40428542C96214A99 /* sandboxctl */ = {isa = PBXFileReference; includeInIndex = 0; path = sandboxctl; sourceTree = BUILT_PRODUCTS_DIR; };
 		ECDCA0165D88BBE48B8032D2 /* SpeculativeExecutionAuditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeculativeExecutionAuditorTests.swift; sourceTree = "<group>"; };
 		ED6FBB2219D0DD0F92D9E8A4 /* ApexCLIRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApexCLIRouter.swift; sourceTree = "<group>"; };
+		C6988FF49A900B4A6B426BE3 /* LocalMCPStdioServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMCPStdioServer.swift; sourceTree = "<group>"; };
 		ED747E3CBF4111855553A91F /* WatchPathsTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchPathsTool.swift; sourceTree = "<group>"; };
 		EDCED248E4E3C16ED62265E5 /* CrashReportPackager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashReportPackager.swift; sourceTree = "<group>"; };
 		EDF3EA5EA19B9E8380047A46 /* VisualPerceptionAuditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualPerceptionAuditorTests.swift; sourceTree = "<group>"; };
@@ -2284,6 +2286,7 @@
 				C6994694E8F990C544A512C9 /* AnthropicLanguageModel.swift */,
 				0E9A6662B136F6C287C7DD40 /* ApexAgentPersonalContext.swift */,
 				ED6FBB2219D0DD0F92D9E8A4 /* ApexCLIRouter.swift */,
+				C6988FF49A900B4A6B426BE3 /* LocalMCPStdioServer.swift */,
 				E07DD0FD9023AAEF95AFCBDE /* ApexGatewayClient.swift */,
 				A5C56D68129B871DE2B9A38F /* ApexGatewayServer.swift */,
 				CFFB0BDDB798A848472C6015 /* AppLogger.swift */,
@@ -3386,6 +3389,7 @@
 				142343E83DEBF4BB4502D187 /* ApexAgentApp.swift in Sources */,
 				1795691F53BD7C89AF018818 /* ApexAgentPersonalContext.swift in Sources */,
 				85FE176D6BD3E4CB9C84A96A /* ApexCLIRouter.swift in Sources */,
+				EA75286E6E8EE6BA4E993EC5 /* LocalMCPStdioServer.swift in Sources */,
 				BDC8D48503CA372F0E96DF86 /* ApexGatewayClient.swift in Sources */,
 				5D7B6959811F9DDC71220917 /* ApexGatewayServer.swift in Sources */,
 				E6293617096EB82046D583DC /* AppCard.swift in Sources */,

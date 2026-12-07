@@ -74,6 +74,7 @@ public enum ApexCLICommand: Sendable, Equatable {
     case agentGovernanceVerify(jsonOutput: Bool)
     case approvals(subcommandArgs: [String], jsonOutput: Bool)
     case daemon
+    case localMCPServer
     case spaceCLI(subcommandArgs: [String])
     case spaceLink(id: UUID, jsonOutput: Bool)
     case gateQueue(subcommandArgs: [String])
@@ -218,6 +219,12 @@ public enum ApexCLIRouter {
 
         case "diagnostics", "--diagnostics":
             return ParsedCLIInvocation(command: .diagnostics(jsonOutput: jsonOutput), providerOverride: providerOverride, modelOverride: modelOverride, jsonOutput: jsonOutput)
+
+        case "--mcp-stdio":
+            guard remaining.count == 1, providerOverride == nil, modelOverride == nil, !jsonOutput else {
+                throw ApexCLIError.unknownSubcommand("expected only --mcp-stdio")
+            }
+            return ParsedCLIInvocation(command: .localMCPServer)
 
         case "--daemon":
             return ParsedCLIInvocation(command: .daemon, providerOverride: providerOverride, modelOverride: modelOverride, jsonOutput: jsonOutput)
@@ -532,6 +539,7 @@ public enum ApexCLIRouter {
           skills list             List discovered skills from the local SkillCatalog
           skills validate         Validate all skill manifests in the local SkillCatalog
           skills show <id>        Show skill metadata and load full content on demand
+          --mcp-stdio            Serve public capability metadata over local MCP stdio only
           skills run <id> [args]  Invoke a progressive skill (filesystem or MCP-served)
           skills verify           Run live verification of issue #88 agent skills support
           reviewer-verify         Verify reviewer/critic agent artifact verification before done (G3)

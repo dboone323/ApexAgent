@@ -30,6 +30,15 @@ if let immediate = ApexCLIRouter.renderImmediateSubcommand(invocation.command) {
 }
 
 switch invocation.command {
+case .localMCPServer:
+    do {
+        try LocalMCPStdioServer.serve()
+        exit(0)
+    } catch {
+        fputs("Local MCP transport closed.\n", stderr)
+        exit(74)
+    }
+
 case .daemon:
     await runDaemonMode()
     exit(0)
