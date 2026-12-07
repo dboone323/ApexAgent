@@ -162,6 +162,12 @@ struct SpaceTeammateLinkReview: Codable, Equatable, Sendable {
     var phase: Phase = .queued
     var linkCount: Int?
     var missingCount: Int?
+
+    func phase(for selectedPage: SpacePage?) -> Phase? {
+        guard let selectedPage, selectedPage.space?.id == spaceID, selectedPage.id == pageID else { return nil }
+        if phase == .completed, selectedPage.updatedAt != pageVersion { return nil }
+        return phase
+    }
 }
 
 // MARK: - SwiftData Models

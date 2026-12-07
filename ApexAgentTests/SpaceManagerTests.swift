@@ -447,8 +447,27 @@ final class SpaceManagerTests: XCTestCase {
         XCTAssertEqual(receipt.phase, .completed)
         XCTAssertEqual(receipt.linkCount, 2)
         XCTAssertEqual(receipt.missingCount, 1)
-        XCTAssertEqual(first.pages.first { $0.id == receipt.pageID }?.markdownBody, sample)
+        let reviewedPage = try XCTUnwrap(first.pages.first { $0.id == receipt.pageID })
+        XCTAssertEqual(reviewedPage.markdownBody, sample)
         XCTAssertNil(other.agentParticipants.first?.teammateLinkReview)
+
+        let manager = SpaceManager()
+        manager.modelContext = result.mainContext
+        manager.spaces = spaces
+        manager.activeSpaceId = firstID
+        manager.activePageId = reviewedPage.id
+        XCTAssertEqual(receipt.phase(for: manager.activePage), .completed)
+
+        let differentPage = try XCTUnwrap(first.pages.first { $0.id != reviewedPage.id })
+        differentPage.updatedAt = receipt.pageVersion
+        manager.activePageId = differentPage.id
+        XCTAssertEqual(manager.activePage?.id, differentPage.id)
+        XCTAssertNil(receipt.phase(for: manager.activePage), "Matching timestamps cannot substitute for matching page IDs.")
+
+        manager.activePageId = reviewedPage.id
+        XCTAssertEqual(receipt.phase(for: manager.activePage), .completed)
+        reviewedPage.updatedAt = receipt.pageVersion.addingTimeInterval(1)
+        XCTAssertNil(receipt.phase(for: manager.activePage), "A newer version of the reviewed page requires a new review.")
     }
 
     func testSpaceTeammateDefinitionRejectsOtherMembershipAndInvalidBrief() throws {

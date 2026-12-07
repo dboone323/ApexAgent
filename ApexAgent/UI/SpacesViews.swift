@@ -1604,8 +1604,9 @@ private struct SpaceTeammateDefinitionSheet: View {
                         }
                         .disabled(spaceManager.activePage?.space !== space || participant.teammateLinkReview?.phase == .queued)
                         .accessibilityIdentifier("spaceReviewerQueueLinkReview")
-                        if let review = participant.teammateLinkReview {
-                            switch review.phase {
+                        if let review = participant.teammateLinkReview,
+                           let phase = review.phase(for: spaceManager.activePage) {
+                            switch phase {
                             case .queued:
                                 Text("Review queued").accessibilityIdentifier("spaceReviewerQueued")
                             case .completed:
