@@ -19,6 +19,51 @@ final class ApexAgentUITests: XCTestCase {
 
     private var app: XCUIApplication!
 
+    func testLifecycleHooksAreOffUntilOwnerSelectsARule() throws {
+        continueAfterFailure = false
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-lifecycle-hooks-ui-\(UUID().uuidString)", isDirectory: true)
+        let workspace = home.appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let isolated = XCUIApplication()
+        isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolated.launchEnvironment["HOME"] = home.path
+        isolated.launchEnvironment["CFFIXED_USER_HOME"] = home.path
+        isolated.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolated.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        defer {
+            if testRun?.hasSucceeded == false {
+                UITestActivity.attachHierarchy(of: isolated, named: "LifecycleHooks_Failure_UI_Hierarchy")
+            }
+            if isolated.state != .notRunning { isolated.terminate() }
+            try? FileManager.default.removeItem(at: home)
+        }
+        isolated.launch()
+        isolated.activate()
+        XCTAssertTrue(isolated.wait(for: .runningForeground, timeout: 10))
+        let settings = isolated.buttons["settingsButton"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.click()
+        let hooks = isolated.descendants(matching: .any)["openLifecycleHooks"].firstMatch
+        XCTAssertTrue(hooks.waitForExistence(timeout: 8))
+        hooks.click()
+
+        func hasMode(_ value: String) -> Bool {
+            isolated.staticTexts.matching(NSPredicate(
+                format: "identifier == %@ AND value == %@", "lifecycleHookMode", value
+            )).firstMatch.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(hasMode("Off"))
+        let failures = isolated.buttons["lifecycleHookFailures"].firstMatch
+        XCTAssertTrue(failures.waitForExistence(timeout: 5))
+        failures.click()
+        XCTAssertTrue(hasMode("Failures only"))
+        let off = isolated.buttons["lifecycleHookOff"].firstMatch
+        XCTAssertTrue(off.exists)
+        off.click()
+        XCTAssertTrue(hasMode("Off"))
+    }
+
     func testGitHubConnectorOpensForSyntheticSpaceWithOptInRequired() throws {
         continueAfterFailure = false
         let home = FileManager.default.temporaryDirectory
