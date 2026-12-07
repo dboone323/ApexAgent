@@ -8,6 +8,7 @@
 import Testing
 import Foundation
 import Network
+import WebKit
 @testable import ApexAgentCore
 
 @Suite("Batch 105 — WebReaderTool, HTML Sanitizer & SSRF Guard Tests")
@@ -315,6 +316,110 @@ struct WebReaderToolTests {
         #expect(WebReaderDestinationPreferences.validatedEntries(from: text + "\nhttps://swift.example/docs") == nil)
     }
 
+    // Drives real WKWebView navigation delegates while only serving synthetic
+    // content from memory. No network access or browser URL policy is relaxed.
+    @MainActor
+    private final class WatchNavigationFixture: NSObject, WKURLSchemeHandler {
+        static let scheme = "apex-watch-fixture"
+        private var pending: [String: any WKURLSchemeTask] = [:]
+
+        func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+            guard let url = urlSchemeTask.request.url else {
+                urlSchemeTask.didFailWithError(URLError(.badURL))
+                return
+            }
+            switch url.path {
+            case "/start":
+                respond(urlSchemeTask, at: url, html: #"<title>First local page</title><a id="next" href="/clicked">Next</a>"#)
+            case "/clicked", "/unavailable":
+                pending[url.path] = urlSchemeTask
+            default:
+                urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
+            }
+        }
+
+        func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+            guard let path = urlSchemeTask.request.url?.path, let held = pending[path],
+                  held as AnyObject === urlSchemeTask as AnyObject else { return }
+            pending.removeValue(forKey: path)
+        }
+
+        func waitForRequest(_ path: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(7)
+            while pending[path] == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(pending[path] != nil)
+        }
+
+        func finishClick() throws {
+            let request = pending.removeValue(forKey: "/clicked")
+            let task = try #require(request)
+            let url = try #require(task.request.url)
+            respond(task, at: url, html: "<title>Second local page</title>")
+        }
+
+        func failScriptNavigation() throws {
+            let request = pending.removeValue(forKey: "/unavailable")
+            let task = try #require(request)
+            task.didFailWithError(URLError(.cannotLoadFromNetwork))
+        }
+
+        private func respond(_ task: any WKURLSchemeTask, at url: URL, html: String) {
+            let data = Data(html.utf8)
+            task.didReceive(URLResponse(url: url, mimeType: "text/html", expectedContentLength: data.count,
+                                        textEncodingName: "utf-8"))
+            task.didReceive(data)
+            task.didFinish()
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func browserWatchTracksRealClickAndScriptNavigations() async throws {
+        let fixture = WatchNavigationFixture()
+        var fixtureView: WKWebView?
+        let browser = BrowserManager { frame, config in
+            config.setURLSchemeHandler(fixture, forURLScheme: WatchNavigationFixture.scheme)
+            let view = WKWebView(frame: frame, configuration: config)
+            fixtureView = view
+            return view
+        }
+        browser.configureDataStore(.nonPersistent())
+        defer { browser.cleanup() }
+
+        browser.initializeWebView()
+        let view = try #require(fixtureView)
+        let url = try #require(URL(string: "\(WatchNavigationFixture.scheme)://fixture/start"))
+        try #require(view.load(URLRequest(url: url)) != nil)
+        try await requirePhase(.ready, from: browser)
+
+        _ = try await browser.clickElement(selector: "#next")
+        try await fixture.waitForRequest("/clicked")
+        try await requirePhase(.loading, from: browser)
+        try fixture.finishClick()
+        try await requirePhase(.ready, from: browser)
+
+        _ = try await browser.evaluateScript("window.location.href = '/unavailable';")
+        try await fixture.waitForRequest("/unavailable")
+        try await requirePhase(.loading, from: browser)
+        try fixture.failScriptNavigation()
+        try await requirePhase(.failed, from: browser)
+        browser.pauseAutomation()
+        #expect(browser.watchStatus.phase == .paused)
+        #expect(try await browser.clickElement(selector: "#next") == BrowserManager.pausedMessage)
+        browser.resumeAutomation()
+        #expect(browser.watchStatus.phase == .idle)
+    }
+
+    @MainActor
+    private func requirePhase(_ expected: BrowserWatchStatus.Phase, from browser: BrowserManager) async throws {
+        let deadline = ContinuousClock.now + .seconds(7)
+        while browser.watchStatus.phase != expected && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(browser.watchStatus.phase == expected)
+    }
+
     @Test("formatWebReaderReportMarkdown produces structured markdown table")
     func testMarkdownFormatting() {
         let report = WebReaderAuditReport(
@@ -340,13 +445,16 @@ final class ReaderOriginFixture: @unchecked Sendable {
         let status: String
         let headers: [String]
         let body: String
+        var contentType = "text/plain; charset=utf-8"
+        var closeWithoutResponse = false
 
         static func ok(_ body: String) -> Self {
             .init(status: "200 OK", headers: [], body: body)
         }
 
         var bytes: Data {
-            let fields = ["HTTP/1.1 " + status, "Content-Type: text/plain; charset=utf-8",
+            if closeWithoutResponse { return Data() }
+            let fields = ["HTTP/1.1 " + status, "Content-Type: " + contentType,
                           "Content-Length: " + String(body.utf8.count), "Connection: close"] + headers
             return Data((fields.joined(separator: "\r\n") + "\r\n\r\n" + body).utf8)
         }

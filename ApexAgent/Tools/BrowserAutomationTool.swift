@@ -28,6 +28,15 @@ class BrowserManager: NSObject, WKNavigationDelegate {
         return config
     }()
     
+    private let makeWebView: @MainActor (CGRect, WKWebViewConfiguration) -> WKWebView
+
+    init(makeWebView: @escaping @MainActor (CGRect, WKWebViewConfiguration) -> WKWebView = {
+        WKWebView(frame: $0, configuration: $1)
+    }) {
+        self.makeWebView = makeWebView
+        super.init()
+    }
+
     var isPersistent: Bool { webViewConfig.websiteDataStore.isPersistent }
     var dataStore: WKWebsiteDataStore { webViewConfig.websiteDataStore }
     
@@ -37,7 +46,9 @@ class BrowserManager: NSObject, WKNavigationDelegate {
 
     let watchStatus = BrowserWatchStatus()
     private(set) var isAutomationPaused = false
-    private var watchNavigation: UInt64 = 0
+    private var watchedNavigation: WKNavigation?
+    private var requestedNavigation: WKNavigation?
+    private var requestID: UUID?
     private var accessEpoch: UInt64 = 0
     nonisolated static let pausedMessage = "ERROR: Browser automation is paused for privacy."
     nonisolated static let privateResultReceipt = "Browser result omitted from logs for privacy."
@@ -86,7 +97,9 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
     
     func cleanup() {
-        watchNavigation &+= 1
+        watchedNavigation = nil
+        requestedNavigation = nil
+        requestID = nil
         if !isAutomationPaused { watchStatus.phase = .idle }
         webView?.stopLoading()
         webView?.navigationDelegate = nil
@@ -104,7 +117,7 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     
     func initializeWebView() {
         if webView == nil {
-            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: webViewConfig)
+            let wv = makeWebView(CGRect(x: 0, y: 0, width: 1280, height: 800), webViewConfig)
             wv.navigationDelegate = self
             let win = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: [.borderless], backing: .buffered, defer: false)
             win.isReleasedWhenClosed = false
@@ -125,9 +138,6 @@ class BrowserManager: NSObject, WKNavigationDelegate {
 
         let finalUrlStr = safeURL.absoluteString
         let url = safeURL
-        watchNavigation &+= 1
-        let navigation = watchNavigation
-        watchStatus.phase = .loading
 
         if finalUrlStr.hasPrefix("data:text/html,") {
             let rawHtml = String(finalUrlStr.dropFirst("data:text/html,".count))
@@ -139,6 +149,7 @@ class BrowserManager: NSObject, WKNavigationDelegate {
                 title = String(html[startRange.upperBound..<endRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
             self.loadedDocumentTitle = title
+            watchedNavigation = nil
             watchStatus.phase = .ready
             return "✅ Successfully loaded page: '\(title)'"
         }
@@ -151,43 +162,61 @@ class BrowserManager: NSObject, WKNavigationDelegate {
         
         if let oldContinuation = navigationContinuation {
             navigationContinuation = nil
+            requestedNavigation = nil
+            requestID = nil
             oldContinuation.resume(throwing: NSError(domain: "BrowserManager", code: -3, userInfo: [NSLocalizedDescriptionKey: "Navigation cancelled by subsequent load"]))
         }
 
+        let id = UUID()
         let timer = Task {
             do {
                 try await Task.sleep(for: .seconds(15))
-                self.cancelNavigationOnTimeout()
+                self.cancelNavigationOnTimeout(id: id)
             } catch {
-                // Task was cancelled prior to timeout expiry
+                // The corresponding navigation completed.
             }
         }
-        
+        defer { timer.cancel() }
+
         do {
-            let result = try await withCheckedThrowingContinuation { continuation in
+            let result: String = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+                guard let navigation = webView.load(URLRequest(url: url)) else {
+                    watchStatus.phase = .failed
+                    continuation.resume(throwing: NSError(
+                        domain: "BrowserManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "Navigation could not start"]
+                    ))
+                    return
+                }
                 self.navigationContinuation = continuation
-                webView.load(URLRequest(url: url))
+                self.requestID = id
+                self.requestedNavigation = navigation
+                self.watchedNavigation = navigation
+                self.watchStatus.phase = .loading
             }
-            timer.cancel()
-            guard canReturnResult(from: epoch) else { return Self.pausedMessage }
-            if watchNavigation == navigation { watchStatus.phase = .ready }
-            return result
+            return canReturnResult(from: epoch) ? result : Self.pausedMessage
         } catch {
-            timer.cancel()
             guard canReturnResult(from: epoch) else { return Self.pausedMessage }
-            if watchNavigation == navigation { watchStatus.phase = .failed }
             throw error
         }
     }
 
-    private func cancelNavigationOnTimeout() {
-        if let cont = navigationContinuation {
-            navigationContinuation = nil
+    private func cancelNavigationOnTimeout(id: UUID) {
+        guard requestID == id, let cont = navigationContinuation else { return }
+        if watchedNavigation != nil && watchedNavigation === requestedNavigation {
+            watchedNavigation = nil
+            watchStatus.phase = .failed
             webView?.stopLoading()
-            cont.resume(throwing: NSError(domain: "BrowserManager", code: -4, userInfo: [NSLocalizedDescriptionKey: "Navigation timed out after 2 seconds"]))
         }
+        removeRequestedNavigation()
+        cont.resume(throwing: NSError(domain: "BrowserManager", code: -4, userInfo: [NSLocalizedDescriptionKey: "Navigation timed out after 15 seconds"]))
     }
-    
+
+    private func removeRequestedNavigation() {
+        navigationContinuation = nil
+        requestedNavigation = nil
+        requestID = nil
+    }
+
     private static func stripHtmlTags(from html: String) -> String {
         var text = html
         text = text.replacingOccurrences(of: #"(?is)<script.*?>.*?</script>"#, with: "", options: .regularExpression)
@@ -374,41 +403,61 @@ class BrowserManager: NSObject, WKNavigationDelegate {
     }
     
     // MARK: - WKNavigationDelegate
-    
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard self.webView === webView, !isAutomationPaused, let navigation else { return }
+        watchedNavigation = navigation
+        watchStatus.phase = .loading
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard self.webView === webView, !isAutomationPaused, let navigation else { return }
+        if watchedNavigation === navigation {
+            watchedNavigation = nil
+            watchStatus.phase = .ready
+        }
+        // Interaction-initiated navigations do not need a title or a
+        // continuation. Never complete a different explicit open_url.
+        guard requestedNavigation === navigation, let id = requestID else { return }
         webView.evaluateJavaScript("document.title") { [weak self] result, _ in
-            guard let self = self, self.webView === webView, !self.isAutomationPaused else { return }
-            if let continuation = self.navigationContinuation {
-                self.navigationContinuation = nil
-                let title = result as? String ?? "No Title"
-                continuation.resume(returning: "✅ Successfully loaded page: '\(title)'")
-            }
+            guard let self, self.webView === webView, !self.isAutomationPaused,
+                  self.requestID == id, let continuation = self.navigationContinuation else { return }
+            self.removeRequestedNavigation()
+            let title = result as? String ?? "No Title"
+            continuation.resume(returning: "✅ Successfully loaded page: '\(title)'")
         }
     }
-    
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        guard self.webView === webView, !isAutomationPaused else { return }
-        if let continuation = navigationContinuation {
-            navigationContinuation = nil
-            continuation.resume(throwing: error)
-        }
+        navigationFailed(navigation, in: webView, error: error)
     }
-    
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        guard self.webView === webView, !isAutomationPaused else { return }
-        if let continuation = navigationContinuation {
-            navigationContinuation = nil
+        navigationFailed(navigation, in: webView, error: error)
+    }
+
+    private func navigationFailed(_ navigation: WKNavigation?, in webView: WKWebView, error: Error) {
+        guard self.webView === webView, !isAutomationPaused, let navigation else { return }
+        if watchedNavigation === navigation {
+            watchedNavigation = nil
+            watchStatus.phase = .failed
+        }
+        if requestedNavigation === navigation, let continuation = navigationContinuation {
+            removeRequestedNavigation()
             continuation.resume(throwing: error)
         }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard self.webView === webView, !isAutomationPaused else { return }
+        watchedNavigation = nil
+        watchStatus.phase = .failed
         if let continuation = navigationContinuation {
-            navigationContinuation = nil
+            removeRequestedNavigation()
             continuation.resume(throwing: NSError(domain: "BrowserManager", code: -5, userInfo: [NSLocalizedDescriptionKey: "Web content process terminated."]))
         }
     }
+
 }
 
 enum BrowserAutomationAccessScope {

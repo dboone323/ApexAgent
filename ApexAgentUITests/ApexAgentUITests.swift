@@ -109,6 +109,7 @@ final class ApexAgentUITests: XCTestCase {
         let workspace = home.appendingPathComponent("workspace")
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         let isolated = XCUIApplication()
+        isolated.launchArguments += ["-ApplePersistenceIgnoreState", "YES"]
         isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
         isolated.launchEnvironment["HOME"] = home.path
         isolated.launchEnvironment["CFFIXED_USER_HOME"] = home.path
