@@ -408,6 +408,36 @@ enum BrowserToolTelemetry {
         }
     }
 
+    // The persistence boundary accepts an allowlisted label or extracts only
+    // the action from JSON. It never trusts a caller's diagnostic string.
+    static func storedArguments(_ arguments: String) -> String {
+        let prefix = "Browser action: "
+        if arguments.hasPrefix(prefix) {
+            return summary(action: String(arguments.dropFirst(prefix.count)))
+        }
+        return summary(json: arguments)
+    }
+
+    static func storedResult(_ result: String) -> String {
+        switch result {
+        case BrowserManager.pausedMessage, "Denied by agent governance.",
+             "Denied by confirmation gate.", "Operation denied by user.",
+             "Tool execution rejected: Tool calling mode is disabled.":
+            result
+        default:
+            BrowserManager.privateResultReceipt
+        }
+    }
+
+    static func storedOutcome(_ status: String) -> String {
+        switch status {
+        case "success", "failed", "denied", "started", "auto-approved", "cancelled":
+            status
+        default:
+            "unknown"
+        }
+    }
+
     private struct Action: Decodable { let action: String }
 
     static func summary(json: String) -> String {

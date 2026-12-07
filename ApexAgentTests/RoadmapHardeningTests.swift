@@ -301,6 +301,69 @@ struct RoadmapHardeningTests {
         #expect(events.map(\.argumentsSummary) == ["Browser action: input_text", "Browser action: input_text"])
     }
 
+    @Test @MainActor
+    func testBrowserDiagnosticSinksDoNotPersistUnfilteredInput() async throws {
+        let marker = "SyntheticMapleCards237"
+        let input = #"{"action":"input_text","selector":"div.notes","textValue":"\#(marker)"}"#
+        let browser = "control_browser"
+        let orchestrator = AgentOrchestrator()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let audit = folder.appendingPathComponent("audit.jsonl")
+        let recorder = RunTraceRecorder(trace: RunTrace(), workspacePath: folder.path)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: RunTraceStorage.traceFileURL(for: recorder.runId))
+        }
+
+        await AgentAuditLog.$scopedLogFileURL.withValue(audit) {
+            await RunTraceContext.$current.withValue(recorder) {
+                orchestrator.logToolStart(name: browser, arguments: input)
+                orchestrator.logToolEnd(name: browser, result: marker, status: .failed(marker))
+                await AgentAuditLog.shared.record(toolName: browser, arguments: input, status: "failed")
+                await AgentAuditLog.shared.recordDecision(
+                    toolName: browser, arguments: input, approved: false, source: .user, rule: marker
+                )
+                RunTraceManager.shared.recordToolCall(
+                    toolName: browser, arguments: input, result: marker, status: "failed"
+                )
+                RunTraceManager.shared.recordApproval(
+                    toolName: browser, approved: false, source: .user, rule: marker
+                )
+            }
+        }
+
+        let label = "Browser action: input_text"
+        let uiEvent = try #require(orchestrator.toolEvents.first)
+        #expect(uiEvent.arguments == label)
+        #expect(uiEvent.result == BrowserManager.privateResultReceipt)
+        #expect(uiEvent.status == .failed(BrowserManager.privateResultReceipt))
+
+        let rawAudit = try String(contentsOf: audit, encoding: .utf8)
+        #expect(!rawAudit.contains(marker))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let entries = try rawAudit.split(separator: "\n").map {
+            try decoder.decode(AgentAuditLog.AuditEntry.self, from: Data($0.utf8))
+        }
+        #expect(entries.map(\.arguments) == [label, label])
+        #expect(entries.map(\.status) == ["failed", "denied"])
+        #expect(entries.last?.decisionSource == "user")
+        #expect(entries.last?.decisionRule == nil)
+
+        let path = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: folder.path)
+        let rawTrace = try String(contentsOf: path, encoding: .utf8)
+        #expect(!rawTrace.contains(marker))
+        let events = try RunTraceStorage.loadTrace(from: path).events
+        let call = try #require(events.first { $0.kind == .toolCall })
+        #expect(call.argumentsSummary == label)
+        #expect(call.toolStatus == "failed")
+        #expect(call.resultSummary == BrowserManager.privateResultReceipt)
+        let approval = try #require(events.first { $0.kind == .approval })
+        #expect(approval.verdict == "denied")
+        #expect(approval.verdictSource == "user")
+        #expect(approval.rule == nil)
+    }
+
     // MARK: - Registered Tools Count
     @Test("AgentOrchestrator registers all 70 tools in allTools")
     @MainActor

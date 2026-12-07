@@ -25,19 +25,24 @@ public protocol ToolEventLogger: Sendable {
 @MainActor
 final class ToolEventLoggerImpl: ToolEventLogger {
     public func logToolStart(name: String, arguments: String) {
-        AppLog.debug(.toolbox, "Tool '\(name)' started with arguments: \(arguments)")
+        let detail = name == BrowserToolTelemetry.toolName
+            ? BrowserToolTelemetry.storedArguments(arguments) : arguments
+        AppLog.debug(.toolbox, "Tool '\(name)' started with arguments: \(detail)")
     }
 
     public func logToolEnd(name: String, result: String, status: ToolStatus) {
-        AppLog.debug(.toolbox, "Tool '\(name)' ended with status: \(status), result: \(result)")
+        let detail = name == BrowserToolTelemetry.toolName
+            ? BrowserToolTelemetry.storedResult(result) : result
+        AppLog.debug(.toolbox, "Tool '\(name)' ended with status: \(status.diagnosticValue(for: name)), result: \(detail)")
     }
 
     public func logToolEvent(_ event: ToolEvent) {
-        AppLog.debug(.toolbox, "ToolEvent logged: tool=\(event.toolName) status=\(event.status) timestamp=\(event.timestamp)")
+        let status = event.status.diagnosticValue(for: event.toolName)
+        AppLog.debug(.toolbox, "ToolEvent logged: tool=\(event.toolName) status=\(status) timestamp=\(event.timestamp)")
     }
 
     public func updateToolStatus(name: String, status: ToolStatus) {
-        AppLog.debug(.toolbox, "Tool '\(name)' status updated to: \(status)")
+        AppLog.debug(.toolbox, "Tool '\(name)' status updated to: \(status.diagnosticValue(for: name))")
     }
 
     public func shouldConfirmTool(name: String) -> Bool { false }
@@ -66,19 +71,33 @@ public enum ToolStatus: Sendable, Equatable {
     case failed(String)
     case awaitingConfirmation
     case denied
+
+    fileprivate func diagnosticValue(for toolName: String) -> ToolStatus {
+        guard toolName == BrowserToolTelemetry.toolName, case .failed = self else { return self }
+        return .failed(BrowserManager.privateResultReceipt)
+    }
 }
 
 public struct ToolEvent: Identifiable, Sendable {
     public let id = UUID()
     public let toolName: String
     public let arguments: String
-    public var result: String?
-    public var status: ToolStatus
+    public var result: String? {
+        didSet {
+            if toolName == BrowserToolTelemetry.toolName, let result {
+                self.result = BrowserToolTelemetry.storedResult(result)
+            }
+        }
+    }
+    public var status: ToolStatus {
+        didSet { self.status = status.diagnosticValue(for: toolName) }
+    }
     public let timestamp: Date
     
     public init(toolName: String, arguments: String) {
         self.toolName = toolName
-        self.arguments = arguments
+        self.arguments = toolName == BrowserToolTelemetry.toolName
+            ? BrowserToolTelemetry.storedArguments(arguments) : arguments
         self.status = .running
         self.timestamp = Date()
     }
