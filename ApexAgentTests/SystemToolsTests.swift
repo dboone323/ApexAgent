@@ -28,6 +28,22 @@ struct SystemToolsTests {
         #expect(missing == "ERROR: shortcutName is required for 'run' action.")
     }
 
+    @Test func typedShortcutsInventoryDistinguishesEmptyFromFailedSystemRequests() throws {
+        let filled = try AppleShortcutInventory.decode(exitCode: 0, stdout: "Example Shortcut\r\n\nCoffee Notes\n")
+        #expect(filled.count == 2)
+        #expect(filled.names == ["Example Shortcut", "Coffee Notes"])
+        #expect(try AppleShortcutInventory.decode(exitCode: 0, stdout: "\n  \n").count == 0)
+        #expect(throws: AppleShortcutInventory.InventoryError.unavailable) {
+            try AppleShortcutInventory.decode(exitCode: 1, stdout: "Untrusted partial output")
+        }
+        #expect(throws: AppleShortcutInventory.InventoryError.invalidOutput) {
+            try AppleShortcutInventory.decode(exitCode: 0, stdout: "Invalid\0name")
+        }
+        #expect(throws: AppleShortcutInventory.InventoryError.invalidOutput) {
+            try AppleShortcutInventory.decode(exitCode: 0, stdout: String(repeating: "A", count: 256_001))
+        }
+    }
+
     @Test("OSLogQueryTool retrieves process log entries")
     func testOSLogQueryTool() async throws {
         let orchestrator = AgentOrchestrator()

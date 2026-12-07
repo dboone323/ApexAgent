@@ -1,6 +1,42 @@
 import Foundation
 import FoundationModels
 
+/// Read-only system adapter. No model or UI argument can select an action.
+enum AppleShortcutInventory {
+    enum InventoryError: LocalizedError, Equatable {
+        case unavailable, invalidOutput
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: "macOS Shortcuts inventory is unavailable."
+            case .invalidOutput: "macOS Shortcuts returned an invalid inventory."
+            }
+        }
+    }
+
+    struct Snapshot: Sendable, Equatable {
+        let names: [String]
+        var count: Int { names.count }
+    }
+
+    static func load() async throws -> Snapshot {
+        let result = await ProcessRunner.runProcessSafely(
+            executableURL: URL(fileURLWithPath: "/usr/bin/shortcuts"),
+            arguments: ["list"], timeoutSeconds: 8
+        )
+        return try decode(exitCode: result.exitCode, stdout: result.stdout)
+    }
+
+    static func decode(exitCode: Int32, stdout: String) throws -> Snapshot {
+        guard exitCode == 0 else { throw InventoryError.unavailable }
+        guard stdout.utf8.count <= 256_000, !stdout.unicodeScalars.contains(where: {
+            CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\r" && $0 != "\t"
+        }) else { throw InventoryError.invalidOutput }
+        return Snapshot(names: stdout.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty })
+    }
+}
+
 struct AppleShortcutsTool: Tool {
     let orchestrator: OrchestratorProvider
 
@@ -40,6 +76,11 @@ struct AppleShortcutsTool: Tool {
         let riskDesc: String? = action == .run ? "Running Apple Shortcut '\(arguments.shortcutName ?? "")'" : nil
 
         return try await executeWithLogging(arguments: arguments, orchestrator: orchestrator, riskDescription: riskDesc) {
+            if action == .list {
+                let inventory = try await AppleShortcutInventory.load()
+                return inventory.names.isEmpty ? "No shortcuts installed or shortcuts service is empty."
+                    : inventory.names.joined(separator: "\n")
+            }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
             
@@ -62,9 +103,6 @@ struct AppleShortcutsTool: Tool {
                     let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     let raw = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if raw.isEmpty && action == .list {
-                        return "No shortcuts installed or shortcuts service is empty."
-                    }
                     return raw.isEmpty ? "(No output)" : raw
                 }
                 group.addTask {
