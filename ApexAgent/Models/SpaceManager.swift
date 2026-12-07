@@ -494,6 +494,42 @@ public final class SpaceManager {
         return participant
     }
 
+    enum TeammateDefinitionError: LocalizedError {
+        case unavailableMembership
+        case invalidBrief
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailableMembership: "Select a local bot in this Space before saving."
+            case .invalidBrief: "Enter a brief between 1 and 2,000 characters."
+            }
+        }
+    }
+
+    func saveTeammateDefinition(
+        _ definition: SpaceTeammateDefinition,
+        for participantID: UUID,
+        in space: SpaceModel
+    ) throws {
+        guard let context = modelContext, space.modelContext === context,
+              let participant = space.participants.first(where: { $0.id == participantID }),
+              participant.modelContext === context, participant.space === space,
+              participant.kind == .botProfile, participant.role == .agentTeammate,
+              participant.botProfileId != nil else {
+            throw TeammateDefinitionError.unavailableMembership
+        }
+        guard definition.isValid else { throw TeammateDefinitionError.invalidBrief }
+        let data = try JSONEncoder().encode(definition)
+        let previous = participant.teammateDefinitionData
+        participant.teammateDefinitionData = data
+        do {
+            try context.save()
+        } catch {
+            participant.teammateDefinitionData = previous
+            throw error
+        }
+    }
+
     public func removeParticipant(_ participant: SpaceParticipant, from space: SpaceModel) {
         // Prevent removing the last human owner
         if participant.role == .owner && space.humanParticipants.count <= 1 {

@@ -329,6 +329,89 @@ final class SpaceManagerTests: XCTestCase {
         XCTAssertEqual(SpaceTeammatePresence.project(local, in: space, runningChannels: [current.id: true]), .idle)
     }
 
+    func testSpaceTeammateDefinitionSurvivesDiskReopenWithoutStartingWork() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let url = folder.appendingPathComponent("spaces.store")
+        let spaceID = UUID(), otherSpaceID = UUID(), memberID = UUID(), botID = UUID()
+        let initial = SpaceTeammateDefinition(brief: "  Review synthetic notes.  ",
+                                              tools: [.searchFiles, .readFile], permission: .draftForReview)
+
+        do {
+            let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url)])
+            let context = container.mainContext
+            let manager = SpaceManager()
+            manager.modelContext = context
+            let space = SpaceModel(id: spaceID, name: "Fixture Space", workspacePath: folder.path)
+            let other = SpaceModel(id: otherSpaceID, name: "Other Fixture", workspacePath: folder.path)
+            context.insert(space)
+            context.insert(other)
+            let member = SpaceParticipant(id: memberID, displayName: "Fixture Bot", roleTitle: "Existing role",
+                                          kind: .botProfile, role: .agentTeammate, presenceState: .idle, botProfileId: botID)
+            let otherMember = SpaceParticipant(displayName: "Fixture Bot", kind: .botProfile,
+                                               role: .agentTeammate, botProfileId: botID)
+            space.participants = [member]
+            other.participants = [otherMember]
+            try context.save()
+            XCTAssertNil(member.teammateDefinition)
+
+            try manager.saveTeammateDefinition(initial, for: memberID, in: space)
+            XCTAssertTrue(manager.channelGenerating.isEmpty)
+            XCTAssertTrue(space.channels.isEmpty)
+            XCTAssertEqual(member.presenceState, .idle)
+            XCTAssertEqual(member.roleTitle, "Existing role")
+            XCTAssertNil(otherMember.teammateDefinition)
+        }
+
+        do {
+            let reopened = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url)])
+            let spaces = try reopened.mainContext.fetch(FetchDescriptor<SpaceModel>())
+            let member = try XCTUnwrap(spaces.first { $0.id == spaceID }?.participants.first)
+            let definition = try XCTUnwrap(member.teammateDefinition)
+            XCTAssertEqual(member.id, memberID)
+            XCTAssertEqual(definition.role, .reviewer)
+            XCTAssertEqual(definition.brief, "Review synthetic notes.")
+            XCTAssertEqual(definition.tools, [.readFile, .searchFiles])
+            XCTAssertEqual(definition.permission, .draftForReview)
+            let otherMember = try XCTUnwrap(spaces.first { $0.id == otherSpaceID }?.participants.first)
+            XCTAssertEqual(otherMember.botProfileId, botID)
+            XCTAssertNil(otherMember.teammateDefinition)
+        }
+    }
+
+    func testSpaceTeammateDefinitionRejectsOtherMembershipAndInvalidBrief() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let manager = SpaceManager()
+        manager.modelContext = context
+        let first = SpaceModel(name: "First Fixture"), other = SpaceModel(name: "Other Fixture")
+        context.insert(first)
+        context.insert(other)
+        let member = SpaceParticipant(displayName: "Local Bot", kind: .botProfile,
+                                      role: .agentTeammate, botProfileId: UUID())
+        let human = SpaceParticipant(displayName: "Fixture Human", kind: .humanLocal, role: .owner)
+        let external = SpaceParticipant(displayName: "Remote Bot", kind: .remoteA2AAgent,
+                                        role: .agentTeammate, botProfileId: UUID())
+        first.participants = [member, human, external]
+        try context.save()
+
+        let valid = SpaceTeammateDefinition(brief: "Review fixture", tools: [], permission: .reviewOnly)
+        let blank = SpaceTeammateDefinition(brief: "  ", tools: [], permission: .draftForReview)
+        try manager.saveTeammateDefinition(valid, for: member.id, in: first)
+        XCTAssertThrowsError(try manager.saveTeammateDefinition(valid, for: member.id, in: other))
+        XCTAssertThrowsError(try manager.saveTeammateDefinition(valid, for: human.id, in: first))
+        XCTAssertThrowsError(try manager.saveTeammateDefinition(valid, for: external.id, in: first))
+        XCTAssertThrowsError(try manager.saveTeammateDefinition(blank, for: member.id, in: first))
+        XCTAssertEqual(member.teammateDefinition, valid)
+        XCTAssertEqual(member.teammateDefinition?.tools, [])
+        XCTAssertNil(human.teammateDefinitionData)
+        XCTAssertNil(external.teammateDefinitionData)
+        XCTAssertFalse(context.hasChanges)
+    }
+
     func testSpaceSeedingAndParticipantSync() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)

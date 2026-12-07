@@ -378,6 +378,64 @@ final class ApexAgentUITests: XCTestCase {
         XCTAssertTrue(settingsForm.waitForNonExistence(timeout: 5), "Settings form must dismiss")
     }
 
+    func testSpaceReviewerDefinitionSavesAndReopensWithoutDispatch() throws {
+        continueAfterFailure = false
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-reviewer-ui-\(UUID().uuidString)", isDirectory: true)
+        let workspace = home.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let isolated = XCUIApplication()
+        isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolated.launchEnvironment["HOME"] = home.path
+        isolated.launchEnvironment["CFFIXED_USER_HOME"] = home.path
+        isolated.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolated.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        defer {
+            if testRun?.hasSucceeded == false {
+                UITestActivity.attachHierarchy(of: isolated, named: "SpaceReviewer_Failure_UI_Hierarchy")
+            }
+            if isolated.state != .notRunning { isolated.terminate() }
+            try? FileManager.default.removeItem(at: home)
+        }
+
+        isolated.launch()
+        isolated.activate()
+        XCTAssertTrue(isolated.wait(for: .runningForeground, timeout: 10))
+        let create = isolated.buttons["createSpaceSidebarButton"]
+        XCTAssertTrue(create.waitForExistence(timeout: 8))
+        create.click()
+        let name = isolated.textFields["Space Name (e.g. Core Platform, Product Launch)"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText("Reviewer Fixture Space")
+        isolated.buttons["Create Space"].click()
+
+        let configure = isolated.buttons.matching(identifier: "configureSpaceTeammate").firstMatch
+        XCTAssertTrue(configure.waitForExistence(timeout: 8))
+        configure.click()
+        let brief = isolated.textFields["spaceTeammateBrief"]
+        let save = isolated.buttons["spaceTeammateSave"]
+        let read = isolated.descendants(matching: .any)["spaceTeammateReadFiles"].firstMatch
+        let draft = isolated.descendants(matching: .any)["spaceTeammateMayDraft"].firstMatch
+        XCTAssertTrue(brief.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        brief.click()
+        brief.typeText("Review synthetic notes")
+        read.click()
+        draft.click()
+        XCTAssertTrue(save.isEnabled)
+        save.click()
+        XCTAssertTrue(brief.waitForNonExistence(timeout: 5))
+
+        configure.click()
+        XCTAssertTrue(brief.waitForExistence(timeout: 5))
+        XCTAssertEqual(brief.value as? String, "Review synthetic notes")
+        XCTAssertEqual(String(describing: read.value ?? ""), "1")
+        XCTAssertEqual(String(describing: draft.value ?? ""), "1")
+        isolated.buttons["Cancel"].click()
+        XCTAssertTrue(brief.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor func testTerminalPanelToggles() throws {
         launchFreshApp()
         let terminal = app.buttons["toggleTerminalButton"].firstMatch
