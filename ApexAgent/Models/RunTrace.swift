@@ -214,9 +214,12 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
             kind: .toolCall,
             durationMs: durationMs,
             toolName: toolName,
-            argumentsSummary: sanitizeSummary(arguments),
-            resultSummary: sanitizeSummary(result),
-            toolStatus: status
+            argumentsSummary: toolName == BrowserToolTelemetry.toolName
+                ? BrowserToolTelemetry.storedArguments(arguments) : sanitizeSummary(arguments),
+            resultSummary: toolName == BrowserToolTelemetry.toolName
+                ? BrowserToolTelemetry.storedResult(result) : sanitizeSummary(result),
+            toolStatus: toolName == BrowserToolTelemetry.toolName
+                ? BrowserToolTelemetry.storedOutcome(status) : status
         )
     }
 
@@ -284,7 +287,7 @@ public struct RunTraceEvent: Codable, Sendable, Identifiable, Equatable {
             toolName: toolName,
             verdict: approved ? "approved" : "denied",
             verdictSource: source.rawValue,
-            rule: rule
+            rule: toolName == BrowserToolTelemetry.toolName ? nil : rule
         )
     }
 

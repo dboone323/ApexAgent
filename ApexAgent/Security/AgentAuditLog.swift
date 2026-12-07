@@ -68,9 +68,12 @@ actor AgentAuditLog {
         return SpaceAttribution(spaceID: spaceID, runID: recorder.runId)
     }
 
-    private static func storedArguments(_ arguments: String, attribution: SpaceAttribution?) -> String {
+    private static func storedArguments(_ arguments: String, toolName: String, attribution: SpaceAttribution?) -> String {
         // Space rows record what happened, not what the agent typed or read.
         guard attribution == nil else { return "" }
+        if toolName == BrowserToolTelemetry.toolName {
+            return BrowserToolTelemetry.storedArguments(arguments)
+        }
         let boundedArgs = String(arguments.prefix(4000))
         return String(SecretRedactor.redact(text: boundedArgs).prefix(2000))
     }
@@ -86,10 +89,11 @@ actor AgentAuditLog {
             id: UUID(),
             timestamp: Date(),
             toolName: toolName,
-            arguments: Self.storedArguments(arguments, attribution: attribution),
+            arguments: Self.storedArguments(arguments, toolName: toolName, attribution: attribution),
             riskLevel: AgentSecurity.riskLevel(for: toolName).rawValue,
             wasConfirmed: wasConfirmed,
-            status: status,
+            status: toolName == BrowserToolTelemetry.toolName
+                ? BrowserToolTelemetry.storedOutcome(status) : status,
             spaceID: attribution?.spaceID,
             runID: attribution?.runID
         )
@@ -114,12 +118,12 @@ actor AgentAuditLog {
             id: UUID(),
             timestamp: Date(),
             toolName: toolName,
-            arguments: Self.storedArguments(arguments, attribution: attribution),
+            arguments: Self.storedArguments(arguments, toolName: toolName, attribution: attribution),
             riskLevel: AgentSecurity.riskLevel(for: toolName).rawValue,
             wasConfirmed: approved,
             status: approved ? "auto-approved" : "denied",
             decisionSource: source?.rawValue,
-            decisionRule: attribution == nil ? rule : nil,
+            decisionRule: attribution == nil && toolName != BrowserToolTelemetry.toolName ? rule : nil,
             spaceID: attribution?.spaceID,
             runID: attribution?.runID
         )
