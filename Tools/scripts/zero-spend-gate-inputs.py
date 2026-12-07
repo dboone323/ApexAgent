@@ -115,6 +115,101 @@ def private_plan(source, dest, home):
         plistlib.dump(data, stream)
 
 
+def group_exists(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def stop_group(process):
+    # Waiting for the launcher PID alone is insufficient: children may still
+    # occupy the group after the launcher responded to the first signal.
+    for sig, grace in ((signal.SIGINT, 2), (signal.SIGTERM, 2), (signal.SIGKILL, None)):
+        process.poll()  # Reap the launcher if it has already exited.
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            break
+        until = None if grace is None else time.monotonic() + grace
+        next_notice = time.monotonic() + 8
+        while True:
+            process.poll()
+            if not group_exists(process.pid):
+                return
+            now = time.monotonic()
+            if until is not None and now >= until:
+                break
+            if until is None and now >= next_notice:
+                print("Scoped group has not exited after SIGKILL; retaining gate lock.",
+                      file=sys.stderr, flush=True)
+                next_notice = now + 8
+            time.sleep(0.05)
+    process.wait()
+
+
+def run_test(wall_seconds, argv):
+    def interrupted(_signum, _frame):
+        raise KeyboardInterrupt
+
+    previous_int = signal.getsignal(signal.SIGINT)
+    previous = signal.signal(signal.SIGTERM, interrupted)
+    try:
+        with subprocess.Popen(argv, start_new_session=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT) as process:
+            start = time.monotonic()
+            deadline = start + wall_seconds
+            began = False
+            tail = b""
+            try:
+                with selectors.DefaultSelector() as stream:
+                    stream.register(process.stdout, selectors.EVENT_READ)
+                    while True:
+                        limit = deadline if began else min(deadline, start + 105)
+                        seconds = limit - time.monotonic()
+                        if seconds <= 0 or not stream.select(seconds) or time.monotonic() >= limit:
+                            raise subprocess.TimeoutExpired(argv, wall_seconds)
+                        data = os.read(process.stdout.fileno(), 65536)
+                        if not data:
+                            seconds = limit - time.monotonic()
+                            if seconds <= 0:
+                                raise subprocess.TimeoutExpired(argv, wall_seconds)
+                            rc = process.wait(timeout=seconds)
+                            if rc == 0 and not began:
+                                raise ValueError("Xcode exited successfully without starting a test")
+                            if group_exists(process.pid):
+                                print("Launcher exited with remaining scoped processes.",
+                                      file=sys.stderr, flush=True)
+                                return 125
+                            return rc if rc >= 0 else 128 - rc
+                        sys.stdout.buffer.write(data)
+                        sys.stdout.buffer.flush()
+                        if not began:
+                            search = tail + data
+                            began = bool(re.search(rb"Test Suite [^\n]+ started|Test run started", search))
+                            tail = search[-2048:]
+            except subprocess.TimeoutExpired:
+                print("XCTest deadline reached: " + (
+                    "tests started but did not finish" if began else "no test started"
+                ), file=sys.stderr, flush=True)
+                return 124
+            except KeyboardInterrupt:
+                return 130
+            finally:
+                process.poll()
+                if group_exists(process.pid):
+                    # Further ordinary interrupts must not let the gate parent
+                    # publish completion while a member can still be running.
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    print("Stopping the scoped Xcode process group.", file=sys.stderr, flush=True)
+                    stop_group(process)
+    finally:
+        signal.signal(signal.SIGINT, previous_int)
+        signal.signal(signal.SIGTERM, previous)
+
+
 def main():
     mode, *args = sys.argv[1:]
     if mode == "cache":
@@ -125,48 +220,7 @@ def main():
         private_plan(*map(Path, args))
     elif mode == "run":
         wall_seconds, *argv = args
-        process = subprocess.Popen(argv, start_new_session=True, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT)
-        start = time.monotonic()
-        deadline = start + int(wall_seconds)
-        began = False
-        tail = b""
-        try:
-            with selectors.DefaultSelector() as stream:
-                stream.register(process.stdout, selectors.EVENT_READ)
-                while True:
-                    limit = deadline if began else min(deadline, start + 105)
-                    seconds = max(0, limit - time.monotonic())
-                    if not stream.select(seconds):
-                        print("XCTest deadline reached: " + (
-                            "tests started but did not finish" if began else "no test started"
-                        ), file=sys.stderr, flush=True)
-                        raise subprocess.TimeoutExpired(argv, seconds)
-                    data = os.read(process.stdout.fileno(), 65536)
-                    if not data:
-                        rc = process.wait(timeout=max(1, deadline - time.monotonic()))
-                        if rc == 0 and not began:
-                            raise ValueError("Xcode exited successfully without starting a test")
-                        break
-                    sys.stdout.buffer.write(data)
-                    sys.stdout.buffer.flush()
-                    if not began:
-                        search = tail + data
-                        began = bool(re.search(rb"Test Suite [^\n]+ started|Test run started", search))
-                        tail = search[-2048:]
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
-            print("Stopping the scoped Xcode process group.", file=sys.stderr, flush=True)
-            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(process.pid, sig)
-                    process.wait(timeout=8)
-                    break
-                except subprocess.TimeoutExpired:
-                    pass
-                except ProcessLookupError:
-                    break
-            rc = 124
-        sys.exit(rc if rc >= 0 else 128 - rc)
+        sys.exit(run_test(int(wall_seconds), argv))
     elif mode == "roster":
         cases = json.loads(Path(args[0]).read_text())["case_ids"]
         Path(args[1]).write_text(json.dumps(cases) + "\n")
