@@ -32,6 +32,36 @@ struct LongRunAudit: Encodable, Sendable {
         let disposition: Disposition
     }
 
+    struct NextAction: Encodable, Equatable, Sendable {
+        enum Action: String, Encodable, Sendable {
+            case verifyCheckpointEvidence, reviewBlockers, reviewQueuedWork, noPendingWork
+        }
+
+        let action: Action
+        let blockedCountsByState: [String: Int]
+        let queuedCount: Int
+        let readComplete: Bool
+    }
+
+    /// Advisory only. Presence of a process or a queued checkpoint never
+    /// grants authority to launch, resume, or act on it.
+    var nextAction: NextAction {
+        let snapshot = summary
+        let action: NextAction.Action
+        switch snapshot.disposition {
+        case .incompleteEvidence: action = .verifyCheckpointEvidence
+        case .reviewNeeded: action = .reviewBlockers
+        case .queuedCheckpoints: action = .reviewQueuedWork
+        case .noQueuedCheckpoints: action = .noPendingWork
+        }
+        let blocked = snapshot.countsByState.filter {
+            $0.value > 0 && $0.key != Entry.State.queued.rawValue && $0.key != Entry.State.completed.rawValue
+        }
+        return NextAction(action: action, blockedCountsByState: blocked,
+                          queuedCount: snapshot.countsByState[Entry.State.queued.rawValue, default: 0],
+                          readComplete: snapshot.readComplete)
+    }
+
     // Saved checkpoint state is not a launch decision or proof of ownership.
     var summary: Summary {
         var counts = Dictionary(uniqueKeysWithValues: Entry.State.allCases.map { ($0.rawValue, 0) })

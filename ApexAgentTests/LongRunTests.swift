@@ -123,6 +123,37 @@ struct LongRunTests {
         #expect(incomplete.summary.countsByState["queued"] == 1)
     }
 
+    @Test func testNextActionIsAdvisoryAndPrioritizesIncompleteCheckpointEvidence() async throws {
+        let dir = try createTempDirectory(prefix: "apex-next-action")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LongRunCheckpointStore(baseDirectory: dir)
+        #expect(try await store.audit().nextAction.action == .noPendingWork)
+        let queuedID = UUID()
+        let queued = LongRunSpec(id: queuedID, name: "Synthetic private checkpoint title", steps: [])
+        try await store.save(checkpoint: LongRunCheckpoint(runId: queuedID, spec: queued,
+                                                           sequenceNumber: 1, status: .queued))
+        let source = await store.latestCheckpointURL(for: queuedID)
+        let bytes = try Data(contentsOf: source)
+        #expect(try await store.audit().nextAction.action == .reviewQueuedWork)
+        let otherID = UUID()
+        let paused = LongRunSpec(id: otherID, name: "Paused fixture", steps: [])
+        try await store.save(checkpoint: LongRunCheckpoint(runId: otherID, spec: paused,
+                                                           sequenceNumber: 1, status: .paused))
+        let plan = try await store.audit().nextAction
+        #expect(plan.action == .reviewBlockers)
+        #expect(plan.blockedCountsByState == ["paused": 1])
+        #expect(plan.queuedCount == 1)
+        let invalid = await store.runDirectory(for: UUID())
+        try FileManager.default.createDirectory(at: invalid, withIntermediateDirectories: false)
+        let final = try await store.audit().nextAction
+        #expect(final.action == .verifyCheckpointEvidence)
+        #expect(final.blockedCountsByState == ["paused": 1, "unreadable": 1])
+        #expect(!final.readComplete)
+        let json = String(decoding: try JSONEncoder().encode(final), as: UTF8.self)
+        #expect(!json.contains(queued.name) && !json.contains(queuedID.uuidString))
+        #expect(try Data(contentsOf: source) == bytes)
+    }
+
     // MARK: - 1. Checkpointed State Tests
 
     @Test("Checkpointed State: durable persistence, sequence numbering, and on-disk snapshotting")
