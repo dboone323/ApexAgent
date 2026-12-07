@@ -36,6 +36,8 @@ public enum LongRunCLI {
             return await handleList(arguments: subArgs)
         case "audit":
             return await handleAudit(arguments: subArgs)
+        case "budget-stops":
+            return await handleBudgetStops(arguments: subArgs)
         case "recover":
             return await handleRecover(arguments: subArgs)
         case "verify":
@@ -61,6 +63,7 @@ public enum LongRunCLI {
           status      Show status and checkpoint details of a run
           list        List all long runs in the durable store
           audit       Read checkpoint states without recovering or starting runs (--summary or --next-action)
+          budget-stops  Count saved time, token, and step budget stops without retrying
           recover     Discover and recover crashed or unclosed runs
           verify      Execute live verification test matrix (Issue #77)
 
@@ -238,6 +241,23 @@ public enum LongRunCLI {
             }
             printOut(String(decoding: json, as: UTF8.self))
             return report.readComplete ? 0 : 65
+        } catch {
+            printErr("Unable to audit the long-run checkpoint directory.")
+            return 74
+        }
+    }
+
+    private static func handleBudgetStops(arguments: [String]) async -> Int32 {
+        guard arguments.isEmpty else {
+            printErr("Usage: ApexAgent longrun budget-stops")
+            return 64
+        }
+        do {
+            let audit = try await LongRunCheckpointStore.shared.audit()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            printOut(String(decoding: try encoder.encode(audit.budgetStops), as: UTF8.self))
+            return audit.readComplete ? 0 : 65
         } catch {
             printErr("Unable to audit the long-run checkpoint directory.")
             return 74

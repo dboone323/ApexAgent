@@ -92,6 +92,32 @@ struct LongRunAudit: Encodable, Sendable {
     }
 }
 
+extension LongRunAudit {
+    struct BudgetStopSummary: Encodable, Sendable {
+        let readComplete: Bool
+        let unreadableCheckpointCount: Int
+        let observedBudgetStopCount: Int
+        let observedCountsByType: [String: Int]
+    }
+
+    /// Describes persisted budget stops; never inspects a live budget or authorizes a retry.
+    var budgetStops: BudgetStopSummary {
+        let types: [LongRunBudgetType] = [.time, .tokens, .steps]
+        var counts = Dictionary(uniqueKeysWithValues: types.map { ($0.rawValue, 0) })
+        var unreadable = 0
+        for entry in entries {
+            if entry.state == .unreadable { unreadable += 1 }
+            if entry.state == .budgetExceeded, let type = entry.budgetType {
+                counts[type.rawValue, default: 0] += 1
+            }
+        }
+        return BudgetStopSummary(
+            readComplete: readComplete, unreadableCheckpointCount: unreadable,
+            observedBudgetStopCount: counts.values.reduce(0, +), observedCountsByType: counts
+        )
+    }
+}
+
 private struct LongRunAuditCheckpoint: Decodable {
     struct Status: Decodable {
         let kind: String
