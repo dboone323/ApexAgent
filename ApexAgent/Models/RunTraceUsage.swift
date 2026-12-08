@@ -351,11 +351,16 @@ struct SpaceDailyCostAlertStore: Sendable {
     private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
 
     let root: URL
-    let calendar: Calendar
+    private let currentCalendar: @Sendable () -> Calendar
+    var calendar: Calendar { currentCalendar() }
 
     init(root: URL = ApexAgentStoragePaths.directory("space-usage"), calendar: Calendar = .autoupdatingCurrent) {
+        self.init(root: root, currentCalendar: { calendar })
+    }
+
+    init(root: URL, currentCalendar: @escaping @Sendable () -> Calendar) {
         self.root = root
-        self.calendar = calendar
+        self.currentCalendar = currentCalendar
     }
 
     func enqueue(

@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import os
 import Testing
 @testable import ApexAgentCore
 
@@ -1122,6 +1123,35 @@ struct SpaceDailyCostAlertTests {
         #expect(history.count == 1)
         let archived = try #require(history.first)
         #expect(try Data(contentsOf: archived) == original)
+    }
+
+    @Test func sameRecorderReplacesOnlyItsDisplacedCachedIntentAfterATimeZoneShift() throws {
+        let chicago = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: chicago.root) }
+        let zone = OSAllocatedUnfairLock(initialState: chicago.calendar)
+        let store = SpaceDailyCostAlertStore(root: chicago.root, currentCalendar: { zone.withLock { $0 } })
+        let space = UUID()
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: store)
+        let formatter = ISO8601DateFormatter()
+        let firstTime = try #require(formatter.date(from: "2026-12-08T06:59:00Z"))
+        let nextTime = firstTime.addingTimeInterval(120)
+
+        record(recorder, space: space, at: firstTime, cost: 1)
+        #expect(store.load(spaceID: space, now: firstTime)?.estimateUSD == 1)
+
+        let denver = try #require(TimeZone(identifier: "America/Denver"))
+        zone.withLock { $0.timeZone = denver }
+        #expect(store.load(spaceID: space, now: nextTime) == nil)
+        record(recorder, space: space, at: nextTime, cost: 2)
+        let valid = try #require(store.load(spaceID: space, now: nextTime))
+        #expect(valid.estimateUSD == 2)
+        #expect(valid.recordedAt == nextTime)
+
+        let later = nextTime.addingTimeInterval(60)
+        record(recorder, space: space, at: later, cost: 3)
+        #expect(store.load(spaceID: space, now: later) == valid)
+        let trace = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: recorder.workspacePath)
+        #expect(try RunTraceStorage.loadTrace(from: trace).events.count == 3)
     }
 
     @Test func corruptMarkerDoesNotGetArchivedOrSafelyReplacedAfterTimeZoneChange() throws {
