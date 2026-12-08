@@ -132,6 +132,95 @@ struct LiveBotCommunicationTests {
         #expect(nexusReply.lowercased().contains("ready"))
     }
 
+    @Test("two live Space agent turns resolve explicit curated facts without crossing Spaces",
+          .enabled("Requires the isolated live Space lookup lane (APEX_LIVE_CURATED_KNOWLEDGE=1)") {
+              ProcessInfo.processInfo.environment["APEX_LIVE_CURATED_KNOWLEDGE"] == "1"
+          })
+    func liveCuratedKnowledgeIsSharedOnlyWithinItsSpace() async throws {
+        try #require(KeychainManager.isTestProcess)
+        #expect(CuratedSpaceKnowledge.Lookup.addressedCommand(in: "@planner /curated app") == .app)
+        #expect(CuratedSpaceKnowledge.Lookup.addressedCommand(in: "@planner /curated space") == .space)
+        #expect(CuratedSpaceKnowledge.Lookup.addressedCommand(in: "@planner what is our Space badge?") == nil)
+        #expect(CuratedSpaceKnowledge.Lookup.addressedCommand(in: "@planner quote /curated both") == nil)
+
+        let files = FileManager.default
+        let workspace = files.temporaryDirectory.appendingPathComponent("apex-live-knowledge-\(UUID())")
+        try files.createDirectory(at: workspace, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: workspace) }
+        let directory = ApexAgentStoragePaths.directory("curated-knowledge")
+        // Deliberately refuse to overwrite an existing store, even in the test process.
+        try files.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: directory) }
+
+        let orchestrator = AgentOrchestrator()
+        let bots = BotManager(orchestrator: orchestrator)
+        let spaces = SpaceManager(orchestrator: orchestrator, botManager: bots)
+        let first = spaces.createSpace(
+            name: "Synthetic First", workspacePath: workspace.appendingPathComponent("first").path,
+            seedDefaults: false
+        )
+        let second = spaces.createSpace(
+            name: "Synthetic Second", workspacePath: workspace.appendingPathComponent("second").path,
+            seedDefaults: false
+        )
+        let ids = [first.id, second.id]
+        // The production router resolves the explicit Space ID against the shared registry.
+        SpaceManager.shared.spaces.append(contentsOf: [first, second])
+        defer { SpaceManager.shared.spaces.removeAll { ids.contains($0.id) } }
+
+        let global = "cobalt lantern"
+        let scoped = "juniper compass"
+        try Data("The app-wide badge is \(global).\n".utf8)
+            .write(to: directory.appendingPathComponent("app.txt"), options: .atomic)
+        try Data("The current Space badge is \(scoped).\n".utf8)
+            .write(to: directory.appendingPathComponent("space-\(first.id.uuidString.lowercased()).txt"),
+                   options: .atomic)
+
+        let planner = BotProfile(name: "Planner", title: "Planner")
+        let reviewer = BotProfile(name: "Reviewer", title: "Reviewer")
+        for bot in [planner, reviewer] {
+            bot.modelProvider = .appleOnDevice
+            bots.session(for: bot).toolCallingMode = .disabled
+        }
+
+        // Each question starts in an empty channel. Reviewer cannot copy Planner's
+        // reply; Planner's second Space uses the same identity but fresh context.
+        for (space, name, bot, expectsScopedFact) in [
+            (first, "planner-check", planner, true),
+            (first, "reviewer-check", reviewer, true),
+            (second, "isolation-check", planner, false)
+        ] {
+            let participant = spaces.addBotParticipant(to: space, bot: bot)
+            let channel = spaces.addChannel(to: space, name: name)
+            let trigger = SpaceMessage(
+                senderParticipantId: UUID(), senderName: "Verifier", senderHandle: "verifier", senderKind: .human,
+                content: "@\(participant.handle) /curated both",
+                mentionedHandles: [participant.handle]
+            )
+            trigger.channel = channel
+            channel.messages.append(trigger)
+            await spaces.dispatchBotTurns(
+                bots: [bot], in: space, channel: channel, triggerMessage: trigger, parallel: false
+            )
+
+            let replies = channel.messages.filter { $0.senderKind == .bot }
+            try #require(replies.count == 1, "Expected exactly one live response in \(name).")
+            let reply = try #require(replies.first)
+            #expect(reply.senderParticipantId == participant.id)
+            #expect(!reply.isStreaming)
+            #expect(reply.mentionedHandles.isEmpty)
+            let exactSpaceValue = expectsScopedFact ? "The current Space badge is \(scoped)." : "UNAVAILABLE"
+            #expect(reply.content == "App-wide fact: The app-wide badge is \(global).\nCurrent Space fact: \(exactSpaceValue)")
+            let words = reply.content.lowercased().split { !$0.isLetter }.joined(separator: " ")
+            #expect(words.contains(global), "Missing app-wide fact in \(name): \(reply.content)")
+            #expect(words.contains(scoped) == expectsScopedFact, "Wrong Space fact in \(name): \(reply.content)")
+            if !expectsScopedFact {
+                #expect(words.split(separator: " ").contains("unavailable"))
+            }
+        }
+    }
+
     @Test("system check: executor agent executes shell check through real PTYSession without stalls")
     func liveSystemToolCheck() async throws {
         let pty = try await PTYSession()
