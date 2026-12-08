@@ -5,7 +5,7 @@ final class SettingsAndMCPDashboardUITests: XCTestCase {
 
     private var app: XCUIApplication!
 
-    private func launchFreshApp(isolatedHome: String? = nil) {
+    private func launchFreshApp(isolatedHome: String? = nil, startDynamicTools: Bool = true) {
         continueAfterFailure = false
         if let app {
             app.terminate()
@@ -14,11 +14,16 @@ final class SettingsAndMCPDashboardUITests: XCTestCase {
         let fresh = XCUIApplication()
         fresh.launchEnvironment["APEX_TEST_MODE"] = "1"
         if let isolatedHome {
+            fresh.launchArguments += ["-ApplePersistenceIgnoreState", "YES"]
             fresh.launchEnvironment["HOME"] = isolatedHome
             fresh.launchEnvironment["CFFIXED_USER_HOME"] = isolatedHome
             fresh.launchEnvironment["APEX_WORKSPACE"] = isolatedHome + "/workspace"
             fresh.launchEnvironment["GH_CONFIG_DIR"] = isolatedHome + "/gh"
             fresh.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        }
+        if !startDynamicTools {
+            fresh.launchEnvironment["APEX_DISABLE_DYNAMIC_TOOLS"] = "1"
+            fresh.launchEnvironment["npm_config_offline"] = "true"
         }
         app = fresh
         fresh.launch()
@@ -45,7 +50,7 @@ final class SettingsAndMCPDashboardUITests: XCTestCase {
             if let app, app.state != .notRunning { app.terminate() }
             if home == nil { try? FileManager.default.removeItem(at: scratch) }
         }
-        launchFreshApp(isolatedHome: scratch.path)
+        launchFreshApp(isolatedHome: scratch.path, startDynamicTools: false)
 
         let settings = app.buttons["settingsButton"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
@@ -63,6 +68,19 @@ final class SettingsAndMCPDashboardUITests: XCTestCase {
         )
         XCTAssertTrue(hub.buttons["pluginConnectionHealth"].firstMatch.exists)
         XCTAssertTrue(hub.textFields["pluginConnectionName"].firstMatch.exists)
+
+        let check = hub.buttons.matching(NSPredicate(format: "label == %@", "Check Health for Filesystem MCP")).firstMatch
+        XCTAssertTrue(check.waitForExistence(timeout: 5), "A configured connection should offer its own check")
+        let checkPrefix = "pluginHealthCheck-"
+        XCTAssertTrue(check.identifier.hasPrefix(checkPrefix), "Expected a connection-specific check")
+        let connectionID = check.identifier.dropFirst(checkPrefix.count)
+        let resultID = "pluginHealthResult-\(connectionID)"
+        check.click()
+        let expectedStatus = NSPredicate(format: "identifier == %@ AND value == %@", resultID, "Last check: Not running")
+        XCTAssertTrue(
+            hub.staticTexts.matching(expectedStatus).firstMatch.waitForExistence(timeout: 5),
+            "Checking this stopped connection must report that it is not running"
+        )
     }
 
     func testDiagnosticsSheetSelfCheckLifecycle() throws {

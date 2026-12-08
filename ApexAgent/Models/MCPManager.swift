@@ -196,6 +196,25 @@ final class MCPManager: OrchestratorProvider {
         saveConfigs()
     }
     
+    enum ConnectionCheck: Equatable {
+        case notRegistered
+        case notRunning
+        case responding
+        case notResponding
+    }
+
+    /// Checks a configured process without creating a client or starting a command.
+    func checkRunningConnection(id: UUID) async -> ConnectionCheck {
+        guard servers.contains(where: { $0.id == id }) else { return .notRegistered }
+        guard let client = clients[id], await client.isRunning() else { return .notRunning }
+        guard servers.contains(where: { $0.id == id }) else { return .notRegistered }
+        guard clients[id] === client else { return .notRunning }
+        let responding = await client.ping()
+        guard servers.contains(where: { $0.id == id }) else { return .notRegistered }
+        guard clients[id] === client else { return .notRunning }
+        return responding ? .responding : .notResponding
+    }
+
     func resetClientCircuit(id: UUID) async {
         if let client = clients[id] {
             await client.resetCircuit()

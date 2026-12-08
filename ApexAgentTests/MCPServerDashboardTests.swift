@@ -382,6 +382,33 @@ struct MCPServerDashboardTests {
         #expect(sseConfig.endpointURL == "http://localhost:8080/sse")
     }
 
+    @Test func testRegisteredConnectionHealthDoesNotStartTheRealFilesystemServer() async throws {
+        let live = try #require(liveServer(), "Requires the real cached filesystem MCP server")
+        defer { try? FileManager.default.removeItem(at: live.workspace) }
+        let manager = MCPManager(persistsConfigs: false)
+        let server = MCPServerConfig(name: "Plugins Health Filesystem", command: live.command, arguments: live.arguments)
+
+        #expect(await manager.checkRunningConnection(id: server.id) == .notRegistered)
+        manager.addServer(server)
+        #expect(await manager.checkRunningConnection(id: server.id) == .notRunning)
+        let client = manager.getClient(for: server)
+        #expect(await manager.checkRunningConnection(id: server.id) == .notRunning)
+        #expect(await !client.isRunning())
+
+        do {
+            try await client.start()
+            #expect(await manager.checkRunningConnection(id: server.id) == .responding)
+        } catch {
+            await client.stop()
+            throw error
+        }
+        await client.stop()
+        #expect(await manager.checkRunningConnection(id: server.id) == .notRunning)
+        #expect(await !client.isRunning())
+        manager.removeServer(id: server.id)
+        #expect(await manager.checkRunningConnection(id: server.id) == .notRegistered)
+    }
+
     @Test func testMCPManagerRestartServer() async throws {
         guard let live = liveServer() else {
             Issue.record("no MCP found: @modelcontextprotocol/server-filesystem unavailable via npx")
