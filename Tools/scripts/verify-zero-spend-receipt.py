@@ -27,10 +27,30 @@ def unique_ids(ids, label):
     return set(ids)
 
 
+def case_identity(node):
+    url = node.get("nodeIdentifierURL")
+    identifier = node.get("nodeIdentifier")
+    prefix = "test://com.apple.xcode/ApexAgent/"
+    if not isinstance(url, str) or not url.startswith(prefix):
+        raise ValueError("test case has no valid Xcode identifier URL")
+    target, sep, _ = url[len(prefix):].partition("/")
+    if not sep or not target or not isinstance(identifier, str) or "/" not in identifier:
+        raise ValueError("test case has no valid Xcode method identifier")
+    if any(not part or part in (".", "..") for part in identifier.split("/")):
+        raise ValueError("invalid Xcode method identifier components")
+    # Enumeration uses nodeIdentifier, the exact case name emitted by Xcode.
+    # The separately reported URL sometimes drops the final empty parentheses.
+    # Retain the full method identity, and require the two fields to agree.
+    exact = f"{prefix}{target}/{identifier}"
+    if url != exact and not (identifier.endswith("()") and url == exact[:-2]):
+        raise ValueError("Xcode case method and identifier URL disagree")
+    return exact
+
+
 def test_ids(node):
     if isinstance(node, dict):
         if node.get("nodeType") == "Test Case":
-            yield node.get("nodeIdentifierURL")
+            yield case_identity(node)
         for value in node.values():
             yield from test_ids(value)
     elif isinstance(node, list):

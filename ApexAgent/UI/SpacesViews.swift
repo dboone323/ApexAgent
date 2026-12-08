@@ -361,6 +361,7 @@ private struct SpaceChannelHeaderBar: View {
     let onAddMember: () -> Void
     let onNewChannel: () -> Void
     @State private var showGitHubConnector = false
+    @State private var showGoogleConnector = false
     @State private var showReviewerDefinitions = false
 
     private var localTeammates: [SpaceParticipant] {
@@ -514,6 +515,21 @@ private struct SpaceChannelHeaderBar: View {
             .accessibilityIdentifier("spaceGitHubConnection")
             .sheet(isPresented: $showGitHubConnector) {
                 GitHubSpaceConnectorView(spaceID: space.id, spaceName: space.name)
+                    .id(space.id)
+            }
+
+            Button {
+                showGoogleConnector = true
+            } label: {
+                Image(systemName: "calendar")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Google Calendar connection for this Space")
+            .accessibilityLabel("Space Google Calendar Connection")
+            .accessibilityIdentifier("spaceGoogleConnection")
+            .sheet(isPresented: $showGoogleConnector) {
+                GoogleSpaceConnectorView(spaceID: space.id, spaceName: space.name)
                     .id(space.id)
             }
 
