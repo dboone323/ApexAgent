@@ -1032,7 +1032,8 @@ public final class SpaceManager {
             bot: firstBot,
             in: space,
             channel: targetChannel,
-            threadParentId: humanMsg.threadParentId
+            threadParentId: humanMsg.threadParentId,
+            curatedLookup: CuratedSpaceKnowledge.Lookup.addressedCommand(in: humanMsg.content)
         )
     }
 
@@ -1153,6 +1154,8 @@ public final class SpaceManager {
             drainNextChannelTurnIfAny(for: channelId)
         }
 
+        let curatedLookup = triggerMessage.senderKind == .human
+            ? CuratedSpaceKnowledge.Lookup.addressedCommand(in: triggerMessage.content) : nil
         var queue: [BotProfile] = bots
         var visitedInTurnChain: Set<UUID> = []
         var chainDepth = 0
@@ -1173,9 +1176,10 @@ public final class SpaceManager {
                         bot: bot,
                         in: space,
                         channel: channel,
-                        threadParentId: threadParentId
+                        threadParentId: threadParentId,
+                        curatedLookup: curatedLookup
                     )
-                    if let msg = generatedMessage, !msg.content.isEmpty {
+                    if curatedLookup == nil, let msg = generatedMessage, !msg.content.isEmpty {
                         let newlyMentioned = resolveTargetBots(
                             for: msg.content,
                             in: space,
@@ -1200,11 +1204,12 @@ public final class SpaceManager {
                     bot: bot,
                     in: space,
                     channel: channel,
-                    threadParentId: threadParentId
+                    threadParentId: threadParentId,
+                    curatedLookup: curatedLookup
                 )
 
                 // Detect recursive @mentions in the bot's generated response and pull them in dynamically!
-                if let msg = generatedMessage, !msg.content.isEmpty {
+                if curatedLookup == nil, let msg = generatedMessage, !msg.content.isEmpty {
                     let newlyMentioned = resolveTargetBots(
                         for: msg.content,
                         in: space,
@@ -1245,7 +1250,8 @@ public final class SpaceManager {
         bot: BotProfile,
         in space: SpaceModel,
         channel: SpaceChannel,
-        threadParentId: UUID?
+        threadParentId: UUID?,
+        curatedLookup: CuratedSpaceKnowledge.Lookup? = nil
     ) async -> SpaceMessage? {
         guard let bm = botManager,
               let orchestrator = orchestrator ?? bm.orchestrator else { return nil }
@@ -1316,6 +1322,7 @@ public final class SpaceManager {
                 session: botSession.session,
                 history: [],
                 instructions: instructions,
+                curatedLookup: curatedLookup,
                 orchestrator: orchestrator,
                 onUpdate: { [weak self] partial in
                     let redacted = SecretRedactor.redact(text: partial)
@@ -1347,7 +1354,7 @@ public final class SpaceManager {
             }
         }
         placeholder.isStreaming = false
-        placeholder.mentionedHandles = Self.extractMentions(from: placeholder.content)
+        placeholder.mentionedHandles = curatedLookup == nil ? Self.extractMentions(from: placeholder.content) : []
         botParticipant.presenceState = .online
         channel.updatedAt = Date()
         space.updatedAt = Date()
@@ -1419,7 +1426,8 @@ public final class SpaceManager {
 
         var instructions = """
         === APEX SPACE CONTEXT ===
-        Space Name: \(space.name) (\(space.summary))
+        Space Display Name (conversation metadata, not a curated fact): \(space.name)
+        Space Description (conversation metadata): \(space.summary)
         Current Channel: #\(channel.name) (\(channel.topic))
         Shared Workspace Path: \(space.workspacePath)
         Human Teammates Present: \(humans.isEmpty ? "None" : humans)
@@ -1437,7 +1445,7 @@ public final class SpaceManager {
 
 
         Collaboration Rules for \(bot.name):
-        1. You are in a shared multiplayer Space ('\(space.name)') with both humans and specialist AI agents.
+        1. You are in a shared multiplayer Space with both humans and specialist AI agents.
         2. Address the specific human or agent who spoke last, and stay concise and actionable.
         3. Do the requested work yourself with your own tools. Do NOT reply with a plan to delegate, and do NOT hand the task back to the human. Delegation tools are withheld from you when you are directly @mentioned.
         4. Only tag another teammate with @handle when a genuinely different specialty is required — and then still deliver your own part of the answer.

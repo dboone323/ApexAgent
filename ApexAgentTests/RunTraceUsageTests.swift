@@ -587,7 +587,8 @@ struct CuratedSpaceKnowledgeTests {
             )
             #expect(instructions.hasPrefix(bot.systemInstructions))
             #expect(instructions.contains("App-wide fact: " + global))
-            #expect(instructions.contains("Current Space fact: " + alphaOnly) == sharesAlpha)
+            #expect(instructions.contains("Current Space fact: " + (sharesAlpha ? alphaOnly : "UNAVAILABLE")))
+            #expect(instructions.contains(alphaOnly) == sharesAlpha)
         }
         #expect(ProviderFallbackExecutor.instructionsForAttempt(
             provider: .appleOnDevice, local: "Unscoped turn", hosted: nil
@@ -641,6 +642,8 @@ struct CuratedSpaceKnowledgeTests {
             }.joined()
             #expect(text.contains("App-wide fact: App timezone is Central."))
             #expect(text.contains("Current Space fact: Alpha release codename is Juniper.") == inAlpha)
+            #expect(text.contains("Current Space fact: UNAVAILABLE") == !inAlpha)
+            #expect(text.contains("Do not infer it from a Space display name"))
         }
         let hosted = try #require(ModelRegistry.engine(
             for: .applePCC, curatedKnowledge: .load(for: alpha, from: directory), orchestrator: orchestrator
@@ -686,10 +689,10 @@ struct CuratedSpaceKnowledgeTests {
         let space = factURL(id, in: directory)
         try Data("Other Space fact".utf8).write(to: app)
         try FileManager.default.createSymbolicLink(at: space, withDestinationURL: app)
-        #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock?.contains("Current Space fact") == false)
+        #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock?.contains("Current Space fact: UNAVAILABLE") == true)
         try FileManager.default.removeItem(at: space)
         try FileManager.default.linkItem(at: app, to: space)
-        #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock == nil)
+        #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock?.contains("App-wide fact: UNAVAILABLE") == true)
         try FileManager.default.removeItem(at: space)
 
         for rejected in [
@@ -698,11 +701,11 @@ struct CuratedSpaceKnowledgeTests {
         ] {
             try rejected.write(to: space, options: .atomic)
             let block = try #require(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock)
-            #expect(!block.contains("Current Space fact"))
+            #expect(block.contains("Current Space fact: UNAVAILABLE"))
         }
         try Data("New single-line fact".utf8).write(to: space, options: .atomic)
         #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock?.contains("New single-line fact") == true)
         try FileManager.default.removeItem(at: space)
-        #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock?.contains("Current Space fact") == false)
+        #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock?.contains("Current Space fact: UNAVAILABLE") == true)
     }
 }

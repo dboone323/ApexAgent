@@ -38,6 +38,7 @@ public final class AgentRequestRouter {
         history: [ChatMessage] = [],
         instructions: String = "",
         hostedIngressInstructions: String? = nil,
+        curatedLookup: CuratedSpaceKnowledge.Lookup? = nil,
         orchestrator: AgentOrchestrator,
         onEvent: (@Sendable (RuntimeEvent) -> Void)? = nil,
         onUpdate: (@Sendable (String) -> Void)? = nil
@@ -62,18 +63,7 @@ public final class AgentRequestRouter {
         broadcast(turnEvent)
         onEvent?(turnEvent)
 
-        // 2. Resolve precedence deterministically (BotProfile > Archetype > Global defaults)
-        let archetypeName: String? = switch request.senderIdentity {
-        case .archetype(let type): type.rawValue
-        default: nil
-        }
-        let resolvedContext = AgentPrecedenceResolver.resolve(
-            bot: bot,
-            archetypeName: archetypeName,
-            globalInstructions: instructions,
-            globalProvider: ModelRegistry.activeProvider()
-        )
-
+        // 2. Validate the owning Space before either local lookup or model planning.
         let inheritedSpaceID = RunTraceContext.current?.usageSpaceID
         if let requested = request.spaceID, let inheritedSpaceID, requested != inheritedSpaceID {
             return .failed(error: "The request is not in its owning Space.", isRetryable: false)
@@ -93,6 +83,36 @@ public final class AgentRequestRouter {
         } else {
             curatedKnowledge = .empty
         }
+        if let curatedLookup {
+            guard owningSpaceID != nil else {
+                let state = RuntimeTerminalState.failed(error: "Curated lookup requires an owning Space.", isRetryable: false)
+                let event = RuntimeEvent.completed(requestId: request.id, state: state)
+                broadcast(event)
+                onEvent?(event)
+                return state
+            }
+            // No model, tools or metadata substitutions on this path.
+            let output = SecretRedactor.redact(
+                text: curatedKnowledge.facts(for: curatedLookup).map(\.displayLine).joined(separator: "\n")
+            )
+            let state = RuntimeTerminalState.completed(output: output)
+            let event = RuntimeEvent.completed(requestId: request.id, state: state)
+            broadcast(event)
+            onEvent?(event)
+            return state
+        }
+
+        let archetypeName: String? = switch request.senderIdentity {
+        case .archetype(let type): type.rawValue
+        default: nil
+        }
+        let resolvedContext = AgentPrecedenceResolver.resolve(
+            bot: bot,
+            archetypeName: archetypeName,
+            globalInstructions: instructions,
+            globalProvider: ModelRegistry.activeProvider()
+        )
+
         // Do not infer that a caller's full composed instructions are public.
         // A new or omitted ingress gets only the bot persona (or no shared context).
         let hostedBase = AgentPrecedenceResolver.resolve(
