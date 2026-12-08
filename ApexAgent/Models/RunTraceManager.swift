@@ -214,6 +214,22 @@ public final class RunTraceRecorder: @unchecked Sendable {
         release.signal()
     }
 
+    /// Keep the first positive for a local day while it is still on that day.
+    /// A time-zone change during the run can reuse the date key for another instant.
+    private func cacheCostAlert(for event: RunTraceEvent, spaceID: UUID, calendar: Calendar) {
+        var currentCalendar = calendar
+        currentCalendar.timeZone = calendar.timeZone
+        guard let next = SpaceDailyCostAlertIntent(
+            event: event, runID: runId, spaceID: spaceID, calendar: currentCalendar
+        ) else { return }
+        let day = next.alert.day
+        if let cached = pendingCostAlerts[day],
+           SpaceDailyCostAlert.dayKey(for: cached.alert.recordedAt, calendar: currentCalendar) == day {
+            return
+        }
+        pendingCostAlerts[day] = next
+    }
+
     @discardableResult
     public func appendEvent(_ buildEvent: (Int) -> RunTraceEvent) -> RunTraceEvent {
         lock.lock()
@@ -240,11 +256,8 @@ public final class RunTraceRecorder: @unchecked Sendable {
                 modelAttribution: event.modelAttribution
             )
             trace.events.append(metrics)
-            if let calendar = costAlertStore?.calendar,
-               let intent = SpaceDailyCostAlertIntent(
-                   event: metrics, runID: runId, spaceID: usageSpaceID, calendar: calendar
-               ), pendingCostAlerts[intent.alert.day] == nil {
-                pendingCostAlerts[intent.alert.day] = intent
+            if let calendar = costAlertStore?.calendar {
+                cacheCostAlert(for: metrics, spaceID: usageSpaceID, calendar: calendar)
             }
             persistAndUnlock()
             return metrics
