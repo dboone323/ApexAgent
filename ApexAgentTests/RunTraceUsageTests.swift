@@ -1093,6 +1093,63 @@ struct SpaceDailyCostAlertTests {
         #expect(markers.count == 1)
     }
 
+    @Test func timeZoneShiftPreservesDisplacedMarkerAndAdmitsTheNextLocalDayClaim() throws {
+        let chicago = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: chicago.root) }
+        var pacificCalendar = chicago.calendar
+        pacificCalendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let pacific = SpaceDailyCostAlertStore(root: chicago.root, calendar: pacificCalendar)
+        let space = UUID()
+        let format = ISO8601DateFormatter()
+        let firstTime = try #require(format.date(from: "2026-12-08T06:30:00Z"))
+        let nextTime = try #require(format.date(from: "2026-12-08T09:00:00Z"))
+        let first = RunTraceRecorder.spaceUsage(spaceID: space, store: chicago)
+        record(first, space: space, at: firstTime, cost: 1)
+        let firstMarker = try #require(chicago.load(spaceID: space, now: firstTime))
+        #expect(pacific.load(spaceID: space, now: firstTime) == nil)
+        #expect(pacific.load(spaceID: space, now: nextTime) == nil)
+        let directory = alertDirectory(chicago, space)
+        let marker = directory.appendingPathComponent(firstMarker.day + ".json")
+        let original = try Data(contentsOf: marker)
+
+        let next = RunTraceRecorder.spaceUsage(spaceID: space, store: pacific)
+        record(next, space: space, at: nextTime, cost: 2)
+        let visible = try #require(pacific.load(spaceID: space, now: nextTime))
+        #expect(visible.recordedAt == nextTime)
+        #expect(visible.estimateUSD == 2)
+        let history = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(".displaced-marker-") }
+        #expect(history.count == 1)
+        let archived = try #require(history.first)
+        #expect(try Data(contentsOf: archived) == original)
+    }
+
+    @Test func corruptMarkerDoesNotGetArchivedOrSafelyReplacedAfterTimeZoneChange() throws {
+        let chicago = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: chicago.root) }
+        var pacificCalendar = chicago.calendar
+        pacificCalendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let pacific = SpaceDailyCostAlertStore(root: chicago.root, calendar: pacificCalendar)
+        let space = UUID()
+        let now = Date()
+        let directory = alertDirectory(chicago, space)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let day = SpaceDailyCostAlert.dayKey(for: now, calendar: pacificCalendar)
+        let marker = directory.appendingPathComponent(day + ".json")
+        let corrupt = Data("{not an alert}".utf8)
+        try corrupt.write(to: marker)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: marker.path)
+
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: pacific)
+        record(recorder, space: space, at: now, cost: 3)
+        #expect(pacific.load(spaceID: space, now: now) == nil)
+        #expect(try Data(contentsOf: marker) == corrupt)
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(!names.contains(where: { $0.hasPrefix(".displaced-") }))
+        let trace = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: recorder.workspacePath)
+        #expect(try RunTraceStorage.loadTrace(from: trace).events.count == 1)
+    }
+
     @Test func linkedAlertDirectoryCannotRedirectReadsOrWrites() throws {
         let store = try isolatedStore()
         defer { try? FileManager.default.removeItem(at: store.root) }
