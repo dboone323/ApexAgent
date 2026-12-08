@@ -20,19 +20,26 @@ public final class RunVerificationViewModel: ObservableObject {
 
     public let workspacePath: String?
     private let evalFeedbackDataset: LocalEvalFeedbackDataset
+    private let privateSpaceUsageID: UUID?
 
     public convenience init(workspacePath: String? = nil, initialRunId: String? = nil) {
         self.init(workspacePath: workspacePath, initialRunId: initialRunId, evalFeedbackDataset: .shared)
     }
 
-    init(workspacePath: String?, initialRunId: String?, evalFeedbackDataset: LocalEvalFeedbackDataset) {
+    init(
+        workspacePath: String?,
+        initialRunId: String?,
+        evalFeedbackDataset: LocalEvalFeedbackDataset,
+        privateSpaceUsageID: UUID? = nil
+    ) {
         self.workspacePath = workspacePath
         self.evalFeedbackDataset = evalFeedbackDataset
+        self.privateSpaceUsageID = privateSpaceUsageID
         loadAvailableRuns(selectRunId: initialRunId)
     }
 
     func canSaveEvalFeedback(_ source: EvalFeedbackCandidate.Source) -> Bool {
-        guard let trace = currentTrace, trace.id == selectedRunId else { return false }
+        guard privateSpaceUsageID == nil, let trace = currentTrace, trace.id == selectedRunId else { return false }
         return EvalFeedbackCandidate.Outcome(rawValue: trace.status) != nil
             && (source != .failedRun || trace.status == "failed")
     }
@@ -57,8 +64,13 @@ public final class RunVerificationViewModel: ObservableObject {
 
     /// Discovers all available run traces on disk and selects a target run.
     public func loadAvailableRuns(selectRunId: String? = nil) {
-        let traceURLs = RunTraceStorage.listTraces(workspacePath: workspacePath, limit: 100)
-        let discovered = traceURLs.map { $0.deletingPathExtension().lastPathComponent }
+        let discovered: [String]
+        if let privateSpaceUsageID {
+            discovered = SpaceDailyRunTraceUsage.runIDs(for: privateSpaceUsageID)
+        } else {
+            discovered = RunTraceStorage.listTraces(workspacePath: workspacePath, limit: 100)
+                .map { $0.deletingPathExtension().lastPathComponent }
+        }
         self.availableRunIds = discovered
 
         let targetId = selectRunId ?? discovered.first ?? ""
@@ -74,9 +86,17 @@ public final class RunVerificationViewModel: ObservableObject {
         defer { self.isLoading = false }
 
         do {
-            if let trace = try RunTraceStorage.loadTrace(for: runId, workspacePath: workspacePath) {
+            let selected: RunTrace?
+            if let privateSpaceUsageID {
+                selected = SpaceDailyRunTraceUsage.trace(runID: runId, spaceID: privateSpaceUsageID)
+            } else {
+                selected = try RunTraceStorage.loadTrace(for: runId, workspacePath: workspacePath)
+            }
+            if let trace = selected {
                 self.currentTrace = trace
-                if !trace.artifacts.isEmpty {
+                if privateSpaceUsageID != nil {
+                    self.artifacts = []
+                } else if !trace.artifacts.isEmpty {
                     self.artifacts = trace.artifacts
                 } else {
                     self.artifacts = VerificationArtifactExtractor.extractArtifacts(from: trace)
@@ -96,14 +116,17 @@ public final class RunVerificationViewModel: ObservableObject {
 
     /// Reloads the active run trace from disk to verify persistence across reloads.
     public func reload() {
-        guard !selectedRunId.isEmpty else { return }
-        selectRun(runId: selectedRunId)
+        if privateSpaceUsageID != nil {
+            loadAvailableRuns(selectRunId: selectedRunId.isEmpty ? nil : selectedRunId)
+        } else if !selectedRunId.isEmpty {
+            selectRun(runId: selectedRunId)
+        }
     }
 
     /// Attaches a comment to a verification artifact and persists it immediately with the run's trace.
     public func attachComment(to artifactId: String) {
         let text = (newCommentTexts[artifactId] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !selectedRunId.isEmpty else { return }
+        guard privateSpaceUsageID == nil, !text.isEmpty, !selectedRunId.isEmpty else { return }
 
         let comment = VerificationComment(
             author: commentAuthor.isEmpty ? "User" : commentAuthor,
@@ -135,6 +158,9 @@ public final class RunVerificationViewModel: ObservableObject {
 public struct RunVerificationView: View {
     @StateObject private var viewModel: RunVerificationViewModel
     @Environment(\.dismiss) private var dismiss
+    private let privateSpaceUsageID: UUID?
+    @State private var dailyUsage: SpaceDailyRunTraceUsage?
+    @State private var dailyRefreshRevision = 0
     @State private var choosingCSV = false
     @State private var showingSheetDraft = false
     @State private var selectedCSV: URL?
@@ -143,7 +169,45 @@ public struct RunVerificationView: View {
     @State private var showingCSVError = false
 
     public init(workspacePath: String? = nil, runId: String? = nil) {
+        privateSpaceUsageID = nil
         _viewModel = StateObject(wrappedValue: RunVerificationViewModel(workspacePath: workspacePath, initialRunId: runId))
+    }
+
+    init(privateSpaceUsageID: UUID) {
+        self.privateSpaceUsageID = privateSpaceUsageID
+        _viewModel = StateObject(wrappedValue: RunVerificationViewModel(
+            workspacePath: nil, initialRunId: nil, evalFeedbackDataset: .shared, privateSpaceUsageID: privateSpaceUsageID
+        ))
+    }
+
+    private var dailyUsageSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let dailyUsage {
+                Text("This Space on \(dailyUsage.dayStart, format: .dateTime.month().day()): \(dailyUsage.contributingRunCount) runs with recorded calls")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityIdentifier("spaceDailyRunUsage")
+                RunTraceUsageView(usage: dailyUsage.usage, isDailySummary: true)
+                if dailyUsage.hitTraceLimit {
+                    Text("Trace limit reached. Totals may be incomplete.")
+                        .font(.caption)
+                }
+                if dailyUsage.skippedTraceCount > 0 {
+                    Text("Excluded \(dailyUsage.skippedTraceCount) unreadable, linked, or oversized trace files.")
+                        .font(.caption)
+                }
+                Text("""
+                    Checked \(dailyUsage.sampledTraceCount) of up to \(SpaceDailyRunTraceUsage.traceLimit) retained trace files.
+                    Archived and expired files are not included; each file is limited to \(SpaceDailyRunTraceUsage.traceByteLimit / 1_024) KiB.
+                    """)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView("Reading this Space’s usage…")
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     public var body: some View {
@@ -164,24 +228,28 @@ public struct RunVerificationView: View {
 
             Divider()
 
-            if let trace = viewModel.currentTrace {
-                RunTraceUsageView(usage: RunTraceUsage(trace: trace))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-
-                if viewModel.canSaveEvalFeedback(.negativeFeedback) {
-                    evalFeedbackBar
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
+            if let privateSpaceUsageID {
+                // Leave the header and status outside: expanded dimensions stay reachable
+                // within the available native sheet even when more than one is open.
+                ScrollView {
+                    VStack(spacing: 0) {
+                        dailyUsageSection
+                            .task(id: dailyRefreshRevision) {
+                                let snapshot = await Task.detached(priority: .utility) {
+                                    SpaceDailyRunTraceUsage.load(spaceID: privateSpaceUsageID)
+                                }.value
+                                guard !Task.isCancelled else { return }
+                                dailyUsage = snapshot
+                            }
+                        Divider()
+                        selectedRunDetail
+                        verificationArtifacts
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                Divider()
-            }
-
-            // Artifact List
-            if viewModel.artifacts.isEmpty {
-                emptyStateView
             } else {
-                artifactListView
+                selectedRunDetail
+                verificationArtifacts
             }
 
             if let status = viewModel.statusMessage {
@@ -233,6 +301,31 @@ public struct RunVerificationView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(verbatim: csvError)
+        }
+    }
+
+    @ViewBuilder
+    private var selectedRunDetail: some View {
+        if let trace = viewModel.currentTrace {
+            RunTraceUsageView(usage: RunTraceUsage(trace: trace))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+
+            if viewModel.canSaveEvalFeedback(.negativeFeedback) {
+                evalFeedbackBar
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+            }
+            Divider()
+        }
+    }
+
+    @ViewBuilder
+    private var verificationArtifacts: some View {
+        if viewModel.artifacts.isEmpty {
+            emptyStateView
+        } else {
+            artifactListView
         }
     }
 
@@ -323,6 +416,7 @@ public struct RunVerificationView: View {
 
             Button {
                 viewModel.reload()
+                dailyRefreshRevision &+= 1
             } label: {
                 Label("Reload", systemImage: "arrow.clockwise")
             }
