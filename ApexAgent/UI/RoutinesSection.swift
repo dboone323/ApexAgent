@@ -199,6 +199,46 @@ extension EnvironmentValues {
         set { self[RoutineManagerEnvironmentKey.self] = newValue }
     }
 }
+struct ScheduledLocalNoteSettings: View {
+    @Environment(\.dismiss) private var dismiss
+    private let queue = ScheduledLocalNotes.shared
+    @State private var chooseTime = false
+    @State private var date = Date().addingTimeInterval(3_600)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Schedule a Local Status Note").font(.headline)
+            Text("Objective: \(ScheduledLocalNote.objective)")
+            Text("Done when: \(ScheduledLocalNote.doneCriterion)")
+            Text("Cost: \(ScheduledLocalNote.cost). Prepares only while this app is open; nothing is published without approval.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let active = queue.active {
+                Text("Existing schedule: \(active.scheduledAt.formatted())")
+                    .accessibilityIdentifier("scheduledLocalNoteSaved")
+                Text(active.phase == .pending ? "Review the note in the Decision Inbox." : "Waiting for its app-open check.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Toggle("Choose a specific date and time", isOn: $chooseTime)
+                if chooseTime {
+                    DatePicker("Run once at", selection: $date, displayedComponents: [.date, .hourAndMinute])
+                } else {
+                    Text("Run once on the next check while the app is open.").foregroundStyle(.secondary)
+                }
+                Button("Schedule Once") { queue.schedule(at: chooseTime ? date : Date()) }
+                    .accessibilityIdentifier("scheduleLocalNoteOnce")
+            }
+            if let error = queue.errorMessage { Text(error).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .accessibilityIdentifier("scheduledLocalNoteSettingsDone")
+            }
+        }
+        .padding(20)
+        .frame(width: 470)
+    }
+}
+
 // MARK: - Routine Run Receipts & History
 
 struct RoutineRunHistorySheet: View {
@@ -208,11 +248,12 @@ struct RoutineRunHistorySheet: View {
         envRoutineManager ?? RoutineManager.shared
     }
     @State private var selectedRun: RoutineRun?
+    private let scheduledNotes = ScheduledLocalNotes.shared
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if routineManager.recentRuns.isEmpty {
+                if routineManager.recentRuns.isEmpty && scheduledNotes.history.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "clock.badge.checkmark")
                             .font(.system(size: 36))
@@ -229,6 +270,24 @@ struct RoutineRunHistorySheet: View {
                     .padding()
                 } else {
                     List {
+                        if !scheduledNotes.history.isEmpty {
+                            Section("Scheduled local notes") {
+                                ForEach(scheduledNotes.history) { entry in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(ScheduledLocalNote.title).font(.headline)
+                                        Text("Scheduled: \(entry.scheduledAt.formatted()) · Cost: \(ScheduledLocalNote.cost)")
+                                        if let time = entry.decidedAt { Text("Decided: \(time.formatted())") }
+                                        if let note = entry.publishedNote {
+                                            Text("Approved and published locally").font(.caption.bold())
+                                            Text(verbatim: note).accessibilityIdentifier("scheduledPublishedNote")
+                                        } else if let reason = entry.skipReason {
+                                            Text(reason).accessibilityIdentifier("scheduledSkippedNote")
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                            }
+                        }
                         ForEach(routineManager.recentRuns) { run in
                             RoutineRunRow(run: run)
                                 .contentShape(Rectangle())
@@ -244,7 +303,7 @@ struct RoutineRunHistorySheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") {
                         dismiss()
-                    }
+                    }.accessibilityIdentifier("routineRunHistoryClose")
                 }
                 if !routineManager.recentRuns.isEmpty {
                     ToolbarItem(placement: .destructiveAction) {

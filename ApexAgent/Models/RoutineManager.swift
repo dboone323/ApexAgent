@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import SwiftData
 import Observation
 import AppKit
@@ -445,4 +446,296 @@ final class RoutineManager: Observable {
         return md
     }
 
+}
+
+// MARK: - Local one-shot status note (Issue #184)
+
+/// No generic executor: an approval commits this one note to local history.
+struct ScheduledLocalNote: Codable, Equatable, Identifiable, Sendable {
+    enum Phase: String, Codable, Sendable {
+        case scheduled, claimed, pending, published, skipped
+        var isTerminal: Bool { self == .published || self == .skipped }
+    }
+
+    static let title = "Local status note"
+    static let objective = "Prepare a status note for the owner to review."
+    static let doneCriterion = "The current approved note appears once in local run history."
+    static let reason = "The one-time schedule is due. Only local run history will change."
+    static let cost = "$0.00"
+    static let defaultNote = "Scheduled check-in: review what changed and decide the next step."
+
+    let scheduleID: UUID
+    let id: UUID
+    let scheduledAt: Date
+    var phase: Phase
+    var claimedAt: Date?
+    var revision: UUID?
+    var note: String?
+    var decidedAt: Date?
+
+    var publishedNote: String? { phase == .published ? note : nil }
+    var skipReason: String? { phase == .skipped ? "Rejected by owner; nothing was published." : nil }
+}
+
+struct ScheduledLocalNoteStore: Sendable {
+    enum StoreError: LocalizedError, Equatable {
+        case storage, invalidTime, full, active, stale, invalidNote
+
+        var errorDescription: String? {
+            switch self {
+            case .storage: "Local schedule storage is unavailable. No decision was applied."
+            case .invalidTime: "Choose a valid date for the one-time schedule."
+            case .full: "Local run history is full. No new schedule was saved."
+            case .active: "Finish the existing one-time schedule first."
+            case .stale: "The proposal changed or was already decided. Review the current revision."
+            case .invalidNote: "Enter a note of 1 to 2,048 UTF-8 bytes using plain text."
+            }
+        }
+    }
+
+    private struct Ledger: Codable {
+        var schema = 1
+        var entries: [ScheduledLocalNote] = []
+    }
+
+    let directory: URL
+    private var ledgerURL: URL { directory.appendingPathComponent("scheduled-local-notes-v1.json") }
+    private static let maxBytes = 256 * 1024
+
+    func schedule(at date: Date) throws -> [ScheduledLocalNote] {
+        guard date.timeIntervalSinceReferenceDate.isFinite else { throw StoreError.invalidTime }
+        return try locked { ledger in
+            guard !ledger.entries.contains(where: { !$0.phase.isTerminal }) else { throw StoreError.active }
+            guard ledger.entries.count < 40 else { throw StoreError.full }
+            ledger.entries.append(ScheduledLocalNote(
+                scheduleID: UUID(), id: UUID(), scheduledAt: date, phase: .scheduled
+            ))
+            try persist(ledger)
+            return ledger.entries
+        }
+    }
+
+    /// Called only by the running Mac UI. The claim is persisted before
+    /// preparation. A restart can finish the same claim, never create a new run.
+    func prepareDue(now: Date = Date()) throws -> [ScheduledLocalNote] {
+        guard FileManager.default.fileExists(atPath: ledgerURL.path) else { return [] }
+        return try locked { ledger in
+            guard let index = ledger.entries.firstIndex(where: { !$0.phase.isTerminal }) else { return ledger.entries }
+            if ledger.entries[index].phase == .scheduled && ledger.entries[index].scheduledAt <= now {
+                ledger.entries[index].phase = .claimed
+                ledger.entries[index].claimedAt = now
+                try persist(ledger)
+            }
+            if ledger.entries[index].phase == .claimed {
+                ledger.entries[index].phase = .pending
+                ledger.entries[index].revision = UUID()
+                ledger.entries[index].note = ScheduledLocalNote.defaultNote
+                try persist(ledger)
+            }
+            return ledger.entries
+        }
+    }
+
+    func edit(id: UUID, revision: UUID, note: String) throws -> [ScheduledLocalNote] {
+        let clean = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.utf8.count <= 2_048,
+              !clean.unicodeScalars.contains(where: {
+                  CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\t"
+              }) else { throw StoreError.invalidNote }
+        return try decide(id: id, revision: revision) {
+            $0.note = clean
+            $0.revision = UUID()
+        }
+    }
+
+    func approve(id: UUID, revision: UUID, now: Date = Date()) throws -> [ScheduledLocalNote] {
+        try decide(id: id, revision: revision) {
+            $0.phase = .published
+            $0.decidedAt = now
+        }
+    }
+
+    func reject(id: UUID, revision: UUID, now: Date = Date()) throws -> [ScheduledLocalNote] {
+        try decide(id: id, revision: revision) {
+            $0.phase = .skipped
+            $0.decidedAt = now
+            $0.note = nil
+        }
+    }
+
+    // One atomic replacement records the decision and its outcome. The local
+    // history reads this source directly; there is no second publication write.
+    private func decide(id: UUID, revision: UUID, action: (inout ScheduledLocalNote) -> Void) throws -> [ScheduledLocalNote] {
+        try locked { ledger in
+            guard let index = ledger.entries.firstIndex(where: {
+                $0.id == id && $0.phase == .pending && $0.revision == revision && $0.note != nil
+            }) else { throw StoreError.stale }
+            action(&ledger.entries[index])
+            try persist(ledger)
+            return ledger.entries
+        }
+    }
+
+    private func locked<T>(_ body: (inout Ledger) throws -> T) throws -> T {
+        guard directory.isFileURL,
+              (try? directory.deletingLastPathComponent().resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+        else { throw StoreError.storage }
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: directory.path) {
+            do {
+                try fm.createDirectory(at: directory, withIntermediateDirectories: false,
+                                       attributes: [.posixPermissions: 0o700])
+            } catch where !fm.fileExists(atPath: directory.path) {
+                throw StoreError.storage
+            } catch {}
+        }
+        let meta = try directory.resourceValues(forKeys: [.volumeIsLocalKey, .isDirectoryKey, .isSymbolicLinkKey])
+        let permissions = try fm.attributesOfItem(atPath: directory.path)[.posixPermissions] as? NSNumber
+        guard meta.volumeIsLocal == true, meta.isDirectory == true, meta.isSymbolicLink == false,
+              let permissions, permissions.intValue & 0o077 == 0 else {
+            throw StoreError.storage
+        }
+        let path = directory.appendingPathComponent("scheduled-local-notes-v1.lock").path
+        let fd = Darwin.open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw StoreError.storage }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              info.st_nlink == 1, flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw StoreError.storage }
+        defer { _ = flock(fd, LOCK_UN) }
+        var ledger = try load()
+        return try body(&ledger)
+    }
+
+    private func load() throws -> Ledger {
+        let fd = Darwin.open(ledgerURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0 && errno == ENOENT { return Ledger() }
+        guard fd >= 0 else { throw StoreError.storage }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              info.st_nlink == 1, info.st_size <= off_t(Self.maxBytes),
+              let data = try file.read(upToCount: Self.maxBytes + 1), data.count <= Self.maxBytes,
+              let ledger = try? JSONDecoder().decode(Ledger.self, from: data), ledger.schema == 1,
+              ledger.entries.count <= 40 else { throw StoreError.storage }
+        return ledger
+    }
+
+    private func persist(_ ledger: Ledger) throws {
+        let data = try JSONEncoder().encode(ledger)
+        guard data.count <= Self.maxBytes else { throw StoreError.storage }
+        try data.write(to: ledgerURL, options: .atomic)
+    }
+}
+
+@Observable @MainActor
+final class ScheduledLocalNotes {
+    static let shared = ScheduledLocalNotes(
+        environment: ProcessInfo.processInfo.environment,
+        home: FileManager.default.homeDirectoryForCurrentUser
+    )
+
+    private let store: ScheduledLocalNoteStore?
+    private let forbiddenTestHome: URL?
+    @ObservationIgnored private var tail: Task<Void, Never>?
+    @ObservationIgnored private var tickQueued = false
+
+    init(environment: [String: String], home: URL) {
+        let root: URL
+        forbiddenTestHome = environment["APEX_TEST_MODE"] == "1" ? home : nil
+        if environment["APEX_TEST_MODE"] == "1" {
+            guard let workspace = environment["APEX_WORKSPACE"], workspace.hasPrefix("/") else {
+                store = nil
+                return
+            }
+            root = URL(fileURLWithPath: workspace, isDirectory: true).standardizedFileURL
+            guard root.path != "/" && root.path != home.standardizedFileURL.path else {
+                store = nil
+                return
+            }
+        } else {
+            root = home
+        }
+        store = ScheduledLocalNoteStore(directory: root.appendingPathComponent(".apex-local-scheduled-notes", isDirectory: true))
+    }
+
+    private(set) var entries: [ScheduledLocalNote] = []
+    private(set) var errorMessage: String?
+    var active: ScheduledLocalNote? { entries.first { !$0.phase.isTerminal } }
+    var pending: ScheduledLocalNote? { active?.phase == .pending ? active : nil }
+    var history: [ScheduledLocalNote] { entries.reversed().filter { $0.phase.isTerminal } }
+
+    @discardableResult
+    func tick() -> Task<Void, Never>? {
+        guard !tickQueued else { return tail }
+        return enqueue(isTick: true) { try $0.prepareDue() }
+    }
+
+    @discardableResult
+    func schedule(at date: Date) -> Task<Void, Never>? {
+        enqueue {
+            _ = try $0.schedule(at: date)
+            return try $0.prepareDue()
+        }
+    }
+
+    @discardableResult
+    func edit(_ proposal: ScheduledLocalNote, note: String) -> Task<Void, Never>? {
+        guard let revision = proposal.revision else { return nil }
+        return enqueue { try $0.edit(id: proposal.id, revision: revision, note: note) }
+    }
+
+    @discardableResult
+    func approve(_ proposal: ScheduledLocalNote) -> Task<Void, Never>? {
+        guard let revision = proposal.revision else { return nil }
+        return enqueue { try $0.approve(id: proposal.id, revision: revision) }
+    }
+
+    @discardableResult
+    func reject(_ proposal: ScheduledLocalNote) -> Task<Void, Never>? {
+        guard let revision = proposal.revision else { return nil }
+        return enqueue { try $0.reject(id: proposal.id, revision: revision) }
+    }
+
+    private func enqueue(
+        isTick: Bool = false,
+        _ operation: @escaping @Sendable (ScheduledLocalNoteStore) throws -> [ScheduledLocalNote]
+    ) -> Task<Void, Never>? {
+        let storageError = ScheduledLocalNoteStore.StoreError.storage.localizedDescription
+        guard let store else {
+            if errorMessage != storageError { errorMessage = storageError }
+            return nil
+        }
+        if isTick { tickQueued = true }
+        let previous = tail
+        let forbidden = forbiddenTestHome
+        // Order requests and publish their results on MainActor. All filesystem
+        // work, including test-workspace validation, executes in the detached task.
+        let next = Task { @MainActor [weak self] in
+            await previous?.value
+            let job = Task.detached(priority: .utility) {
+                if let forbidden {
+                    let root = store.directory.deletingLastPathComponent().resolvingSymlinksInPath().path
+                    guard root != "/", root != forbidden.resolvingSymlinksInPath().path else {
+                        throw ScheduledLocalNoteStore.StoreError.storage
+                    }
+                }
+                return try operation(store)
+            }
+            defer { if isTick { self?.tickQueued = false } }
+            do {
+                let latest = try await job.value
+                guard let self else { return }
+                if entries != latest { entries = latest }
+                if !isTick || errorMessage == storageError { errorMessage = nil }
+            } catch let error as ScheduledLocalNoteStore.StoreError {
+                self?.errorMessage = error.localizedDescription
+            } catch {
+                self?.errorMessage = storageError
+            }
+        }
+        tail = next
+        return next
+    }
 }

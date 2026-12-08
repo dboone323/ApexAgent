@@ -247,6 +247,8 @@ struct SettingsView: View {
     @State private var publicReaderOrigins = ""
     @State private var publicReaderOriginsStatus = ""
     @State private var showingResetConfirm = false
+    @State private var showingLocalSchedule = false
+    @State private var showingLocalRunHistory = false
     @State private var showingQuickModeConfirm = false
     @State private var pendingQuickModeAction: (() -> Void)?
     @State private var braveSaveTask: Task<Void, Never>?
@@ -341,6 +343,12 @@ struct SettingsView: View {
                         }
                         .accessibilityIdentifier("openLocalMCPServer")
                     }
+                    Section("Scheduled work") {
+                        Button("Schedule Local Note") { showingLocalSchedule = true }
+                            .accessibilityIdentifier("openScheduledLocalNote")
+                        Button("Local Run History") { showingLocalRunHistory = true }
+                            .accessibilityIdentifier("openScheduledLocalRunHistory")
+                    }
                     modelConfigSection
                     reasoningSection
                     apiCredentialsSection
@@ -382,6 +390,8 @@ struct SettingsView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showingLocalSchedule) { ScheduledLocalNoteSettings() }
+            .sheet(isPresented: $showingLocalRunHistory) { RoutineRunHistorySheet() }
             .navigationTitle("Settings")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

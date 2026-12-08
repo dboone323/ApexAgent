@@ -325,6 +325,13 @@ struct ContentView: View {
         }
         .task {
             while !Task.isCancelled {
+                ScheduledLocalNotes.shared.tick()
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { break }
+            }
+        }
+        .task {
+            while !Task.isCancelled {
                 botManager.expireStalePeerApprovals()
                 try? await Task.sleep(for: .seconds(30))
             }
