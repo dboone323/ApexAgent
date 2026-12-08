@@ -48,6 +48,48 @@ struct LongRunTests {
         }
     }
 
+    @Test func testBudgetStopsCountsPersistedLimitsAndMarksPartialEvidenceWithoutWrites() async throws {
+        let dir = try createTempDirectory(prefix: "apex-budget-stops")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LongRunCheckpointStore(baseDirectory: dir)
+        let empty = try await store.audit().budgetStops
+        #expect(empty.readComplete)
+        #expect(empty.observedBudgetStopCount == 0)
+        #expect(empty.observedCountsByType == ["time": 0, "tokens": 0, "steps": 0])
+
+        let statuses: [LongRunStatus] = [
+            .budgetExceeded(type: .time, limit: 2, actual: 3),
+            .budgetExceeded(type: .tokens, limit: 2, actual: 3),
+            .budgetExceeded(type: .tokens, limit: 4, actual: 5),
+            .failed(reason: "Private detail: budget-like text is not a budget stop"),
+            .queued
+        ]
+        var original: [URL: Data] = [:]
+        for state in statuses {
+            let id = UUID()
+            let spec = LongRunSpec(id: id, name: "Private run label", steps: [])
+            try await store.save(checkpoint: LongRunCheckpoint(runId: id, spec: spec, status: state))
+            let file = await store.latestCheckpointURL(for: id)
+            original[file] = try Data(contentsOf: file)
+        }
+        let missing = await store.runDirectory(for: UUID())
+        try FileManager.default.createDirectory(at: missing, withIntermediateDirectories: false)
+
+        let summary = try await store.audit().budgetStops
+        #expect(!summary.readComplete)
+        #expect(summary.unreadableCheckpointCount == 1)
+        #expect(summary.observedBudgetStopCount == 3)
+        #expect(summary.observedCountsByType == ["time": 1, "tokens": 2, "steps": 0])
+        let data = try JSONEncoder().encode(summary)
+        let payload = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(Set(payload.keys) == ["readComplete", "unreadableCheckpointCount",
+                                     "observedBudgetStopCount", "observedCountsByType"])
+        for (file, bytes) in original {
+            #expect(try Data(contentsOf: file) == bytes)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: missing.path).isEmpty)
+    }
+
     @Test("Read-only audit never mistakes unreadable run records for an empty store")
     func testReadOnlyAuditCountsUnreadableCheckpoints() async throws {
         let dir = try createTempDirectory(prefix: "apex-long-run-audit-incomplete")
