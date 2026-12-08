@@ -290,3 +290,125 @@ struct SpaceDailyRunTraceUsage: Sendable, Equatable {
         return trace
     }
 }
+
+/// An app estimate from the first recorded positive execution, not a bill or a budget limit.
+struct SpaceDailyCostAlert: Codable, Sendable, Equatable {
+    let spaceID: UUID
+    let day: String
+    let recordedAt: Date
+    let estimateUSD: Decimal
+
+    init?(event: RunTraceEvent, spaceID: UUID, calendar: Calendar) {
+        guard event.kind == .modelCall, event.modelCallOrigin == .confirmedExecution,
+              event.modelAttribution?.spaceID == spaceID,
+              let estimate = event.modelCostEstimateUSD, !estimate.isNaN, estimate > 0 else { return nil }
+        self.spaceID = spaceID
+        day = Self.dayKey(for: event.timestamp, calendar: calendar)
+        recordedAt = event.timestamp
+        estimateUSD = estimate
+    }
+
+    static func dayKey(for date: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.era, .year, .month, .day], from: date)
+        return [parts.era, parts.year, parts.month, parts.day].map { String($0 ?? 0) }.joined(separator: "-")
+    }
+}
+
+/// A separate private marker per Space/day. The write queue does not run on the main actor;
+/// the directory descriptor and exclusive final rename make the claim safe across app instances.
+struct SpaceDailyCostAlertStore: Sendable {
+    static let didRecord = Notification.Name("SpaceDailyCostAlertStore.didRecord")
+    private static let queue = DispatchQueue(label: "ApexAgent.SpaceDailyCostAlert", qos: .utility)
+    private static let maximumBytes = 4_096
+
+    let root: URL
+    let calendar: Calendar
+
+    init(root: URL = ApexAgentStoragePaths.directory("space-usage"), calendar: Calendar = .autoupdatingCurrent) {
+        self.root = root
+        self.calendar = calendar
+    }
+
+    func enqueue(_ alerts: [SpaceDailyCostAlert]) {
+        guard !alerts.isEmpty else { return }
+        Self.queue.async {
+            for alert in alerts where claim(alert) {
+                NotificationCenter.default.post(name: Self.didRecord, object: alert.spaceID)
+            }
+        }
+    }
+
+    /// Run from a worker (like the dashboard read), never from the main actor.
+    func load(spaceID: UUID, now: Date = Date()) -> SpaceDailyCostAlert? {
+        let day = SpaceDailyCostAlert.dayKey(for: now, calendar: calendar)
+        let alert: SpaceDailyCostAlert? = Self.queue.sync {
+            withDirectory(spaceID: spaceID, create: false) { directory in
+                let descriptor = Darwin.openat(directory, fileName(for: day), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard descriptor >= 0 else { return nil }
+                let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+                defer { try? file.close() }
+                var info = stat()
+                guard Darwin.fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+                      info.st_nlink == 1, info.st_uid == getuid(), info.st_mode & 0o077 == 0, info.st_size > 0, info.st_size <= Self.maximumBytes,
+                      let data = try? file.read(upToCount: Self.maximumBytes + 1), data.count <= Self.maximumBytes,
+                      let alert = try? JSONDecoder().decode(SpaceDailyCostAlert.self, from: data),
+                      alert.spaceID == spaceID, alert.day == day, alert.recordedAt <= now,
+                      SpaceDailyCostAlert.dayKey(for: alert.recordedAt, calendar: calendar) == day,
+                      !alert.estimateUSD.isNaN, alert.estimateUSD > 0 else { return nil }
+                return alert
+            }
+        }
+        return alert
+    }
+
+    private func claim(_ alert: SpaceDailyCostAlert) -> Bool {
+        guard let data = try? JSONEncoder().encode(alert) else { return false }
+        return withDirectory(spaceID: alert.spaceID, create: true) { directory in
+            let target = fileName(for: alert.day)
+            var existing = stat()
+            guard Darwin.fstatat(directory, target, &existing, AT_SYMLINK_NOFOLLOW) != 0,
+                  errno == ENOENT else { return false }
+            let temporary = ".pending-" + UUID().uuidString
+            let descriptor = Darwin.openat(
+                directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600)
+            )
+            guard descriptor >= 0 else { return false }
+            let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            defer {
+                try? file.close()
+                _ = Darwin.unlinkat(directory, temporary, 0)
+            }
+            do {
+                try file.write(contentsOf: data)
+                try file.synchronize()
+            } catch {
+                return false
+            }
+            // Never publish a partial marker or replace a winner, even if another process races.
+            return Darwin.renameatx_np(directory, temporary, directory, target, UInt32(RENAME_EXCL)) == 0
+        } ?? false
+    }
+
+    private func fileName(for day: String) -> String { day + ".json" }
+
+    private func withDirectory<T>(
+        spaceID: UUID, create: Bool, _ body: (Int32) -> T?
+    ) -> T? {
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        let rootFD = Darwin.open(root.path, flags)
+        guard rootFD >= 0 else { return nil }
+        defer { Darwin.close(rootFD) }
+        let spaceFD = Darwin.openat(rootFD, spaceID.uuidString, flags)
+        guard spaceFD >= 0 else { return nil }
+        defer { Darwin.close(spaceFD) }
+        let apexFD = Darwin.openat(spaceFD, ".apex", flags)
+        guard apexFD >= 0 else { return nil }
+        defer { Darwin.close(apexFD) }
+        let name = "daily-cost-alerts"
+        if create, Darwin.mkdirat(apexFD, name, mode_t(0o700)) != 0, errno != EEXIST { return nil }
+        let alertFD = Darwin.openat(apexFD, name, flags)
+        guard alertFD >= 0 else { return nil }
+        defer { Darwin.close(alertFD) }
+        return body(alertFD)
+    }
+}
