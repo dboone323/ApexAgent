@@ -297,15 +297,22 @@ struct SpaceDailyCostAlert: Codable, Sendable, Equatable {
     let day: String
     let recordedAt: Date
     let estimateUSD: Decimal
+    /// Preserve the calendar provenance needed to distinguish a zone shift from corruption.
+    /// Legacy markers are readable in their valid day but cannot be displaced without proof.
+    let recordedTimeZoneID: String?
 
     init?(event: RunTraceEvent, spaceID: UUID, calendar: Calendar) {
         guard event.kind == .modelCall, event.modelCallOrigin == .confirmedExecution,
               event.modelAttribution?.spaceID == spaceID,
               let estimate = event.modelCostEstimateUSD, !estimate.isNaN, estimate > 0 else { return nil }
         self.spaceID = spaceID
-        day = Self.dayKey(for: event.timestamp, calendar: calendar)
+        var recordingCalendar = calendar
+        let timeZone = calendar.timeZone
+        recordingCalendar.timeZone = timeZone
+        day = Self.dayKey(for: event.timestamp, calendar: recordingCalendar)
         recordedAt = event.timestamp
         estimateUSD = estimate
+        recordedTimeZoneID = timeZone.identifier
     }
 
     static func dayKey(for date: Date, calendar: Calendar) -> String {
@@ -388,6 +395,8 @@ struct SpaceDailyCostAlertStore: Sendable {
                 var publishedDays: Set<String> = []
                 for intent in intents {
                     let day = intent.alert.day
+                    guard isValid(intent.alert, day: day, spaceID: spaceID) else { continue }
+                    preserveDisplacedClaim(day, spaceID: spaceID, in: directory)
                     if recover(day, spaceID: spaceID, directory: directory, apex: apex) {
                         publishedDays.insert(day)
                     }
@@ -431,9 +440,52 @@ struct SpaceDailyCostAlertStore: Sendable {
     }
 
     private func isValid(_ alert: SpaceDailyCostAlert, day: String, spaceID: UUID) -> Bool {
-        alert.spaceID == spaceID && alert.day == day
-            && SpaceDailyCostAlert.dayKey(for: alert.recordedAt, calendar: calendar) == day
-            && !alert.estimateUSD.isNaN && alert.estimateUSD > 0
+        dayAlignment(of: alert, day: day, spaceID: spaceID) == .current
+    }
+
+    private enum DayAlignment {
+        case current
+        case displaced
+        case invalid
+    }
+
+    private func dayAlignment(of alert: SpaceDailyCostAlert, day: String, spaceID: UUID) -> DayAlignment {
+        guard alert.spaceID == spaceID, alert.day == day,
+              !alert.estimateUSD.isNaN, alert.estimateUSD > 0,
+              alert.recordedAt.timeIntervalSinceReferenceDate.isFinite else { return .invalid }
+        let currentZone = calendar.timeZone
+        var local = calendar
+        local.timeZone = currentZone
+        let sameDay = SpaceDailyCostAlert.dayKey(for: alert.recordedAt, calendar: local) == day
+        guard let origin = alert.recordedTimeZoneID else {
+            return sameDay ? .current : .invalid
+        }
+        guard let recordingZone = TimeZone(identifier: origin) else { return .invalid }
+        local.timeZone = recordingZone
+        guard SpaceDailyCostAlert.dayKey(for: alert.recordedAt, calendar: local) == day else { return .invalid }
+        return sameDay ? .current : .displaced
+    }
+
+    /// Called with the Space writer lock held, only when preparing a valid current-day claim.
+    /// Preserve a proven displaced record instead of overwriting or recasting it as a
+    /// different day's alert. Corrupt, unsafe, or unverifiable slots stay untouched.
+    private func preserveDisplacedClaim(_ day: String, spaceID: UUID, in directory: Int32) {
+        let marker = fileName(day)
+        if case .bytes(let bytes) = read(marker, in: directory),
+           let alert = try? JSONDecoder().decode(SpaceDailyCostAlert.self, from: bytes),
+           dayAlignment(of: alert, day: day, spaceID: spaceID) == .displaced {
+            let archive = ".displaced-marker-" + day + "-" + UUID().uuidString + ".json"
+            _ = Darwin.renameatx_np(directory, marker, directory, archive, UInt32(RENAME_EXCL))
+        }
+
+        let pending = pendingName(day)
+        if case .bytes(let bytes) = read(pending, in: directory),
+           let intent = try? JSONDecoder().decode(SpaceDailyCostAlertIntent.self, from: bytes),
+           SpaceDailyCostAlertIntent.isRunID(intent.runID),
+           dayAlignment(of: intent.alert, day: day, spaceID: spaceID) == .displaced {
+            let archive = ".displaced-pending-" + day + "-" + UUID().uuidString + ".json"
+            _ = Darwin.renameatx_np(directory, pending, directory, archive, UInt32(RENAME_EXCL))
+        }
     }
 
     private func recover(_ day: String, spaceID: UUID, directory: Int32, apex: Int32) -> Bool {
