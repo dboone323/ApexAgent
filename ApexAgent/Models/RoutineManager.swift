@@ -451,8 +451,8 @@ final class RoutineManager: Observable {
 // MARK: - Local one-shot status note (Issue #184)
 
 /// No generic executor: an approval commits this one note to local history.
-struct ScheduledLocalNote: Codable, Equatable, Identifiable {
-    enum Phase: String, Codable {
+struct ScheduledLocalNote: Codable, Equatable, Identifiable, Sendable {
+    enum Phase: String, Codable, Sendable {
         case scheduled, claimed, pending, published, skipped
         var isTerminal: Bool { self == .published || self == .skipped }
     }
@@ -477,7 +477,7 @@ struct ScheduledLocalNote: Codable, Equatable, Identifiable {
     var skipReason: String? { phase == .skipped ? "Rejected by owner; nothing was published." : nil }
 }
 
-struct ScheduledLocalNoteStore {
+struct ScheduledLocalNoteStore: Sendable {
     enum StoreError: LocalizedError, Equatable {
         case storage, invalidTime, full, active, stale, invalidNote
 
@@ -631,15 +631,34 @@ struct ScheduledLocalNoteStore {
 
 @Observable @MainActor
 final class ScheduledLocalNotes {
-    static let shared = ScheduledLocalNotes()
-    private let store: ScheduledLocalNoteStore = {
-        let env = ProcessInfo.processInfo.environment
-        var root = FileManager.default.homeDirectoryForCurrentUser
-        if env["APEX_TEST_MODE"] == "1", let workspace = env["APEX_WORKSPACE"], workspace.hasPrefix("/") {
-            root = URL(fileURLWithPath: workspace, isDirectory: true)
+    static let shared = ScheduledLocalNotes(
+        environment: ProcessInfo.processInfo.environment,
+        home: FileManager.default.homeDirectoryForCurrentUser
+    )
+
+    private let store: ScheduledLocalNoteStore?
+    private let forbiddenTestHome: URL?
+    @ObservationIgnored private var tail: Task<Void, Never>?
+    @ObservationIgnored private var tickQueued = false
+
+    init(environment: [String: String], home: URL) {
+        let root: URL
+        forbiddenTestHome = environment["APEX_TEST_MODE"] == "1" ? home : nil
+        if environment["APEX_TEST_MODE"] == "1" {
+            guard let workspace = environment["APEX_WORKSPACE"], workspace.hasPrefix("/") else {
+                store = nil
+                return
+            }
+            root = URL(fileURLWithPath: workspace, isDirectory: true).standardizedFileURL
+            guard root.path != "/" && root.path != home.standardizedFileURL.path else {
+                store = nil
+                return
+            }
+        } else {
+            root = home
         }
-        return ScheduledLocalNoteStore(directory: root.appendingPathComponent(".apex-local-scheduled-notes", isDirectory: true))
-    }()
+        store = ScheduledLocalNoteStore(directory: root.appendingPathComponent(".apex-local-scheduled-notes", isDirectory: true))
+    }
 
     private(set) var entries: [ScheduledLocalNote] = []
     private(set) var errorMessage: String?
@@ -647,46 +666,76 @@ final class ScheduledLocalNotes {
     var pending: ScheduledLocalNote? { active?.phase == .pending ? active : nil }
     var history: [ScheduledLocalNote] { entries.reversed().filter { $0.phase.isTerminal } }
 
-    func tick() {
-        do {
-            let latest = try store.prepareDue()
-            if latest != entries { entries = latest }
-            if errorMessage == ScheduledLocalNoteStore.StoreError.storage.localizedDescription {
-                errorMessage = nil
+    @discardableResult
+    func tick() -> Task<Void, Never>? {
+        guard !tickQueued else { return tail }
+        return enqueue(isTick: true) { try $0.prepareDue() }
+    }
+
+    @discardableResult
+    func schedule(at date: Date) -> Task<Void, Never>? {
+        enqueue {
+            _ = try $0.schedule(at: date)
+            return try $0.prepareDue()
+        }
+    }
+
+    @discardableResult
+    func edit(_ proposal: ScheduledLocalNote, note: String) -> Task<Void, Never>? {
+        guard let revision = proposal.revision else { return nil }
+        return enqueue { try $0.edit(id: proposal.id, revision: revision, note: note) }
+    }
+
+    @discardableResult
+    func approve(_ proposal: ScheduledLocalNote) -> Task<Void, Never>? {
+        guard let revision = proposal.revision else { return nil }
+        return enqueue { try $0.approve(id: proposal.id, revision: revision) }
+    }
+
+    @discardableResult
+    func reject(_ proposal: ScheduledLocalNote) -> Task<Void, Never>? {
+        guard let revision = proposal.revision else { return nil }
+        return enqueue { try $0.reject(id: proposal.id, revision: revision) }
+    }
+
+    private func enqueue(
+        isTick: Bool = false,
+        _ operation: @escaping @Sendable (ScheduledLocalNoteStore) throws -> [ScheduledLocalNote]
+    ) -> Task<Void, Never>? {
+        let storageError = ScheduledLocalNoteStore.StoreError.storage.localizedDescription
+        guard let store else {
+            if errorMessage != storageError { errorMessage = storageError }
+            return nil
+        }
+        if isTick { tickQueued = true }
+        let previous = tail
+        let forbidden = forbiddenTestHome
+        // Order requests and publish their results on MainActor. All filesystem
+        // work, including test-workspace validation, executes in the detached task.
+        let next = Task { @MainActor [weak self] in
+            await previous?.value
+            let job = Task.detached(priority: .utility) {
+                if let forbidden {
+                    let root = store.directory.deletingLastPathComponent().resolvingSymlinksInPath().path
+                    guard root != "/", root != forbidden.resolvingSymlinksInPath().path else {
+                        throw ScheduledLocalNoteStore.StoreError.storage
+                    }
+                }
+                return try operation(store)
             }
-        } catch {
-            errorMessage = ScheduledLocalNoteStore.StoreError.storage.localizedDescription
+            defer { if isTick { self?.tickQueued = false } }
+            do {
+                let latest = try await job.value
+                guard let self else { return }
+                if entries != latest { entries = latest }
+                if !isTick || errorMessage == storageError { errorMessage = nil }
+            } catch let error as ScheduledLocalNoteStore.StoreError {
+                self?.errorMessage = error.localizedDescription
+            } catch {
+                self?.errorMessage = storageError
+            }
         }
-    }
-
-    func schedule(at date: Date) {
-        update { try store.schedule(at: date) }
-        if errorMessage == nil { tick() }
-    }
-
-    func edit(_ proposal: ScheduledLocalNote, note: String) {
-        guard let revision = proposal.revision else { return }
-        update { try store.edit(id: proposal.id, revision: revision, note: note) }
-    }
-
-    func approve(_ proposal: ScheduledLocalNote) {
-        guard let revision = proposal.revision else { return }
-        update { try store.approve(id: proposal.id, revision: revision) }
-    }
-
-    func reject(_ proposal: ScheduledLocalNote) {
-        guard let revision = proposal.revision else { return }
-        update { try store.reject(id: proposal.id, revision: revision) }
-    }
-
-    private func update(_ operation: () throws -> [ScheduledLocalNote]) {
-        do {
-            entries = try operation()
-            errorMessage = nil
-        } catch let error as ScheduledLocalNoteStore.StoreError {
-            errorMessage = error.localizedDescription
-        } catch {
-            errorMessage = ScheduledLocalNoteStore.StoreError.storage.localizedDescription
-        }
+        tail = next
+        return next
     }
 }

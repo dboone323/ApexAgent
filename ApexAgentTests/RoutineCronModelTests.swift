@@ -60,6 +60,48 @@ struct RoutineCronModelTests {
         #expect(try firstStore.prepareDue(now: due).compactMap(\.publishedNote) == ["Local verified edit"])
     }
 
+    @MainActor @Test func scheduledNoteTestModeNeverFallsBackToHomeLedger() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = home.appendingPathComponent(".apex-local-scheduled-notes")
+        let production = ScheduledLocalNoteStore(directory: directory)
+        let due = Date(timeIntervalSinceReferenceDate: 8_400)
+        _ = try production.schedule(at: due)
+        let ledger = directory.appendingPathComponent("scheduled-local-notes-v1.json")
+        let before = try Data(contentsOf: ledger)
+        for workspace in [nil, "relative", home.path] {
+            var environment = ["APEX_TEST_MODE": "1"]
+            environment["APEX_WORKSPACE"] = workspace
+            let notes = ScheduledLocalNotes(environment: environment, home: home)
+            await notes.tick()?.value
+            await notes.schedule(at: due)?.value
+            #expect(notes.entries.isEmpty)
+            #expect(notes.errorMessage == ScheduledLocalNoteStore.StoreError.storage.localizedDescription)
+            #expect(try Data(contentsOf: ledger) == before)
+        }
+    }
+
+    @MainActor @Test func queuedLocalNoteDecisionsPublishInOrderInExplicitTestWorkspace() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let notes = ScheduledLocalNotes(environment: ["APEX_TEST_MODE": "1", "APEX_WORKSPACE": workspace.path],
+                                        home: workspace.appendingPathComponent("not-the-workspace"))
+        await notes.schedule(at: Date(timeIntervalSinceReferenceDate: 8_400))?.value
+        let first = try #require(notes.pending)
+        let edit = notes.edit(first, note: "Queued revision")
+        let stale = notes.approve(first)
+        await stale?.value
+        #expect(notes.errorMessage == ScheduledLocalNoteStore.StoreError.stale.localizedDescription)
+        let updated = try #require(notes.pending)
+        #expect(updated.note == "Queued revision")
+        await edit?.value
+        await notes.approve(updated)?.value
+        #expect(notes.history.compactMap(\.publishedNote) == ["Queued revision"])
+        #expect(notes.errorMessage == nil)
+    }
+
     @Test("Routine model initialization with .cron trigger and cronExpression")
     func testRoutineCronModel() {
         let routine = Routine(
