@@ -136,6 +136,7 @@ public struct RunVerificationView: View {
     @StateObject private var viewModel: RunVerificationViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var choosingCSV = false
+    @State private var showingSheetDraft = false
     @State private var selectedCSV: URL?
     @State private var csvPreview: LocalCSVPreview?
     @State private var csvError = ""
@@ -222,6 +223,9 @@ public struct RunVerificationView: View {
             }
             selectedCSV = nil
         }
+        .sheet(isPresented: $showingSheetDraft) {
+            LocalSheetDraftView()
+        }
         .sheet(item: $csvPreview) { preview in
             LocalCSVPreviewSheet(preview: preview)
         }
@@ -307,6 +311,15 @@ public struct RunVerificationView: View {
             .disabled(selectedCSV != nil)
             .accessibilityIdentifier("verificationLocalCSVButton")
             .help("Open a local CSV as a read-only table")
+
+            Button {
+                showingSheetDraft = true
+            } label: {
+                Label("New Sheet Draft", systemImage: "square.grid.3x3")
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("verificationNewSheetDraft")
+            .help("Open an editable, in-memory sheet without changing any files")
 
             Button {
                 viewModel.reload()
@@ -754,5 +767,173 @@ struct LocalCSVPreviewSheet: View {
         }
         .padding(16)
         .frame(minWidth: 640, minHeight: 420)
+    }
+}
+
+
+// MARK: - Local, in-memory sheet draft
+
+struct LocalSheetDraft {
+    static let side = 3
+    static let byteLimit = 4_096
+    static let editLimit = 100
+
+    struct Cell: Hashable {
+        let row: Int
+        let column: Int
+
+        var label: String {
+            "Row \(row + 1), column \(column + 1)"
+        }
+    }
+
+    struct Change: Identifiable, Equatable {
+        let cell: Cell
+        let before: String
+        let after: String
+        var id: Cell { cell }
+    }
+
+    enum DraftError: LocalizedError, Equatable {
+        case cell, text, history
+
+        var errorDescription: String? {
+            switch self {
+            case .cell: "That cell is outside the draft."
+            case .text: "Use plain text, up to 4 KB per cell."
+            case .history: "The draft has 100 edit steps. Undo one before adding another."
+            }
+        }
+    }
+
+    private var rows = Array(repeating: Array(repeating: "", count: Self.side), count: Self.side)
+    private var undoStack: [Change] = []
+
+    var canUndo: Bool { !undoStack.isEmpty }
+
+    var changes: [Change] {
+        rows.indices.flatMap { row -> [Change] in
+            rows[row].indices.compactMap { column -> Change? in
+                let value = rows[row][column]
+                guard !value.isEmpty else { return nil }
+                return Change(cell: Cell(row: row, column: column), before: "", after: value)
+            }
+        }
+    }
+
+    func value(at cell: Cell) -> String? {
+        guard rows.indices.contains(cell.row), rows[cell.row].indices.contains(cell.column) else { return nil }
+        return rows[cell.row][cell.column]
+    }
+
+    mutating func apply(_ text: String, to cell: Cell) throws {
+        guard let previous = value(at: cell) else { throw DraftError.cell }
+        guard text.utf8.count <= Self.byteLimit,
+              !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        else { throw DraftError.text }
+        guard previous != text else { return }
+        guard undoStack.count < Self.editLimit else { throw DraftError.history }
+        rows[cell.row][cell.column] = text
+        undoStack.append(Change(cell: cell, before: previous, after: text))
+    }
+
+    mutating func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        rows[previous.cell.row][previous.cell.column] = previous.before
+    }
+}
+
+private struct LocalSheetDraftView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = LocalSheetDraft()
+    @State private var selected: LocalSheetDraft.Cell?
+    @State private var editedText = ""
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Local Sheet Draft").font(.headline)
+            Text("Edits stay in this draft. Closing discards them. Formulas are treated as text.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                ForEach(0..<LocalSheetDraft.side, id: \.self) { row in
+                    GridRow {
+                        ForEach(0..<LocalSheetDraft.side, id: \.self) { column in
+                            cellButton(row: row, column: column)
+                        }
+                    }
+                }
+            }
+
+            if let selected {
+                HStack {
+                    TextField(selected.label, text: $editedText)
+                        .accessibilityIdentifier("sheetDraftCellEditor")
+                    Button("Apply Edit") {
+                        do {
+                            try draft.apply(editedText, to: selected)
+                            errorMessage = nil
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
+                    .accessibilityIdentifier("sheetDraftApply")
+                }
+            }
+            if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
+
+            Divider()
+            let changes = draft.changes
+            Text(changes.count == 1 ? "1 edited cell" : "\(changes.count) edited cells")
+                .font(.subheadline.bold())
+                .accessibilityIdentifier("sheetDraftChangedCount")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(changes) { change in
+                        HStack(alignment: .top) {
+                            Text("\(change.cell.label): Blank →")
+                            Text(verbatim: change.after).textSelection(.enabled)
+                                .lineLimit(3)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(minHeight: 32, maxHeight: 120)
+
+            HStack {
+                Button("Undo Last Edit") {
+                    draft.undo()
+                    if let selected { editedText = draft.value(at: selected) ?? "" }
+                    errorMessage = nil
+                }
+                .disabled(!draft.canUndo)
+                .accessibilityIdentifier("sheetDraftUndo")
+                Spacer()
+                Button(changes.isEmpty ? "Close Draft" : "Discard & Close") { dismiss() }
+                    .accessibilityIdentifier("sheetDraftClose")
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 500)
+        .interactiveDismissDisabled(!draft.changes.isEmpty)
+    }
+
+    private func cellButton(row: Int, column: Int) -> some View {
+        let cell = LocalSheetDraft.Cell(row: row, column: column)
+        let value = draft.value(at: cell) ?? ""
+        return Button {
+            selected = cell
+            editedText = value
+            errorMessage = nil
+        } label: {
+            Text(verbatim: value.isEmpty ? "Blank" : value)
+                .lineLimit(1)
+                .frame(width: 115, alignment: .leading)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel(cell.label)
+        .accessibilityValue(value.isEmpty ? "Blank" : value)
+        .accessibilityIdentifier("sheetDraftCell-\(row)-\(column)")
     }
 }

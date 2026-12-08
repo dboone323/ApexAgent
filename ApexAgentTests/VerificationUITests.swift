@@ -43,6 +43,44 @@ final class VerificationUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), contents)
     }
 
+    func testLocalSheetDraftReviewsAndUndoesExplicitEditsWithoutEvaluatingText() throws {
+        let first = LocalSheetDraft.Cell(row: 0, column: 0)
+        let second = LocalSheetDraft.Cell(row: 2, column: 2)
+        let invalid = LocalSheetDraft.Cell(row: 3, column: 0)
+        var draft = LocalSheetDraft()
+        XCTAssertEqual(draft.value(at: first), "")
+        XCTAssertTrue(draft.changes.isEmpty)
+        XCTAssertFalse(draft.canUndo)
+        XCTAssertNil(draft.value(at: invalid))
+        XCTAssertThrowsError(try draft.apply("Outside", to: invalid))
+        XCTAssertThrowsError(try draft.apply(String(repeating: "z", count: LocalSheetDraft.byteLimit + 1), to: first))
+        XCTAssertThrowsError(try draft.apply("Not\0text", to: first))
+
+        try draft.apply("=1+2", to: first)
+        try draft.apply("Revised", to: first)
+        try draft.apply("Other cell", to: second)
+        try draft.apply("Other cell", to: second)
+        XCTAssertEqual(draft.changes.map(\.cell), [first, second])
+        XCTAssertEqual(draft.changes.map(\.before), ["", ""])
+        XCTAssertEqual(draft.changes.map(\.after), ["Revised", "Other cell"])
+        draft.undo()
+        XCTAssertEqual(draft.value(at: second), "")
+        draft.undo()
+        XCTAssertEqual(draft.value(at: first), "=1+2")
+        draft.undo()
+        XCTAssertTrue(draft.changes.isEmpty)
+        XCTAssertFalse(draft.canUndo)
+
+        for step in 0..<LocalSheetDraft.editLimit { try draft.apply("Edit \(step)", to: first) }
+        XCTAssertThrowsError(try draft.apply("Over history limit", to: first)) {
+            XCTAssertEqual($0 as? LocalSheetDraft.DraftError, .history)
+        }
+        XCTAssertEqual(draft.value(at: first), "Edit \(LocalSheetDraft.editLimit - 1)")
+        for _ in 0..<LocalSheetDraft.editLimit { draft.undo() }
+        XCTAssertEqual(draft.value(at: first), "")
+        XCTAssertFalse(draft.canUndo)
+    }
+
     func testLocalCSVPreviewRejectsInvalidInputsAndLimitsWithoutTruncation() async throws {
         let cases: [(Data, LocalCSVPreview.PreviewError)] = [
             (Data(), .empty),
