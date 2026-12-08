@@ -919,7 +919,10 @@ struct SpaceDailyCostAlertTests {
         #expect(found.spaceID == space)
         #expect(found.recordedAt == now)
         #expect([1, 2, 3, 4].map { Decimal($0) }.contains(found.estimateUSD))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: alertDirectory(store, space).path).count == 1)
+        let markers = try FileManager.default.contentsOfDirectory(
+            at: alertDirectory(store, space), includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+        )
+        #expect(markers.count == 1)
         #expect(reopened.load(spaceID: other, now: now) == nil)
 
         let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: reopened)
@@ -994,14 +997,19 @@ struct SpaceDailyCostAlertTests {
         record(recorder, space: space, at: now, cost: 3)
         recorder.finish()
         #expect(store.load(spaceID: space, now: now) == nil)
-        #expect(!FileManager.default.fileExists(atPath: alertDirectory(store, space).path))
+        if FileManager.default.fileExists(atPath: alertDirectory(store, space).path) {
+            let markers = try FileManager.default.contentsOfDirectory(
+                at: alertDirectory(store, space), includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+            )
+            #expect(markers.isEmpty)
+        }
 
         try FileManager.default.removeItem(at: traces)
         recorder.finish()
+        #expect(store.load(spaceID: space, now: now)?.estimateUSD == 3)
         let traceFile = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: workspace)
         let trace = try RunTraceStorage.loadTrace(from: traceFile)
         #expect(trace.events.count == 1)
-        #expect(store.load(spaceID: space, now: now)?.estimateUSD == 3)
 
         // Even if a later trace fails, the first valid marker remains intact.
         let previous = try #require(store.load(spaceID: space, now: now))
@@ -1012,6 +1020,77 @@ struct SpaceDailyCostAlertTests {
         )
         record(blocked, space: space, at: now, cost: 19)
         #expect(store.load(spaceID: space, now: now) == previous)
+    }
+
+    private enum Interrupted: Error, Equatable {
+        case afterPrepare
+        case afterTrace
+    }
+
+    @Test func preparedOnlyRecordIsNotAnAlertAndDoesNotBlockTheFirstLandedEvent() throws {
+        let store = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let space = UUID()
+        let now = Date(timeIntervalSince1970: 1_800_014_400)
+        let workspace = RunTraceStorage.spaceUsagePath(spaceID: space, root: store.root)
+        let earlier = RunTrace(id: "prepared-only")
+        // A previous snapshot of the same run must not satisfy the new event pointer.
+        try RunTraceStorage.saveTrace(earlier, workspacePath: workspace, workspaceOnly: true)
+        let event = RunTraceEvent(
+            sequence: 1, timestamp: now, kind: .modelCall, modelCostEstimateUSD: 1,
+            modelCallOrigin: .confirmedExecution, modelAttribution: .init(spaceID: space, activatedSkillIDs: [])
+        )
+        let intent = try #require(SpaceDailyCostAlertIntent(
+            event: event, runID: earlier.id, spaceID: space, calendar: store.calendar
+        ))
+        #expect(throws: Interrupted.afterPrepare) {
+            try store.persist([intent]) { throw Interrupted.afterPrepare }
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: alertDirectory(store, space).path)
+        #expect(names.contains("." + intent.alert.day + ".pending.json"))
+        let reopened = SpaceDailyCostAlertStore(root: store.root, calendar: store.calendar)
+        #expect(reopened.load(spaceID: space, now: now) == nil)
+
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: reopened)
+        record(recorder, space: space, at: now, cost: 2)
+        #expect(reopened.load(spaceID: space, now: now)?.estimateUSD == 2)
+    }
+
+    @Test func landedTraceRecoversAFirstAlertBeforeLaterRunsCanClaimIt() throws {
+        let store = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let space = UUID()
+        let other = UUID()
+        let now = Date(timeIntervalSince1970: 1_800_014_400)
+        let event = RunTraceEvent(
+            sequence: 1, timestamp: now, kind: .modelCall, modelCostEstimateUSD: 3,
+            modelCallOrigin: .confirmedExecution, modelAttribution: .init(spaceID: space, activatedSkillIDs: [])
+        )
+        let trace = RunTrace(id: "landed-before-claim", events: [event])
+        let intent = try #require(SpaceDailyCostAlertIntent(
+            event: event, runID: trace.id, spaceID: space, calendar: store.calendar
+        ))
+        #expect(throws: Interrupted.afterTrace) {
+            try store.persist([intent]) {
+                try RunTraceStorage.saveTrace(
+                    trace, workspacePath: RunTraceStorage.spaceUsagePath(spaceID: space, root: store.root), workspaceOnly: true
+                )
+                throw Interrupted.afterTrace
+            }
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: alertDirectory(store, space).path)
+        #expect(names.contains("." + intent.alert.day + ".pending.json"))
+        #expect(!names.contains(intent.alert.day + ".json"))
+
+        let reopened = SpaceDailyCostAlertStore(root: store.root, calendar: store.calendar)
+        #expect(reopened.load(spaceID: other, now: now) == nil)
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: reopened)
+        record(recorder, space: space, at: now, cost: 5)
+        #expect(reopened.load(spaceID: space, now: now)?.estimateUSD == 3)
+        let markers = try FileManager.default.contentsOfDirectory(
+            at: alertDirectory(store, space), includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+        )
+        #expect(markers.count == 1)
     }
 
     @Test func linkedAlertDirectoryCannotRedirectReadsOrWrites() throws {

@@ -40,7 +40,7 @@ public enum RunTraceStorage {
         }
     }
 
-    fileprivate static func saveTrace(_ trace: RunTrace, workspacePath: String?, workspaceOnly: Bool) throws {
+    static func saveTrace(_ trace: RunTrace, workspacePath: String?, workspaceOnly: Bool) throws {
         let dir = traceDirectory(workspacePath: workspacePath)
         let permissions: [FileAttributeKey: Any]? = workspaceOnly ? [.posixPermissions: 0o700] : nil
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: permissions)
@@ -154,16 +154,13 @@ public enum RunTraceContext {
 // MARK: - Run Trace Recorder
 
 public final class RunTraceRecorder: @unchecked Sendable {
-    // Serialize only positive scoped snapshots through enqueue, preserving the first
-    // successfully persisted execution across recorders without doing alert I/O here.
-    private static let costPublicationLock = NSLock()
     private let lock = NSLock()
     public private(set) var trace: RunTrace
     public let workspacePath: String?
     /// Authoritative only for a Space-owned, task-local metrics scope.
     let usageSpaceID: UUID?
     private let costAlertStore: SpaceDailyCostAlertStore?
-    private var pendingCostAlerts: [String: SpaceDailyCostAlert] = [:]
+    private var pendingCostAlerts: [String: SpaceDailyCostAlertIntent] = [:]
 
     public let runId: String
 
@@ -179,7 +176,7 @@ public final class RunTraceRecorder: @unchecked Sendable {
         self.workspacePath = workspacePath
         self.usageSpaceID = usageSpaceID
         self.costAlertStore = costAlertStore
-        if usageSpaceID == nil { _ = persistTrace() }
+        if usageSpaceID == nil { persistTrace() }
     }
 
     // This scope is task-local and never goes through the global active recorder.
@@ -194,27 +191,27 @@ public final class RunTraceRecorder: @unchecked Sendable {
         )
     }
 
-    /// Called with the recorder lock held. A failed write keeps its pending event eligible
-    /// only if a later successful snapshot actually persists it.
-    private func persistTrace() -> [SpaceDailyCostAlert] {
-        do {
-            try RunTraceStorage.saveTrace(trace, workspacePath: workspacePath, workspaceOnly: usageSpaceID != nil)
-            let alerts = Array(pendingCostAlerts.values)
-            pendingCostAlerts.removeAll()
-            return alerts
-        } catch {
-            return []
-        }
+    private func persistTrace() {
+        try? RunTraceStorage.saveTrace(trace, workspacePath: workspacePath, workspaceOnly: usageSpaceID != nil)
     }
 
-    /// Releases the recorder lock before handing any receipt to the asynchronous writer.
+    /// Existing nil/zero runs retain their synchronous trace behavior. After a first
+    /// positive event, enqueue immutable scoped snapshots in order and release the
+    /// recorder lock before any journal or trace write on the utility queue.
     private func persistAndUnlock() {
-        let needsPublicationOrder = !pendingCostAlerts.isEmpty
-        if needsPublicationOrder { Self.costPublicationLock.lock() }
-        let persisted = persistTrace()
+        guard let costAlertStore, !pendingCostAlerts.isEmpty else {
+            persistTrace()
+            lock.unlock()
+            return
+        }
+        let snapshot = trace
+        let targetWorkspace = workspacePath
+        let release = DispatchSemaphore(value: 0)
+        costAlertStore.enqueue(Array(pendingCostAlerts.values), after: release) {
+            try RunTraceStorage.saveTrace(snapshot, workspacePath: targetWorkspace, workspaceOnly: true)
+        }
         lock.unlock()
-        costAlertStore?.enqueue(persisted)
-        if needsPublicationOrder { Self.costPublicationLock.unlock() }
+        release.signal()
     }
 
     @discardableResult
@@ -244,16 +241,17 @@ public final class RunTraceRecorder: @unchecked Sendable {
             )
             trace.events.append(metrics)
             if let calendar = costAlertStore?.calendar,
-               let alert = SpaceDailyCostAlert(event: metrics, spaceID: usageSpaceID, calendar: calendar),
-               pendingCostAlerts[alert.day] == nil {
-                pendingCostAlerts[alert.day] = alert
+               let intent = SpaceDailyCostAlertIntent(
+                   event: metrics, runID: runId, spaceID: usageSpaceID, calendar: calendar
+               ), pendingCostAlerts[intent.alert.day] == nil {
+                pendingCostAlerts[intent.alert.day] = intent
             }
             persistAndUnlock()
             return metrics
         }
         defer { lock.unlock() }
         trace.events.append(event)
-        _ = persistTrace()
+        persistTrace()
 
         // Also emit to in-memory TraceBus for unified telemetry view
         TraceBus.shared.append(TraceEvent(
