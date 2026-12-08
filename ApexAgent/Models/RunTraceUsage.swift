@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Read-only projection of the existing trace. Never infer unreported metrics.
 struct RunTraceUsage: Sendable, Equatable {
@@ -105,9 +106,13 @@ struct RunTraceUsage: Sendable, Equatable {
     let summary: Summary
 
     init(trace: RunTrace) {
+        self.init(events: trace.events)
+    }
+
+    fileprivate init(events: [RunTraceEvent]) {
         var calls: [Call] = []
         var unclassified = 0
-        for event in trace.events where event.kind == .modelCall {
+        for event in events where event.kind == .modelCall {
             switch event.modelCallOrigin {
             case .confirmedExecution: calls.append(Call(event: event))
             case .routingDecision: break
@@ -148,5 +153,140 @@ struct RunTraceUsage: Sendable, Equatable {
         }
         unclassifiedModelEventCount = unclassified
         summary = Summary(calls: calls)
+    }
+}
+
+/// Today's recorded measurements in one Space, not a budget or billing ledger.
+struct SpaceDailyRunTraceUsage: Sendable, Equatable {
+    static let traceLimit = 100
+    static let traceByteLimit = 512 * 1_024
+
+    let dayStart: Date
+    let sampledTraceCount: Int
+    let contributingRunCount: Int
+    let skippedTraceCount: Int
+    let hitTraceLimit: Bool
+    let usage: RunTraceUsage
+
+    static func load(
+        spaceID: UUID,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        root: URL = ApexAgentStoragePaths.directory("space-usage")
+    ) -> Self {
+        let start = calendar.startOfDay(for: now)
+        return withTraceDirectory(spaceID: spaceID, root: root) { directory in
+            let files = recentFiles(in: directory)
+            var events: [RunTraceEvent] = []
+            var contributing = 0
+            var skipped = 0
+            for name in files.prefix(traceLimit) {
+                guard let trace = loadTrace(named: name, in: directory) else {
+                    skipped += 1
+                    continue
+                }
+                let sameDay = trace.events.filter {
+                    $0.kind == .modelCall && $0.modelCallOrigin == .confirmedExecution
+                        && $0.modelAttribution?.spaceID == spaceID
+                        && $0.timestamp >= start && $0.timestamp <= now
+                }
+                if !sameDay.isEmpty {
+                    contributing += 1
+                    events.append(contentsOf: sameDay)
+                }
+            }
+            return Self(
+                dayStart: start, sampledTraceCount: min(files.count, traceLimit),
+                contributingRunCount: contributing, skippedTraceCount: skipped,
+                hitTraceLimit: files.count > traceLimit, usage: RunTraceUsage(events: events)
+            )
+        } ?? Self(
+            dayStart: start, sampledTraceCount: 0, contributingRunCount: 0, skippedTraceCount: 0,
+            hitTraceLimit: false, usage: RunTraceUsage(events: [])
+        )
+    }
+
+    /// The Space picker must never fall back to the unscoped trace directory.
+    static func runIDs(for spaceID: UUID) -> [String] {
+        withTraceDirectory(spaceID: spaceID, root: ApexAgentStoragePaths.directory("space-usage")) { directory in
+            recentFiles(in: directory).prefix(traceLimit).map { String($0.dropLast(5)) }
+        } ?? []
+    }
+
+    static func trace(runID: String, spaceID: UUID) -> RunTrace? {
+        guard !runID.isEmpty, !runID.hasPrefix("."), !runID.contains("/"), !runID.utf8.contains(0) else { return nil }
+        let result = withTraceDirectory(
+            spaceID: spaceID, root: ApexAgentStoragePaths.directory("space-usage")
+        ) { directory -> RunTrace? in
+            guard var trace = loadTrace(named: runID + ".json", in: directory) else { return nil }
+            trace.events = trace.events.filter {
+                $0.kind == .modelCall && $0.modelCallOrigin == .confirmedExecution && $0.modelAttribution?.spaceID == spaceID
+            }
+            trace.artifacts = []
+            trace.metadata = [:]
+            return trace
+        }
+        return result.flatMap { $0 }
+    }
+
+    private static func withTraceDirectory<T>(spaceID: UUID, root: URL, _ body: (Int32) -> T) -> T? {
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        let rootFD = Darwin.open(root.path, flags)
+        guard rootFD >= 0 else { return nil }
+        defer { Darwin.close(rootFD) }
+        let spaceFD = Darwin.openat(rootFD, spaceID.uuidString, flags)
+        guard spaceFD >= 0 else { return nil }
+        defer { Darwin.close(spaceFD) }
+        let apexFD = Darwin.openat(spaceFD, ".apex", flags)
+        guard apexFD >= 0 else { return nil }
+        defer { Darwin.close(apexFD) }
+        let tracesFD = Darwin.openat(apexFD, "traces", flags)
+        guard tracesFD >= 0 else { return nil }
+        defer { Darwin.close(tracesFD) }
+        return body(tracesFD)
+    }
+
+    /// List immediate entries from an established descriptor without traversing links.
+    private static func recentFiles(in directory: Int32) -> [String] {
+        let duplicate = Darwin.dup(directory)
+        guard duplicate >= 0 else { return [] }
+        guard let entries = Darwin.fdopendir(duplicate) else {
+            Darwin.close(duplicate)
+            return []
+        }
+        defer { Darwin.closedir(entries) }
+        var files: [(name: String, seconds: Int, nanos: Int)] = []
+        while let entry = Darwin.readdir(entries) {
+            let capacity = MemoryLayout.size(ofValue: entry.pointee.d_name)
+            let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: capacity) { String(validatingCString: $0) }
+            }
+            guard let name, !name.hasPrefix("."), name.hasSuffix(".json") else { continue }
+            var info = stat()
+            guard Darwin.fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+            files.append((name, info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec))
+        }
+        return files.sorted {
+            ($0.seconds, $0.nanos, $0.name) > ($1.seconds, $1.nanos, $1.name)
+        }.prefix(traceLimit + 1).map(\.name)
+    }
+
+    private static func loadTrace(named name: String, in directory: Int32) -> RunTrace? {
+        let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        let fd = Darwin.openat(directory, name, flags)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1,
+              info.st_size > 0, info.st_size <= traceByteLimit,
+              let bytes = try? file.read(upToCount: traceByteLimit + 1), bytes.count <= traceByteLimit
+        else { return nil }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let trace = try? decoder.decode(RunTrace.self, from: bytes),
+              trace.id == String(name.dropLast(5)) else { return nil }
+        return trace
     }
 }

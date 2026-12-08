@@ -709,3 +709,166 @@ struct CuratedSpaceKnowledgeTests {
         #expect(CuratedSpaceKnowledge.load(for: id, from: directory).referenceBlock?.contains("Current Space fact: UNAVAILABLE") == true)
     }
 }
+
+struct SpaceDailyRunTraceUsageTests {
+    private func traceDirectory(at root: URL, spaceID: UUID) -> URL {
+        root.appendingPathComponent(spaceID.uuidString).appendingPathComponent(".apex/traces")
+    }
+
+    private func write(
+        _ trace: RunTrace, spaceID: UUID, root: URL, modificationDate: Date = Date()
+    ) throws -> URL {
+        let directory = traceDirectory(at: root, spaceID: spaceID)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(trace.id + ".json")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(trace).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: modificationDate], ofItemAtPath: file.path)
+        return file
+    }
+
+    private func call(
+        _ timestamp: Date, spaceID: UUID, model: String = "Apple on-device",
+        skills: [String] = [], cost: Decimal? = nil, tokens: TokenCountInfo? = nil,
+        latency: Double? = nil, origin: ModelCallOrigin? = .confirmedExecution
+    ) -> RunTraceEvent {
+        RunTraceEvent(
+            sequence: 1, timestamp: timestamp, kind: .modelCall, model: model, tokenCounts: tokens,
+            durationMs: latency, modelCostEstimateUSD: cost, modelCallOrigin: origin,
+            modelAttribution: .init(spaceID: spaceID, activatedSkillIDs: skills)
+        )
+    }
+
+    @Test func rollsUpConfirmedCallsAcrossRunsByLocalDayAndExactSkills() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = UUID()
+        let other = UUID()
+        let formatter = ISO8601DateFormatter()
+        let now = try #require(formatter.date(from: "2026-12-08T19:00:00Z"))
+        let midnight = try #require(formatter.date(from: "2026-12-08T06:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Chicago"))
+        let second = midnight.addingTimeInterval(60)
+
+        _ = try write(RunTrace(id: "cross-midnight", events: [
+            call(midnight.addingTimeInterval(-1), spaceID: first, cost: 99),
+            call(midnight, spaceID: first, skills: ["zulu", "alpha", "alpha"], cost: 0,
+                 tokens: .init(promptTokens: 0, completionTokens: 0), latency: 0),
+            call(second, spaceID: first, cost: 99, origin: .routingDecision),
+            call(second, spaceID: first, cost: 99, origin: nil),
+            call(second, spaceID: other, cost: 99)
+        ]), spaceID: first, root: folder)
+        _ = try write(RunTrace(id: "second", events: [
+            call(second, spaceID: first, skills: ["alpha", "zulu"], latency: 40),
+            call(second, spaceID: first, model: "System fm", skills: ["alpha"],
+                 tokens: .init(promptTokens: 3, completionTokens: 4)),
+            call(now.addingTimeInterval(1), spaceID: first, cost: 99)
+        ]), spaceID: first, root: folder)
+        _ = try write(RunTrace(id: "another-space", events: [
+            call(second, spaceID: other, cost: 99)
+        ]), spaceID: other, root: folder)
+
+        let daily = SpaceDailyRunTraceUsage.load(spaceID: first, now: now, calendar: calendar, root: folder)
+        #expect(daily.sampledTraceCount == 2)
+        #expect(daily.contributingRunCount == 2)
+        #expect(daily.skippedTraceCount == 0)
+        #expect(daily.usage.summary.callCount == 3)
+        #expect(daily.usage.summary.totalCostEstimateUSD == 0)
+        #expect(daily.usage.summary.costEstimateCallCount == 1)
+        #expect(daily.usage.summary.hasPartialCostTotal)
+        #expect(daily.usage.summary.totalReportedTokens == 7)
+        #expect(daily.usage.summary.tokenCallCount == 2)
+        #expect(daily.usage.summary.averageCallLatencyMilliseconds == 20)
+        #expect(daily.usage.summary.latencyCallCount == 2)
+        #expect(daily.usage.modelBreakdown.map(\.recordedLabel) == ["Apple on-device", "System fm"])
+        #expect(daily.usage.skillContextBreakdown.map(\.activatedSkillIDs) == [["alpha"], ["alpha", "zulu"]])
+        #expect(daily.usage.skillContextBreakdown.map { $0.summary.callCount } == [1, 2])
+        #expect(daily.usage.skillContextBreakdown.first?.summary.totalCostEstimateUSD == nil)
+    }
+
+    @Test func neverReadsAnotherSpaceThroughLinkedFilesOrLinkedDirectories() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = UUID()
+        let other = UUID()
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3_600)
+        let foreign = try write(RunTrace(id: "foreign", events: [
+            call(now.addingTimeInterval(-5), spaceID: first, cost: 99)
+        ]), spaceID: other, root: folder)
+        let own = try write(RunTrace(id: "own", events: [
+            call(now.addingTimeInterval(-5), spaceID: first, cost: 0)
+        ]), spaceID: first, root: folder)
+        let manager = FileManager.default
+        let directory = own.deletingLastPathComponent()
+        try manager.createSymbolicLink(at: directory.appendingPathComponent(foreign.lastPathComponent), withDestinationURL: foreign)
+        let hardLinkSource = try write(RunTrace(id: "hard", events: [
+            call(now.addingTimeInterval(-5), spaceID: first, cost: 99)
+        ]), spaceID: other, root: folder)
+        try manager.linkItem(at: hardLinkSource, to: directory.appendingPathComponent("hard.json"))
+        try Data(repeating: 65, count: SpaceDailyRunTraceUsage.traceByteLimit + 1)
+            .write(to: directory.appendingPathComponent("oversized.json"))
+
+        let daily = SpaceDailyRunTraceUsage.load(spaceID: first, now: now, root: folder)
+        #expect(daily.sampledTraceCount == 4)
+        #expect(daily.skippedTraceCount == 3)
+        #expect(daily.usage.summary.callCount == 1)
+        #expect(daily.usage.summary.totalCostEstimateUSD == 0)
+
+        // Simulate replacing the selected Space's whole trace directory with a symlink.
+        try manager.moveItem(at: directory, to: directory.deletingLastPathComponent().appendingPathComponent("archived"))
+        try manager.createSymbolicLink(at: directory, withDestinationURL: foreign.deletingLastPathComponent())
+        let rejected = SpaceDailyRunTraceUsage.load(spaceID: first, now: now, root: folder)
+        #expect(rejected.sampledTraceCount == 0)
+        #expect(rejected.usage.summary.callCount == 0)
+        #expect(rejected.usage.summary.totalCostEstimateUSD == nil)
+    }
+
+    @Test func countsBothOccurrencesOfTheRepeatedHourOnTheLocalFallBackDay() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let space = UUID()
+        let format = ISO8601DateFormatter()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Chicago"))
+        let beforeDay = try #require(format.date(from: "2026-11-01T04:59:59Z"))
+        let firstOneThirty = try #require(format.date(from: "2026-11-01T06:30:00Z"))
+        let secondOneThirty = try #require(format.date(from: "2026-11-01T07:30:00Z"))
+        let now = try #require(format.date(from: "2026-11-02T05:59:59Z"))
+        _ = try write(RunTrace(id: "fall-back", events: [
+            call(beforeDay, spaceID: space, cost: 99),
+            call(firstOneThirty, spaceID: space, cost: 0),
+            call(secondOneThirty, spaceID: space, cost: 0),
+            call(now, spaceID: space, cost: 0)
+        ]), spaceID: space, root: folder)
+        let daily = SpaceDailyRunTraceUsage.load(spaceID: space, now: now, calendar: calendar, root: folder)
+        #expect(daily.dayStart == beforeDay.addingTimeInterval(1))
+        #expect(daily.usage.summary.callCount == 3)
+        #expect(daily.usage.summary.totalCostEstimateUSD == 0)
+    }
+
+    @Test func makesTheLatest100TraceFileLimitVisible() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let spaceID = UUID()
+        let now = Date()
+        let eventTime = now.addingTimeInterval(-10)
+        let today = Calendar.current.startOfDay(for: now)
+        // Use noon on the same day, independent of when the test runs.
+        let measurement = today.addingTimeInterval(12 * 3_600)
+        let readTime = measurement.addingTimeInterval(60)
+        for i in 0...SpaceDailyRunTraceUsage.traceLimit {
+            _ = try write(
+                RunTrace(id: "file-\(i)", events: [call(measurement, spaceID: spaceID, cost: i == 0 ? 99 : 0)]),
+                spaceID: spaceID, root: folder, modificationDate: eventTime.addingTimeInterval(Double(i))
+            )
+        }
+        let daily = SpaceDailyRunTraceUsage.load(spaceID: spaceID, now: readTime, root: folder)
+        #expect(daily.hitTraceLimit)
+        #expect(daily.sampledTraceCount == 100)
+        #expect(daily.contributingRunCount == 100)
+        #expect(daily.usage.summary.callCount == 100)
+        #expect(daily.usage.summary.totalCostEstimateUSD == 0)
+    }
+}

@@ -3,9 +3,10 @@ import SwiftUI
 /// Shows the recorded model calls for the selected run without changing the trace.
 struct RunTraceUsageView: View {
     let usage: RunTraceUsage
+    var isDailySummary = false
 
     var body: some View {
-        DisclosureGroup("Model Usage") {
+        DisclosureGroup(isDailySummary ? "Daily recorded model usage" : "Model Usage") {
             summaryView(usage.summary)
             Text("Cost estimates cover recorded calls only and are not billing totals.")
                 .font(.caption)
@@ -26,7 +27,7 @@ struct RunTraceUsageView: View {
                     }
                     .frame(maxHeight: 175)
                 }
-                .accessibilityIdentifier("runTraceModelBreakdown")
+                .accessibilityIdentifier(isDailySummary ? "spaceDailyModelBreakdown" : "runTraceModelBreakdown")
             }
             attributionBreakdowns
             if usage.unclassifiedModelEventCount > 0 {
@@ -36,11 +37,11 @@ struct RunTraceUsageView: View {
                     .padding(.top, 6)
             }
             if usage.calls.isEmpty {
-                Text("No confirmed model calls were recorded for this run.")
+                Text(isDailySummary ? "No confirmed model calls were found for this day." : "No confirmed model calls were recorded for this run.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.top, 6)
-            } else {
+            } else if !isDailySummary {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(usage.calls) { call in
@@ -53,12 +54,12 @@ struct RunTraceUsageView: View {
                 .padding(.top, 6)
             }
         }
-        .accessibilityIdentifier("runTraceUsage")
+        .accessibilityIdentifier(isDailySummary ? "spaceDailyUsageMetrics" : "runTraceUsage")
     }
 
     @ViewBuilder
     private var attributionBreakdowns: some View {
-        if !usage.spaceBreakdown.isEmpty {
+        if !isDailySummary, !usage.spaceBreakdown.isEmpty {
             attributionGroup("By Space", rows: usage.spaceBreakdown) { group in
                 attributionRow(group.spaceID?.uuidString ?? "Space unavailable", summary: group.summary)
             }
@@ -71,7 +72,7 @@ struct RunTraceUsageView: View {
                 } ?? "Skill context unavailable"
                 attributionRow(label, summary: group.summary)
             }
-            .accessibilityIdentifier("runTraceSkillBreakdown")
+            .accessibilityIdentifier(isDailySummary ? "spaceDailySkillBreakdown" : "runTraceSkillBreakdown")
         }
     }
 
@@ -188,10 +189,12 @@ struct SpaceRunVerificationScope: View {
             .pickerStyle(.segmented)
             .padding(8)
 
-            RunVerificationView(
-                workspacePath: showingSpaceUsage ? RunTraceStorage.spaceUsagePath(spaceID: spaceID) : workspacePath
-            )
-            .id(showingSpaceUsage)
+            if showingSpaceUsage {
+                RunVerificationView(privateSpaceUsageID: spaceID)
+                    .id(spaceID)
+            } else {
+                RunVerificationView(workspacePath: workspacePath)
+            }
         }
     }
 }
