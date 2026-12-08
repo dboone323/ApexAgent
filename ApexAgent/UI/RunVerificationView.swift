@@ -185,6 +185,7 @@ public struct RunVerificationView: View {
             if let dailyUsage {
                 Text("This Space on \(dailyUsage.dayStart, format: .dateTime.month().day()): \(dailyUsage.contributingRunCount) runs with recorded calls")
                     .font(.subheadline.weight(.semibold))
+                    .accessibilityIdentifier("spaceDailyRunUsage")
                 RunTraceUsageView(usage: dailyUsage.usage, isDailySummary: true)
                 if dailyUsage.hitTraceLimit {
                     Text("Trace limit reached. Totals may be incomplete.")
@@ -205,7 +206,6 @@ public struct RunVerificationView: View {
                     .controlSize(.small)
             }
         }
-        .accessibilityIdentifier("spaceDailyRunUsage")
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }
@@ -228,37 +228,28 @@ public struct RunVerificationView: View {
 
             Divider()
 
-            if privateSpaceUsageID != nil {
-                dailyUsageSection
-                    .task(id: dailyRefreshRevision) {
-                        guard let privateSpaceUsageID else { return }
-                        let snapshot = await Task.detached(priority: .utility) {
-                            SpaceDailyRunTraceUsage.load(spaceID: privateSpaceUsageID)
-                        }.value
-                        guard !Task.isCancelled else { return }
-                        dailyUsage = snapshot
+            if let privateSpaceUsageID {
+                // Leave the header and status outside: expanded dimensions stay reachable
+                // within the available native sheet even when more than one is open.
+                ScrollView {
+                    VStack(spacing: 0) {
+                        dailyUsageSection
+                            .task(id: dailyRefreshRevision) {
+                                let snapshot = await Task.detached(priority: .utility) {
+                                    SpaceDailyRunTraceUsage.load(spaceID: privateSpaceUsageID)
+                                }.value
+                                guard !Task.isCancelled else { return }
+                                dailyUsage = snapshot
+                            }
+                        Divider()
+                        selectedRunDetail
+                        verificationArtifacts
                     }
-                Divider()
-            }
-
-            if let trace = viewModel.currentTrace {
-                RunTraceUsageView(usage: RunTraceUsage(trace: trace))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-
-                if viewModel.canSaveEvalFeedback(.negativeFeedback) {
-                    evalFeedbackBar
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
+                    .frame(maxWidth: .infinity)
                 }
-                Divider()
-            }
-
-            // Artifact List
-            if viewModel.artifacts.isEmpty {
-                emptyStateView
             } else {
-                artifactListView
+                selectedRunDetail
+                verificationArtifacts
             }
 
             if let status = viewModel.statusMessage {
@@ -310,6 +301,31 @@ public struct RunVerificationView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(verbatim: csvError)
+        }
+    }
+
+    @ViewBuilder
+    private var selectedRunDetail: some View {
+        if let trace = viewModel.currentTrace {
+            RunTraceUsageView(usage: RunTraceUsage(trace: trace))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+
+            if viewModel.canSaveEvalFeedback(.negativeFeedback) {
+                evalFeedbackBar
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+            }
+            Divider()
+        }
+    }
+
+    @ViewBuilder
+    private var verificationArtifacts: some View {
+        if viewModel.artifacts.isEmpty {
+            emptyStateView
+        } else {
+            artifactListView
         }
     }
 

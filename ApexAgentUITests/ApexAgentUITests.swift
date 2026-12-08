@@ -248,6 +248,162 @@ final class ApexAgentUITests: XCTestCase {
         XCTAssertEqual(cell.value as? String, "Blank")
     }
 
+    func testDailyRecordedUsageUsesOnlyTheSelectedSpace() throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        let suppliedNonce = env["APEX_112_FIXTURE_NONCE"]
+        try XCTSkipUnless(suppliedNonce != nil, "Requires the approved #112 host fixture seeder and signed isolated test app.")
+        let nonce = try XCTUnwrap(UUID(uuidString: suppliedNonce ?? "")).uuidString
+        let appPath = try XCTUnwrap(env["APEX_112_FIXTURE_APP_PATH"])
+        let files = FileManager.default
+        let fixtureChannel = files.temporaryDirectory.appendingPathComponent("apex-112-seed-\(nonce)", isDirectory: true)
+        try files.createDirectory(at: fixtureChannel, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: fixtureChannel) }
+        let root = files.temporaryDirectory.appendingPathComponent("apex-daily-usage-\(UUID().uuidString)")
+        let home = root.appendingPathComponent("home")
+        let workspace = root.appendingPathComponent("workspace")
+        for directory in [home, workspace] {
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        defer { try? files.removeItem(at: root) }
+        let bundleID = "com.apexagent.ApexAgent"
+        XCTAssertTrue(NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty,
+                      "Run against the isolated test copy only, after the owner's app is closed.")
+        let isolated = XCUIApplication()
+        isolated.launchArguments += ["-ApplePersistenceIgnoreState", "YES", "-AppleLocale", "en_US"]
+        isolated.launchEnvironment["APEX_TEST_MODE"] = "1"
+        isolated.launchEnvironment["APEX_WORKSPACE"] = workspace.path
+        isolated.launchEnvironment["APEX_MODEL_PROVIDER"] = "appleOnDevice"
+        isolated.launchEnvironment["HOME"] = home.path
+        isolated.launchEnvironment["CFFIXED_USER_HOME"] = home.path
+        defer {
+            if testRun?.hasSucceeded == false {
+                UITestActivity.attachHierarchy(of: isolated, named: "SpaceDailyUsage_Failure_UI_Hierarchy")
+            }
+            if isolated.state != .notRunning { isolated.terminate() }
+        }
+        isolated.launch()
+        isolated.activate()
+        XCTAssertTrue(isolated.wait(for: .runningForeground, timeout: 10))
+        let launched = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        XCTAssertEqual(launched.count, 1)
+        let process = try XCTUnwrap(launched.first)
+        let requestedBundle = URL(fileURLWithPath: appPath).resolvingSymlinksInPath()
+        XCTAssertEqual(process.bundleURL?.resolvingSymlinksInPath(), requestedBundle,
+                       "Only the exact signed isolated build may receive fixtures.")
+
+        func createSpace(named title: String) throws -> (row: XCUIElement, id: UUID) {
+            let create = isolated.buttons["createSpaceSidebarButton"]
+            XCTAssertTrue(create.waitForExistence(timeout: 8))
+            create.click()
+            let name = isolated.textFields["Space Name (e.g. Core Platform, Product Launch)"].firstMatch
+            XCTAssertTrue(name.waitForExistence(timeout: 5))
+            name.click()
+            name.typeText(title)
+            isolated.buttons["Create Space"].click()
+            let prefix = "openLocalSpace-"
+            let row = isolated.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label CONTAINS %@", prefix, title
+            )).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            return (row, try XCTUnwrap(UUID(uuidString: String(row.identifier.dropFirst(prefix.count)))))
+        }
+
+        let alpha = try createSpace(named: "Daily Usage Alpha")
+        let beta = try createSpace(named: "Daily Usage Beta")
+        let request = SpaceDailyFixtureRequest(
+            nonce: nonce, pid: process.processIdentifier, alpha: alpha.id, beta: beta.id
+        )
+        try JSONEncoder().encode(request).write(to: fixtureChannel.appendingPathComponent("request.json"), options: .atomic)
+        let readyURL = fixtureChannel.appendingPathComponent("ready.json")
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            FileManager.default.fileExists(atPath: readyURL.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 22), .completed, "Host fixture proof did not arrive.")
+        let receipt = try JSONDecoder().decode(SpaceDailyFixtureReceipt.self, from: Data(contentsOf: readyURL))
+        XCTAssertEqual(receipt.nonce, nonce)
+        XCTAssertEqual(receipt.pid, process.processIdentifier)
+        XCTAssertEqual(receipt.files, 3, "The host must seed exactly the three local synthetic trace files.")
+        defer {
+            let finished = fixtureChannel.appendingPathComponent("finished.json")
+            try? JSONEncoder().encode(receipt).write(to: finished, options: .atomic)
+        }
+
+        func textContaining(_ text: String) -> XCUIElement {
+            isolated.staticTexts.matching(NSPredicate(
+                format: "label CONTAINS %@ OR value CONTAINS %@", text, text
+            )).firstMatch
+        }
+
+        func openDailyUsage(_ row: XCUIElement, expectedRuns: Int) {
+            row.click()
+            let open = isolated.buttons["runVerificationButton"].firstMatch
+            XCTAssertTrue(open.waitForExistence(timeout: 8))
+            open.click()
+            let spaceSource = isolated.radioButtons["This Space’s model usage"].firstMatch
+            XCTAssertTrue(spaceSource.waitForExistence(timeout: 8))
+            spaceSource.click()
+            let count = textContaining(": \(expectedRuns) runs with recorded calls")
+            if !count.waitForExistence(timeout: 8) {
+                let shown = isolated.staticTexts.matching(identifier: "spaceDailyRunUsage").allElementsBoundByIndex
+                    .map { ($0.value as? String) ?? $0.label }.joined(separator: "; ")
+                XCTFail("Expected \(expectedRuns) runs in the selected Space; displayed: \(shown)")
+            }
+            openSpaceDailyDisclosure(isolated, identifier: "spaceDailyUsageMetrics", named: "Daily recorded model usage")
+        }
+
+        openDailyUsage(alpha.row, expectedRuns: 2)
+        XCTAssertTrue(textContaining("Model cost estimate (partial): 0.00 USD").waitForExistence(timeout: 5))
+        XCTAssertTrue(textContaining("Cost estimated for 1 of 2 confirmed calls").exists)
+        XCTAssertTrue(textContaining("Tokens reported for 1 of 2 confirmed calls").exists)
+        XCTAssertTrue(textContaining("Latency recorded for 1 of 2 confirmed calls").exists)
+        openSpaceDailyDisclosure(isolated, identifier: "spaceDailyModelBreakdown", named: "By recorded model or provider")
+        XCTAssertTrue(textContaining("Fixture Alpha Model").waitForExistence(timeout: 5))
+        XCTAssertFalse(textContaining("Fixture Beta Model").exists)
+        openSpaceDailyDisclosure(isolated, identifier: "spaceDailyModelBreakdown", named: "By recorded model or provider")
+        openSpaceDailyDisclosure(isolated, identifier: "spaceDailySkillBreakdown", named: "By activated skill set")
+        XCTAssertTrue(textContaining("inspect, review").waitForExistence(timeout: 5))
+        XCTAssertFalse(textContaining("beta-fixture-skill").exists)
+        isolated.buttons["Done"].firstMatch.click()
+
+        openDailyUsage(beta.row, expectedRuns: 1)
+        XCTAssertTrue(textContaining("Model cost estimate: Unavailable").waitForExistence(timeout: 5))
+        XCTAssertTrue(textContaining("Cost estimated for 0 of 1 confirmed calls").exists)
+        openSpaceDailyDisclosure(isolated, identifier: "spaceDailyModelBreakdown", named: "By recorded model or provider")
+        XCTAssertTrue(textContaining("Fixture Beta Model").waitForExistence(timeout: 5))
+        XCTAssertFalse(textContaining("Fixture Alpha Model").exists)
+        openSpaceDailyDisclosure(isolated, identifier: "spaceDailyModelBreakdown", named: "By recorded model or provider")
+        openSpaceDailyDisclosure(isolated, identifier: "spaceDailySkillBreakdown", named: "By activated skill set")
+        XCTAssertTrue(textContaining("beta-fixture-skill").waitForExistence(timeout: 5))
+        XCTAssertFalse(textContaining("inspect, review").exists)
+    }
+
+    private func openSpaceDailyDisclosure(_ app: XCUIApplication, identifier: String, named name: String) {
+        let toggle = app.buttons[identifier].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "Expected native dashboard button: \(name)")
+        XCTAssertEqual(toggle.label, name)
+        let before = String(describing: toggle.value ?? "")
+        XCTAssertTrue(before == "Collapsed" || before == "Expanded", "Missing accessibility state for \(name).")
+        toggle.click()
+        XCTAssertEqual(
+            String(describing: toggle.value ?? ""), before == "Collapsed" ? "Expanded" : "Collapsed",
+            "Expected \(name) to toggle before checking its metrics."
+        )
+    }
+
+    private struct SpaceDailyFixtureRequest: Encodable {
+        let nonce: String
+        let pid: pid_t
+        let alpha: UUID
+        let beta: UUID
+    }
+
+    private struct SpaceDailyFixtureReceipt: Codable {
+        let nonce: String
+        let pid: pid_t
+        let files: Int
+    }
+
     func testGitHubConnectorOpensForSyntheticSpaceWithOptInRequired() throws {
         continueAfterFailure = false
         let home = FileManager.default.temporaryDirectory
