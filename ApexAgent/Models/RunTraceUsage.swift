@@ -290,3 +290,321 @@ struct SpaceDailyRunTraceUsage: Sendable, Equatable {
         return trace
     }
 }
+
+/// An app estimate from the first recorded positive execution, not a bill or a budget limit.
+struct SpaceDailyCostAlert: Codable, Sendable, Equatable {
+    let spaceID: UUID
+    let day: String
+    let recordedAt: Date
+    let estimateUSD: Decimal
+    /// Preserve the calendar provenance needed to distinguish a zone shift from corruption.
+    /// Legacy markers are readable in their valid day but cannot be displaced without proof.
+    let recordedTimeZoneID: String?
+
+    init?(event: RunTraceEvent, spaceID: UUID, calendar: Calendar) {
+        guard event.kind == .modelCall, event.modelCallOrigin == .confirmedExecution,
+              event.modelAttribution?.spaceID == spaceID,
+              let estimate = event.modelCostEstimateUSD, !estimate.isNaN, estimate > 0 else { return nil }
+        self.spaceID = spaceID
+        var recordingCalendar = calendar
+        let timeZone = calendar.timeZone
+        recordingCalendar.timeZone = timeZone
+        day = Self.dayKey(for: event.timestamp, calendar: recordingCalendar)
+        recordedAt = event.timestamp
+        estimateUSD = estimate
+        recordedTimeZoneID = timeZone.identifier
+    }
+
+    static func dayKey(for date: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.era, .year, .month, .day], from: date)
+        return [parts.era, parts.year, parts.month, parts.day].map { String($0 ?? 0) }.joined(separator: "-")
+    }
+}
+
+/// Private recovery pointer; never copies the prompt, model, skills, or other run contents.
+struct SpaceDailyCostAlertIntent: Codable, Sendable {
+    let alert: SpaceDailyCostAlert
+    let runID: String
+    let eventID: UUID
+
+    init?(event: RunTraceEvent, runID: String, spaceID: UUID, calendar: Calendar) {
+        guard Self.isRunID(runID),
+              let alert = SpaceDailyCostAlert(event: event, spaceID: spaceID, calendar: calendar) else { return nil }
+        self.alert = alert
+        self.runID = runID
+        self.eventID = event.id
+    }
+
+    static func isRunID(_ name: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix(".") && name.utf8.count < 128 && !name.contains("/") && !name.utf8.contains(0)
+    }
+}
+
+/// A private, write-once marker per Space/day. A bounded pending pointer precedes the
+/// positive trace write. Recovery reads the one exact private trace named by the pointer,
+/// never searches dashboard history, and never claims a prepared-only record.
+struct SpaceDailyCostAlertStore: Sendable {
+    static let didRecord = Notification.Name("SpaceDailyCostAlertStore.didRecord")
+    private static let queue = DispatchQueue(label: "ApexAgent.SpaceDailyCostAlert", qos: .utility)
+    private static let maximumMarkerBytes = 4_096
+    private static let maximumRecoveryTraceBytes = 2 * 1024 * 1024
+    private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+
+    let root: URL
+    private let currentCalendar: @Sendable () -> Calendar
+    var calendar: Calendar { currentCalendar() }
+
+    init(root: URL = ApexAgentStoragePaths.directory("space-usage"), calendar: Calendar = .autoupdatingCurrent) {
+        self.init(root: root, currentCalendar: { calendar })
+    }
+
+    init(root: URL, currentCalendar: @escaping @Sendable () -> Calendar) {
+        self.root = root
+        self.currentCalendar = currentCalendar
+    }
+
+    func enqueue(
+        _ intents: [SpaceDailyCostAlertIntent], after release: DispatchSemaphore,
+        save: @escaping @Sendable () throws -> Void
+    ) {
+        Self.queue.async {
+            release.wait()
+            try? persist(intents, save: save)
+        }
+    }
+
+    /// Run from a worker. It can also recover a write interrupted after the private trace landed.
+    func load(spaceID: UUID, now: Date = Date()) -> SpaceDailyCostAlert? {
+        let day = SpaceDailyCostAlert.dayKey(for: now, calendar: calendar)
+        let result: SpaceDailyCostAlert? = Self.queue.sync {
+            withDirectory(spaceID: spaceID, create: false) { directory, apex in
+                if let marker = validMarker(day, spaceID: spaceID, in: directory) { return marker }
+                guard case .bytes = read(pendingName(day), in: directory) else { return nil }
+                return withLock(in: directory) {
+                    _ = recover(day, spaceID: spaceID, directory: directory, apex: apex)
+                    return validMarker(day, spaceID: spaceID, in: directory)
+                }
+            }
+        }
+        guard let result, result.recordedAt <= now else { return nil }
+        return result
+    }
+
+    /// The existing atomic trace write stays inside the private Space file lock. A throw
+    /// leaves the pointer for bounded recovery, which must independently verify the trace.
+    func persist(_ intents: [SpaceDailyCostAlertIntent], save: () throws -> Void) throws {
+        guard let spaceID = intents.first?.alert.spaceID,
+              intents.allSatisfy({ $0.alert.spaceID == spaceID }) else { return try save() }
+        let result: Result<[String], Error>? = withDirectory(spaceID: spaceID, create: true) { directory, apex in
+            withLock(in: directory) {
+                var publishedDays: Set<String> = []
+                for intent in intents {
+                    let day = intent.alert.day
+                    guard isValid(intent.alert, day: day, spaceID: spaceID) else { continue }
+                    preserveDisplacedClaim(day, spaceID: spaceID, in: directory)
+                    if recover(day, spaceID: spaceID, directory: directory, apex: apex) {
+                        publishedDays.insert(day)
+                    }
+                    guard case .absent = read(fileName(day), in: directory),
+                          case .absent = read(pendingName(day), in: directory) else { continue }
+                    _ = writeExclusive(intent, name: pendingName(day), in: directory)
+                }
+                do {
+                    try save()
+                } catch {
+                    return .failure(error)
+                }
+                for intent in intents where recover(
+                    intent.alert.day, spaceID: spaceID, directory: directory, apex: apex
+                ) {
+                    publishedDays.insert(intent.alert.day)
+                }
+                return .success(Array(publishedDays))
+            }
+        }
+        guard let result else {
+            // Preserve the ordinary private trace if the alert store itself is unavailable.
+            return try save()
+        }
+        if try !result.get().isEmpty {
+            NotificationCenter.default.post(name: Self.didRecord, object: spaceID)
+        }
+    }
+
+    private enum Read {
+        case absent
+        case unreadable
+        case bytes(Data)
+    }
+
+    private func validMarker(_ day: String, spaceID: UUID, in directory: Int32) -> SpaceDailyCostAlert? {
+        guard case .bytes(let data) = read(fileName(day), in: directory),
+              let alert = try? JSONDecoder().decode(SpaceDailyCostAlert.self, from: data),
+              isValid(alert, day: day, spaceID: spaceID) else { return nil }
+        return alert
+    }
+
+    private func isValid(_ alert: SpaceDailyCostAlert, day: String, spaceID: UUID) -> Bool {
+        dayAlignment(of: alert, day: day, spaceID: spaceID) == .current
+    }
+
+    private enum DayAlignment {
+        case current
+        case displaced
+        case invalid
+    }
+
+    private func dayAlignment(of alert: SpaceDailyCostAlert, day: String, spaceID: UUID) -> DayAlignment {
+        guard alert.spaceID == spaceID, alert.day == day,
+              !alert.estimateUSD.isNaN, alert.estimateUSD > 0,
+              alert.recordedAt.timeIntervalSinceReferenceDate.isFinite else { return .invalid }
+        let currentZone = calendar.timeZone
+        var local = calendar
+        local.timeZone = currentZone
+        let sameDay = SpaceDailyCostAlert.dayKey(for: alert.recordedAt, calendar: local) == day
+        guard let origin = alert.recordedTimeZoneID else {
+            return sameDay ? .current : .invalid
+        }
+        guard let recordingZone = TimeZone(identifier: origin) else { return .invalid }
+        local.timeZone = recordingZone
+        guard SpaceDailyCostAlert.dayKey(for: alert.recordedAt, calendar: local) == day else { return .invalid }
+        return sameDay ? .current : .displaced
+    }
+
+    /// Called with the Space writer lock held, only when preparing a valid current-day claim.
+    /// Preserve a proven displaced record instead of overwriting or recasting it as a
+    /// different day's alert. Corrupt, unsafe, or unverifiable slots stay untouched.
+    private func preserveDisplacedClaim(_ day: String, spaceID: UUID, in directory: Int32) {
+        let marker = fileName(day)
+        if case .bytes(let bytes) = read(marker, in: directory),
+           let alert = try? JSONDecoder().decode(SpaceDailyCostAlert.self, from: bytes),
+           dayAlignment(of: alert, day: day, spaceID: spaceID) == .displaced {
+            let archive = ".displaced-marker-" + day + "-" + UUID().uuidString + ".json"
+            _ = Darwin.renameatx_np(directory, marker, directory, archive, UInt32(RENAME_EXCL))
+        }
+
+        let pending = pendingName(day)
+        if case .bytes(let bytes) = read(pending, in: directory),
+           let intent = try? JSONDecoder().decode(SpaceDailyCostAlertIntent.self, from: bytes),
+           SpaceDailyCostAlertIntent.isRunID(intent.runID),
+           dayAlignment(of: intent.alert, day: day, spaceID: spaceID) == .displaced {
+            let archive = ".displaced-pending-" + day + "-" + UUID().uuidString + ".json"
+            _ = Darwin.renameatx_np(directory, pending, directory, archive, UInt32(RENAME_EXCL))
+        }
+    }
+
+    private func recover(_ day: String, spaceID: UUID, directory: Int32, apex: Int32) -> Bool {
+        guard case .absent = read(fileName(day), in: directory),
+              case .bytes(let bytes) = read(pendingName(day), in: directory),
+              let intent = try? JSONDecoder().decode(SpaceDailyCostAlertIntent.self, from: bytes),
+              isValid(intent.alert, day: day, spaceID: spaceID),
+              SpaceDailyCostAlertIntent.isRunID(intent.runID) else { return false }
+        let traces = Darwin.openat(apex, "traces", Self.directoryFlags)
+        if traces < 0 {
+            if errno == ENOENT { _ = Darwin.unlinkat(directory, pendingName(day), 0) }
+            return false
+        }
+        defer { Darwin.close(traces) }
+        let evidence = read(intent.runID + ".json", in: traces, maximumBytes: Self.maximumRecoveryTraceBytes)
+        switch evidence {
+        case .absent:
+            _ = Darwin.unlinkat(directory, pendingName(day), 0)
+            return false
+        case .unreadable:
+            // An unreadable claim must not be overwritten by a later execution.
+            return false
+        case .bytes(let data):
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            guard let trace = try? decoder.decode(RunTrace.self, from: data), trace.id == intent.runID else { return false }
+            guard let event = trace.events.first(where: { $0.id == intent.eventID }) else {
+                _ = Darwin.unlinkat(directory, pendingName(day), 0)
+                return false
+            }
+            guard event.kind == .modelCall, event.modelCallOrigin == .confirmedExecution,
+                  event.modelAttribution?.spaceID == spaceID, event.modelCostEstimateUSD == intent.alert.estimateUSD,
+                  abs(event.timestamp.timeIntervalSince(intent.alert.recordedAt)) < 1,
+                  writeExclusive(intent.alert, name: fileName(day), in: directory) else { return false }
+            _ = Darwin.unlinkat(directory, pendingName(day), 0)
+            return true
+        }
+    }
+
+    private func fileName(_ day: String) -> String { day + ".json" }
+    private func pendingName(_ day: String) -> String { "." + day + ".pending.json" }
+
+    private func read(_ name: String, in directory: Int32, maximumBytes: Int = Self.maximumMarkerBytes) -> Read {
+        let descriptor = Darwin.openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return errno == ENOENT ? .absent : .unreadable }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard Darwin.fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_nlink == 1, info.st_uid == getuid(), info.st_mode & 0o077 == 0,
+              info.st_size > 0, info.st_size <= maximumBytes,
+              let data = try? file.read(upToCount: maximumBytes + 1), data.count <= maximumBytes else { return .unreadable }
+        return .bytes(data)
+    }
+
+    private func writeExclusive<T: Encodable>(_ value: T, name: String, in directory: Int32) -> Bool {
+        guard let data = try? JSONEncoder().encode(value), data.count <= Self.maximumMarkerBytes else { return false }
+        let temporary = ".writing-" + UUID().uuidString
+        let descriptor = Darwin.openat(
+            directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600)
+        )
+        guard descriptor >= 0 else { return false }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer {
+            try? file.close()
+            _ = Darwin.unlinkat(directory, temporary, 0)
+        }
+        do {
+            try file.write(contentsOf: data)
+            try file.synchronize()
+        } catch {
+            return false
+        }
+        return Darwin.renameatx_np(directory, temporary, directory, name, UInt32(RENAME_EXCL)) == 0
+    }
+
+    private func withLock<T>(in directory: Int32, _ body: () -> T?) -> T? {
+        let descriptor = Darwin.openat(
+            directory, ".scope.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode_t(0o600)
+        )
+        guard descriptor >= 0 else { return nil }
+        defer { Darwin.close(descriptor) }
+        var info = stat()
+        guard Darwin.fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_nlink == 1, info.st_uid == getuid(), info.st_mode & 0o077 == 0,
+              flock(descriptor, LOCK_EX) == 0 else { return nil }
+        defer { _ = flock(descriptor, LOCK_UN) }
+        return body()
+    }
+
+    private func withDirectory<T>(
+        spaceID: UUID, create: Bool, _ body: (Int32, Int32) -> T?
+    ) -> T? {
+        if create {
+            try? FileManager.default.createDirectory(
+                at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+            )
+        }
+        let rootFD = Darwin.open(root.path, Self.directoryFlags)
+        guard rootFD >= 0 else { return nil }
+        defer { Darwin.close(rootFD) }
+        func child(_ parent: Int32, _ name: String) -> Int32 {
+            if create, Darwin.mkdirat(parent, name, mode_t(0o700)) != 0, errno != EEXIST { return -1 }
+            return Darwin.openat(parent, name, Self.directoryFlags)
+        }
+        let spaceFD = child(rootFD, spaceID.uuidString)
+        guard spaceFD >= 0 else { return nil }
+        defer { Darwin.close(spaceFD) }
+        let apexFD = child(spaceFD, ".apex")
+        guard apexFD >= 0 else { return nil }
+        defer { Darwin.close(apexFD) }
+        let alertFD = child(apexFD, "daily-cost-alerts")
+        guard alertFD >= 0 else { return nil }
+        defer { Darwin.close(alertFD) }
+        return body(alertFD, apexFD)
+    }
+}

@@ -22,9 +22,10 @@ public enum RunTraceStorage {
         try saveTrace(trace, workspacePath: workspacePath, workspaceOnly: false)
     }
 
-    static func spaceUsagePath(spaceID: UUID) -> String {
-        ApexAgentStoragePaths.directory("space-usage")
-            .appendingPathComponent(spaceID.uuidString, isDirectory: true).path
+    static func spaceUsagePath(
+        spaceID: UUID, root: URL = ApexAgentStoragePaths.directory("space-usage")
+    ) -> String {
+        root.appendingPathComponent(spaceID.uuidString, isDirectory: true).path
     }
 
     fileprivate static func sweepExpiredSpaceUsageTraces() {
@@ -39,7 +40,7 @@ public enum RunTraceStorage {
         }
     }
 
-    fileprivate static func saveTrace(_ trace: RunTrace, workspacePath: String?, workspaceOnly: Bool) throws {
+    static func saveTrace(_ trace: RunTrace, workspacePath: String?, workspaceOnly: Bool) throws {
         let dir = traceDirectory(workspacePath: workspacePath)
         let permissions: [FileAttributeKey: Any]? = workspaceOnly ? [.posixPermissions: 0o700] : nil
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: permissions)
@@ -158,27 +159,35 @@ public final class RunTraceRecorder: @unchecked Sendable {
     public let workspacePath: String?
     /// Authoritative only for a Space-owned, task-local metrics scope.
     let usageSpaceID: UUID?
+    private let costAlertStore: SpaceDailyCostAlertStore?
+    private var pendingCostAlerts: [String: SpaceDailyCostAlertIntent] = [:]
 
     public let runId: String
 
     public convenience init(trace: RunTrace, workspacePath: String? = nil) {
-        self.init(trace: trace, workspacePath: workspacePath, usageSpaceID: nil)
+        self.init(trace: trace, workspacePath: workspacePath, usageSpaceID: nil, costAlertStore: nil)
     }
 
-    private init(trace: RunTrace, workspacePath: String?, usageSpaceID: UUID?) {
+    private init(
+        trace: RunTrace, workspacePath: String?, usageSpaceID: UUID?, costAlertStore: SpaceDailyCostAlertStore?
+    ) {
         self.trace = trace
         self.runId = trace.id
         self.workspacePath = workspacePath
         self.usageSpaceID = usageSpaceID
+        self.costAlertStore = costAlertStore
         if usageSpaceID == nil { persistTrace() }
     }
 
     // This scope is task-local and never goes through the global active recorder.
-    static func spaceUsage(spaceID: UUID) -> RunTraceRecorder {
+    static func spaceUsage(
+        spaceID: UUID, store: SpaceDailyCostAlertStore = SpaceDailyCostAlertStore()
+    ) -> RunTraceRecorder {
         RunTraceRecorder(
             trace: RunTrace(),
-            workspacePath: RunTraceStorage.spaceUsagePath(spaceID: spaceID),
-            usageSpaceID: spaceID
+            workspacePath: RunTraceStorage.spaceUsagePath(spaceID: spaceID, root: store.root),
+            usageSpaceID: spaceID,
+            costAlertStore: store
         )
     }
 
@@ -186,30 +195,74 @@ public final class RunTraceRecorder: @unchecked Sendable {
         try? RunTraceStorage.saveTrace(trace, workspacePath: workspacePath, workspaceOnly: usageSpaceID != nil)
     }
 
+    /// Existing nil/zero runs retain their synchronous trace behavior. After a first
+    /// positive event, enqueue immutable scoped snapshots in order and release the
+    /// recorder lock before any journal or trace write on the utility queue.
+    private func persistAndUnlock() {
+        guard let costAlertStore, !pendingCostAlerts.isEmpty else {
+            persistTrace()
+            lock.unlock()
+            return
+        }
+        let snapshot = trace
+        let targetWorkspace = workspacePath
+        let release = DispatchSemaphore(value: 0)
+        costAlertStore.enqueue(Array(pendingCostAlerts.values), after: release) {
+            try RunTraceStorage.saveTrace(snapshot, workspacePath: targetWorkspace, workspaceOnly: true)
+        }
+        lock.unlock()
+        release.signal()
+    }
+
+    /// Keep the first positive for a local day while it is still on that day.
+    /// A time-zone change during the run can reuse the date key for another instant.
+    private func cacheCostAlert(for event: RunTraceEvent, spaceID: UUID, calendar: Calendar) {
+        var currentCalendar = calendar
+        currentCalendar.timeZone = calendar.timeZone
+        guard let next = SpaceDailyCostAlertIntent(
+            event: event, runID: runId, spaceID: spaceID, calendar: currentCalendar
+        ) else { return }
+        let day = next.alert.day
+        if let cached = pendingCostAlerts[day],
+           SpaceDailyCostAlert.dayKey(for: cached.alert.recordedAt, calendar: currentCalendar) == day {
+            return
+        }
+        pendingCostAlerts[day] = next
+    }
+
     @discardableResult
     public func appendEvent(_ buildEvent: (Int) -> RunTraceEvent) -> RunTraceEvent {
         lock.lock()
-        defer { lock.unlock() }
-
         let nextSeq = trace.events.count + 1
         let event = buildEvent(nextSeq)
         if let usageSpaceID {
             guard event.kind == .modelCall, event.modelCallOrigin == .confirmedExecution,
-                  event.modelAttribution?.spaceID == usageSpaceID else { return event }
-            let metrics = RunTraceEvent.modelCall(
+                  event.modelAttribution?.spaceID == usageSpaceID else {
+                lock.unlock()
+                return event
+            }
+            // Preserve the original instant so an execution completed near midnight
+            // is recorded in the same local day in both the alert and the dashboard.
+            let metrics = RunTraceEvent(
                 sequence: nextSeq,
+                timestamp: event.timestamp,
+                kind: .modelCall,
                 model: event.model.map { RunTraceEvent.sanitizeSummary($0) } ?? "",
-                prompt: "",
+                promptSummary: "",
                 tokenCounts: event.tokenCounts,
                 durationMs: event.durationMs,
-                costEstimateUSD: event.modelCostEstimateUSD,
-                origin: .confirmedExecution,
-                attribution: event.modelAttribution
+                modelCostEstimateUSD: event.modelCostEstimateUSD,
+                modelCallOrigin: .confirmedExecution,
+                modelAttribution: event.modelAttribution
             )
             trace.events.append(metrics)
-            persistTrace()
+            if let calendar = costAlertStore?.calendar {
+                cacheCostAlert(for: metrics, spaceID: usageSpaceID, calendar: calendar)
+            }
+            persistAndUnlock()
             return metrics
         }
+        defer { lock.unlock() }
         trace.events.append(event)
         persistTrace()
 
@@ -225,11 +278,12 @@ public final class RunTraceRecorder: @unchecked Sendable {
 
     public func finish(status: String = "completed") {
         lock.lock()
-        defer { lock.unlock() }
         trace.finishedAt = Date()
         trace.status = status
         if usageSpaceID == nil || !trace.events.isEmpty {
-            persistTrace()
+            persistAndUnlock()
+        } else {
+            lock.unlock()
         }
     }
 

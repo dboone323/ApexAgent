@@ -324,6 +324,7 @@ final class ApexAgentUITests: XCTestCase {
         XCTAssertEqual(receipt.nonce, nonce)
         XCTAssertEqual(receipt.pid, process.processIdentifier)
         XCTAssertEqual(receipt.files, 3, "The host must seed exactly the three local synthetic trace files.")
+        XCTAssertEqual(receipt.alertFiles, 1, "The host must seed exactly one marker, in Alpha.")
         defer {
             let finished = fixtureChannel.appendingPathComponent("finished.json")
             try? JSONEncoder().encode(receipt).write(to: finished, options: .atomic)
@@ -353,6 +354,8 @@ final class ApexAgentUITests: XCTestCase {
         }
 
         openDailyUsage(alpha.row, expectedRuns: 2)
+        XCTAssertTrue(textContaining("First positive model cost estimate: 0.017 USD").waitForExistence(timeout: 5))
+        XCTAssertTrue(textContaining("Estimate only, not a bill.").exists)
         XCTAssertTrue(textContaining("Model cost estimate (partial): 0.00 USD").waitForExistence(timeout: 5))
         XCTAssertTrue(textContaining("Cost estimated for 1 of 2 confirmed calls").exists)
         XCTAssertTrue(textContaining("Tokens reported for 1 of 2 confirmed calls").exists)
@@ -367,6 +370,7 @@ final class ApexAgentUITests: XCTestCase {
         isolated.buttons["Done"].firstMatch.click()
 
         openDailyUsage(beta.row, expectedRuns: 1)
+        XCTAssertFalse(textContaining("First positive model cost estimate:").exists)
         XCTAssertTrue(textContaining("Model cost estimate: Unavailable").waitForExistence(timeout: 5))
         XCTAssertTrue(textContaining("Cost estimated for 0 of 1 confirmed calls").exists)
         openSpaceDailyDisclosure(isolated, identifier: "spaceDailyModelBreakdown", named: "By recorded model or provider")
@@ -402,6 +406,7 @@ final class ApexAgentUITests: XCTestCase {
         let nonce: String
         let pid: pid_t
         let files: Int
+        let alertFiles: Int
     }
 
     func testGitHubConnectorOpensForSyntheticSpaceWithOptInRequired() throws {

@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import os
 import Testing
 @testable import ApexAgentCore
 
@@ -870,5 +871,331 @@ struct SpaceDailyRunTraceUsageTests {
         #expect(daily.contributingRunCount == 100)
         #expect(daily.usage.summary.callCount == 100)
         #expect(daily.usage.summary.totalCostEstimateUSD == 0)
+    }
+}
+
+struct SpaceDailyCostAlertTests {
+    private func isolatedStore() throws -> SpaceDailyCostAlertStore {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Chicago"))
+        return SpaceDailyCostAlertStore(root: root, calendar: calendar)
+    }
+
+    private func record(
+        _ recorder: RunTraceRecorder, space: UUID, at date: Date, cost: Decimal?,
+        origin: ModelCallOrigin? = .confirmedExecution
+    ) {
+        recorder.appendEvent { sequence in
+            RunTraceEvent(
+                sequence: sequence, timestamp: date, kind: .modelCall, model: "Local fixture",
+                modelCostEstimateUSD: cost, modelCallOrigin: origin,
+                modelAttribution: .init(spaceID: space, activatedSkillIDs: [])
+            )
+        }
+    }
+
+    private func alertDirectory(_ store: SpaceDailyCostAlertStore, _ spaceID: UUID) -> URL {
+        store.root.appendingPathComponent(spaceID.uuidString).appendingPathComponent(".apex/daily-cost-alerts")
+    }
+
+    @Test func persistedPositiveIsClaimedOnceAcrossConcurrentRunsAndReopen() async throws {
+        let store = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let space = UUID()
+        let other = UUID()
+        let now = Date(timeIntervalSince1970: 1_800_014_400)
+        await withTaskGroup(of: Void.self) { group in
+            for amount in [Decimal(1), Decimal(2), Decimal(3), Decimal(4)] {
+                group.addTask {
+                    let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: store)
+                    record(recorder, space: space, at: now, cost: amount)
+                    recorder.finish()
+                }
+            }
+        }
+        let reopened = SpaceDailyCostAlertStore(root: store.root, calendar: store.calendar)
+        let found = try #require(reopened.load(spaceID: space, now: now))
+        #expect(found.spaceID == space)
+        #expect(found.recordedAt == now)
+        #expect([1, 2, 3, 4].map { Decimal($0) }.contains(found.estimateUSD))
+        let markers = try FileManager.default.contentsOfDirectory(
+            at: alertDirectory(store, space), includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+        )
+        #expect(markers.count == 1)
+        #expect(reopened.load(spaceID: other, now: now) == nil)
+
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: reopened)
+        record(recorder, space: space, at: now.addingTimeInterval(1), cost: 99)
+        #expect(reopened.load(spaceID: space, now: now.addingTimeInterval(1)) == found)
+
+        let otherRecorder = RunTraceRecorder.spaceUsage(spaceID: other, store: reopened)
+        let execution = RunTraceContext.$current.withValue(otherRecorder) {
+            RunTraceManager.shared.recordModelCall(
+                model: "Local fixture", prompt: "Synthetic prompt, never stored in private usage",
+                costEstimateUSD: 8, origin: .confirmedExecution,
+                attribution: .init(spaceID: other, activatedSkillIDs: [])
+            )
+        }
+        let written = try #require(execution)
+        let otherAlert = try #require(reopened.load(spaceID: other, now: written.timestamp))
+        #expect(otherAlert.estimateUSD == 8)
+        #expect(otherAlert.recordedAt == written.timestamp)
+        #expect(written.promptSummary == "")
+        #expect(reopened.load(spaceID: space, now: now) == found)
+    }
+
+    @Test func zeroMissingNegativeInvalidRoutingAndWrongSpaceNeverAlert() throws {
+        let store = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let space = UUID()
+        let now = Date()
+        let data: [(Decimal?, ModelCallOrigin?, UUID)] = [
+            (0, .confirmedExecution, space), (nil, .confirmedExecution, space), (-1, .confirmedExecution, space),
+            (.nan, .confirmedExecution, space), (1, .routingDecision, space), (1, nil, space),
+            (1, .confirmedExecution, UUID())
+        ]
+        for (cost, origin, eventSpace) in data {
+            let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: store)
+            record(recorder, space: eventSpace, at: now, cost: cost, origin: origin)
+            recorder.finish()
+        }
+        #expect(store.load(spaceID: space, now: now) == nil)
+        #expect(!FileManager.default.fileExists(atPath: alertDirectory(store, space).path))
+    }
+
+    @Test func localMidnightMakesIndependentClaimsAndPreservesOriginalTimestamp() throws {
+        let store = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let space = UUID()
+        let midnight = try #require(store.calendar.date(from: .init(year: 2026, month: 12, day: 8)))
+        let before = midnight.addingTimeInterval(-0.125)
+        let after = midnight.addingTimeInterval(0.125)
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: store)
+        record(recorder, space: space, at: before, cost: 1)
+        #expect(store.load(spaceID: space, now: after) == nil)
+        let first = try #require(store.load(spaceID: space, now: before))
+        #expect(first.recordedAt == before)
+        #expect(store.load(spaceID: space, now: before.addingTimeInterval(-1)) == nil)
+        record(recorder, space: space, at: after, cost: 2)
+        #expect(store.load(spaceID: space, now: after)?.recordedAt == after)
+        #expect(store.load(spaceID: space, now: after)?.estimateUSD == 2)
+        #expect(store.load(spaceID: space, now: before) == first)
+    }
+
+    @Test func failedTraceWriteNeverAlertsUntilTheEventIsActuallyPersisted() throws {
+        let store = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let space = UUID()
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: store)
+        let workspace = try #require(recorder.workspacePath)
+        let traces = RunTraceStorage.traceDirectory(workspacePath: workspace)
+        try FileManager.default.createDirectory(at: traces.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // A regular file at the traces directory path forces a real filesystem write failure.
+        try Data("block directory".utf8).write(to: traces)
+        let now = Date()
+        record(recorder, space: space, at: now, cost: 3)
+        recorder.finish()
+        #expect(store.load(spaceID: space, now: now) == nil)
+        if FileManager.default.fileExists(atPath: alertDirectory(store, space).path) {
+            let markers = try FileManager.default.contentsOfDirectory(
+                at: alertDirectory(store, space), includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+            )
+            #expect(markers.isEmpty)
+        }
+
+        try FileManager.default.removeItem(at: traces)
+        recorder.finish()
+        #expect(store.load(spaceID: space, now: now)?.estimateUSD == 3)
+        let traceFile = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: workspace)
+        let trace = try RunTraceStorage.loadTrace(from: traceFile)
+        #expect(trace.events.count == 1)
+
+        // Even if a later trace fails, the first valid marker remains intact.
+        let previous = try #require(store.load(spaceID: space, now: now))
+        let blocked = RunTraceRecorder.spaceUsage(spaceID: space, store: store)
+        try FileManager.default.createDirectory(
+            at: RunTraceStorage.traceFileURL(for: blocked.runId, workspacePath: workspace),
+            withIntermediateDirectories: false
+        )
+        record(blocked, space: space, at: now, cost: 19)
+        #expect(store.load(spaceID: space, now: now) == previous)
+    }
+
+    private enum Interrupted: Error, Equatable {
+        case afterPrepare
+        case afterTrace
+    }
+
+    @Test func preparedOnlyRecordIsNotAnAlertAndDoesNotBlockTheFirstLandedEvent() throws {
+        let store = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let space = UUID()
+        let now = Date(timeIntervalSince1970: 1_800_014_400)
+        let workspace = RunTraceStorage.spaceUsagePath(spaceID: space, root: store.root)
+        let earlier = RunTrace(id: "prepared-only")
+        // A previous snapshot of the same run must not satisfy the new event pointer.
+        try RunTraceStorage.saveTrace(earlier, workspacePath: workspace, workspaceOnly: true)
+        let event = RunTraceEvent(
+            sequence: 1, timestamp: now, kind: .modelCall, modelCostEstimateUSD: 1,
+            modelCallOrigin: .confirmedExecution, modelAttribution: .init(spaceID: space, activatedSkillIDs: [])
+        )
+        let intent = try #require(SpaceDailyCostAlertIntent(
+            event: event, runID: earlier.id, spaceID: space, calendar: store.calendar
+        ))
+        #expect(throws: Interrupted.afterPrepare) {
+            try store.persist([intent]) { throw Interrupted.afterPrepare }
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: alertDirectory(store, space).path)
+        #expect(names.contains("." + intent.alert.day + ".pending.json"))
+        let reopened = SpaceDailyCostAlertStore(root: store.root, calendar: store.calendar)
+        #expect(reopened.load(spaceID: space, now: now) == nil)
+
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: reopened)
+        record(recorder, space: space, at: now, cost: 2)
+        #expect(reopened.load(spaceID: space, now: now)?.estimateUSD == 2)
+    }
+
+    @Test func landedTraceRecoversAFirstAlertBeforeLaterRunsCanClaimIt() throws {
+        let store = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let space = UUID()
+        let other = UUID()
+        let now = Date(timeIntervalSince1970: 1_800_014_400)
+        let event = RunTraceEvent(
+            sequence: 1, timestamp: now, kind: .modelCall, modelCostEstimateUSD: 3,
+            modelCallOrigin: .confirmedExecution, modelAttribution: .init(spaceID: space, activatedSkillIDs: [])
+        )
+        let trace = RunTrace(id: "landed-before-claim", events: [event])
+        let intent = try #require(SpaceDailyCostAlertIntent(
+            event: event, runID: trace.id, spaceID: space, calendar: store.calendar
+        ))
+        #expect(throws: Interrupted.afterTrace) {
+            try store.persist([intent]) {
+                try RunTraceStorage.saveTrace(
+                    trace, workspacePath: RunTraceStorage.spaceUsagePath(spaceID: space, root: store.root), workspaceOnly: true
+                )
+                throw Interrupted.afterTrace
+            }
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: alertDirectory(store, space).path)
+        #expect(names.contains("." + intent.alert.day + ".pending.json"))
+        #expect(!names.contains(intent.alert.day + ".json"))
+
+        let reopened = SpaceDailyCostAlertStore(root: store.root, calendar: store.calendar)
+        #expect(reopened.load(spaceID: other, now: now) == nil)
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: reopened)
+        record(recorder, space: space, at: now, cost: 5)
+        #expect(reopened.load(spaceID: space, now: now)?.estimateUSD == 3)
+        let markers = try FileManager.default.contentsOfDirectory(
+            at: alertDirectory(store, space), includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+        )
+        #expect(markers.count == 1)
+    }
+
+    @Test func timeZoneShiftPreservesDisplacedMarkerAndAdmitsTheNextLocalDayClaim() throws {
+        let chicago = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: chicago.root) }
+        var pacificCalendar = chicago.calendar
+        pacificCalendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let pacific = SpaceDailyCostAlertStore(root: chicago.root, calendar: pacificCalendar)
+        let space = UUID()
+        let format = ISO8601DateFormatter()
+        let firstTime = try #require(format.date(from: "2026-12-08T06:30:00Z"))
+        let nextTime = try #require(format.date(from: "2026-12-08T09:00:00Z"))
+        let first = RunTraceRecorder.spaceUsage(spaceID: space, store: chicago)
+        record(first, space: space, at: firstTime, cost: 1)
+        let firstMarker = try #require(chicago.load(spaceID: space, now: firstTime))
+        #expect(pacific.load(spaceID: space, now: firstTime) == nil)
+        #expect(pacific.load(spaceID: space, now: nextTime) == nil)
+        let directory = alertDirectory(chicago, space)
+        let marker = directory.appendingPathComponent(firstMarker.day + ".json")
+        let original = try Data(contentsOf: marker)
+
+        let next = RunTraceRecorder.spaceUsage(spaceID: space, store: pacific)
+        record(next, space: space, at: nextTime, cost: 2)
+        let visible = try #require(pacific.load(spaceID: space, now: nextTime))
+        #expect(visible.recordedAt == nextTime)
+        #expect(visible.estimateUSD == 2)
+        let history = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(".displaced-marker-") }
+        #expect(history.count == 1)
+        let archived = try #require(history.first)
+        #expect(try Data(contentsOf: archived) == original)
+    }
+
+    @Test func sameRecorderReplacesOnlyItsDisplacedCachedIntentAfterATimeZoneShift() throws {
+        let chicago = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: chicago.root) }
+        let zone = OSAllocatedUnfairLock(initialState: chicago.calendar)
+        let store = SpaceDailyCostAlertStore(root: chicago.root, currentCalendar: { zone.withLock { $0 } })
+        let space = UUID()
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: store)
+        let formatter = ISO8601DateFormatter()
+        let firstTime = try #require(formatter.date(from: "2026-12-08T06:59:00Z"))
+        let nextTime = firstTime.addingTimeInterval(120)
+
+        record(recorder, space: space, at: firstTime, cost: 1)
+        #expect(store.load(spaceID: space, now: firstTime)?.estimateUSD == 1)
+
+        let denver = try #require(TimeZone(identifier: "America/Denver"))
+        zone.withLock { $0.timeZone = denver }
+        #expect(store.load(spaceID: space, now: nextTime) == nil)
+        record(recorder, space: space, at: nextTime, cost: 2)
+        let valid = try #require(store.load(spaceID: space, now: nextTime))
+        #expect(valid.estimateUSD == 2)
+        #expect(valid.recordedAt == nextTime)
+
+        let later = nextTime.addingTimeInterval(60)
+        record(recorder, space: space, at: later, cost: 3)
+        #expect(store.load(spaceID: space, now: later) == valid)
+        let trace = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: recorder.workspacePath)
+        #expect(try RunTraceStorage.loadTrace(from: trace).events.count == 3)
+    }
+
+    @Test func corruptMarkerDoesNotGetArchivedOrSafelyReplacedAfterTimeZoneChange() throws {
+        let chicago = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: chicago.root) }
+        var pacificCalendar = chicago.calendar
+        pacificCalendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let pacific = SpaceDailyCostAlertStore(root: chicago.root, calendar: pacificCalendar)
+        let space = UUID()
+        let now = Date()
+        let directory = alertDirectory(chicago, space)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let day = SpaceDailyCostAlert.dayKey(for: now, calendar: pacificCalendar)
+        let marker = directory.appendingPathComponent(day + ".json")
+        let corrupt = Data("{not an alert}".utf8)
+        try corrupt.write(to: marker)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: marker.path)
+
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: pacific)
+        record(recorder, space: space, at: now, cost: 3)
+        #expect(pacific.load(spaceID: space, now: now) == nil)
+        #expect(try Data(contentsOf: marker) == corrupt)
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(!names.contains(where: { $0.hasPrefix(".displaced-") }))
+        let trace = RunTraceStorage.traceFileURL(for: recorder.runId, workspacePath: recorder.workspacePath)
+        #expect(try RunTraceStorage.loadTrace(from: trace).events.count == 1)
+    }
+
+    @Test func linkedAlertDirectoryCannotRedirectReadsOrWrites() throws {
+        let store = try isolatedStore()
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        let space = UUID()
+        let target = store.root.appendingPathComponent("unrelated")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        let directory = alertDirectory(store, space)
+        try FileManager.default.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: target)
+        let now = Date()
+        let recorder = RunTraceRecorder.spaceUsage(spaceID: space, store: store)
+        record(recorder, space: space, at: now, cost: 8)
+        #expect(store.load(spaceID: space, now: now) == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: RunTraceStorage.traceFileURL(
+            for: recorder.runId, workspacePath: recorder.workspacePath
+        ).path))
     }
 }

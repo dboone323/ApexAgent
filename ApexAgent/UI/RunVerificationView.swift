@@ -160,6 +160,7 @@ public struct RunVerificationView: View {
     @Environment(\.dismiss) private var dismiss
     private let privateSpaceUsageID: UUID?
     @State private var dailyUsage: SpaceDailyRunTraceUsage?
+    @State private var dailyCostAlert: SpaceDailyCostAlert?
     @State private var dailyRefreshRevision = 0
     @State private var choosingCSV = false
     @State private var showingSheetDraft = false
@@ -186,6 +187,12 @@ public struct RunVerificationView: View {
                 Text("This Space on \(dailyUsage.dayStart, format: .dateTime.month().day()): \(dailyUsage.contributingRunCount) runs with recorded calls")
                     .font(.subheadline.weight(.semibold))
                     .accessibilityIdentifier("spaceDailyRunUsage")
+                if let dailyCostAlert {
+                    let amount = NSDecimalNumber(decimal: dailyCostAlert.estimateUSD).stringValue
+                    Text("First positive model cost estimate: \(amount) USD at \(dailyCostAlert.recordedAt, format: .dateTime.hour().minute()). Estimate only, not a bill.")
+                        .font(.callout)
+                        .accessibilityIdentifier("spaceDailyCostAlert")
+                }
                 RunTraceUsageView(usage: dailyUsage.usage, isDailySummary: true)
                 if dailyUsage.hitTraceLimit {
                     Text("Trace limit reached. Totals may be incomplete.")
@@ -236,10 +243,25 @@ public struct RunVerificationView: View {
                         dailyUsageSection
                             .task(id: dailyRefreshRevision) {
                                 let snapshot = await Task.detached(priority: .utility) {
-                                    SpaceDailyRunTraceUsage.load(spaceID: privateSpaceUsageID)
+                                    let now = Date()
+                                    let calendar = Calendar.current
+                                    return (
+                                        SpaceDailyRunTraceUsage.load(spaceID: privateSpaceUsageID, now: now, calendar: calendar),
+                                        SpaceDailyCostAlertStore(calendar: calendar).load(spaceID: privateSpaceUsageID, now: now)
+                                    )
                                 }.value
                                 guard !Task.isCancelled else { return }
-                                dailyUsage = snapshot
+                                (dailyUsage, dailyCostAlert) = snapshot
+                            }
+                            .onReceive(NotificationCenter.default.publisher(for: SpaceDailyCostAlertStore.didRecord)
+                                .receive(on: DispatchQueue.main)) { receipt in
+                                guard receipt.object as? UUID == privateSpaceUsageID else { return }
+                                dailyRefreshRevision &+= 1
+                            }
+                            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+                                .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
+                                .receive(on: DispatchQueue.main)) { _ in
+                                dailyRefreshRevision &+= 1
                             }
                         Divider()
                         selectedRunDetail
