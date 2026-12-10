@@ -265,6 +265,10 @@ public struct RunVerificationView: View {
                             }
                         Divider()
                         selectedRunDetail
+                        if let trace = viewModel.currentTrace, trace.id == viewModel.selectedRunId {
+                            ScopedRunAuditSection(spaceID: privateSpaceUsageID, runID: trace.id)
+                                .id(trace.id)
+                        }
                         verificationArtifacts
                     }
                     .frame(maxWidth: .infinity)
@@ -705,6 +709,53 @@ public struct RunVerificationView: View {
                 .disabled((viewModel.newCommentTexts[artifact.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("addCommentButton_\(artifact.id)")
             }
+        }
+    }
+}
+
+// MARK: - Scoped run audit
+
+private struct ScopedRunAuditSection: View {
+    let spaceID: UUID
+    let runID: String
+    @State private var history: AgentAuditLog.ScopedHistory?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Stored tool audit").font(.headline)
+            if let history {
+                switch history.coverage {
+                case .missing:
+                    Text("No audit log is available.")
+                case .unreadable:
+                    Text("The audit log could not be read.")
+                case .read, .partial:
+                    if history.total == 0 {
+                        Text("No matching audit rows were found in the retained data checked.")
+                    } else {
+                        Text("""
+                            \(history.total) recorded rows: \(history.succeeded) succeeded, \(history.failed) failed, \(history.denied) denied, \(history.started) started, \
+                            \(history.autoApproved) auto-approved, \(history.other) other.
+                            """)
+                    }
+                    if history.coverage == .partial {
+                        Text("Partial view: limited or damaged audit data.")
+                    }
+                }
+                Text("Read-only summary. Does not verify log integrity or include unscoped rows.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView("Reading this run’s audit…").controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .accessibilityIdentifier("scopedRunAudit")
+        .task {
+            let snapshot = await AgentAuditLog.shared.scopedHistory(spaceID: spaceID, runID: runID)
+            guard !Task.isCancelled else { return }
+            history = snapshot
         }
     }
 }
