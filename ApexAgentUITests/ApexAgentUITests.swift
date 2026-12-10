@@ -149,6 +149,12 @@ final class ApexAgentUITests: XCTestCase {
                 format: "identifier == %@ AND value == %@", "browserWatchPhase", value
             )).firstMatch.waitForExistence(timeout: 5)
         }
+        func showsToolbarLabel(_ label: String) -> Bool {
+            isolated.buttons.matching(NSPredicate(
+                format: "identifier == %@ AND label == %@", "browserWatchButton", label
+            )).firstMatch.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(showsToolbarLabel("Browser Watch"))
         watch.click()
         XCTAssertTrue(showsPhase("No page loaded"))
         XCTAssertTrue(pause.waitForExistence(timeout: 5))
@@ -157,12 +163,16 @@ final class ApexAgentUITests: XCTestCase {
 
         done.click()
         XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(showsToolbarLabel("Browser Paused"), "Pause must be visible outside the sheet")
         watch.click()
         XCTAssertTrue(showsPhase("Browser access paused for privacy"), "Closing Watch must not restore access")
         XCTAssertTrue(resume.waitForExistence(timeout: 5))
         resume.click()
         XCTAssertTrue(showsPhase("No page loaded"), "Explicit resume must not restore the pre-pause page")
         XCTAssertTrue(pause.exists)
+        done.click()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(showsToolbarLabel("Browser Watch"), "The paused indicator must clear after explicit resume")
     }
 
     func testSettingsRunsRealLocalMCPConnectionCheck() throws {
