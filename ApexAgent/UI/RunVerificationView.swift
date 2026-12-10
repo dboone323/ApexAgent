@@ -17,6 +17,7 @@ public final class RunVerificationViewModel: ObservableObject {
     @Published public var isLoading: Bool = false
 
     @Published private(set) var isSavingEvalFeedback = false
+    @Published private var auditReloadRevision = 0
 
     public let workspacePath: String?
     private let evalFeedbackDataset: LocalEvalFeedbackDataset
@@ -114,10 +115,17 @@ public final class RunVerificationViewModel: ObservableObject {
         }
     }
 
+    var scopedAuditRequest: ScopedRunAuditRequest? {
+        guard let spaceID = privateSpaceUsageID, let trace = currentTrace,
+              trace.id == selectedRunId else { return nil }
+        return ScopedRunAuditRequest(spaceID: spaceID, runID: trace.id, revision: auditReloadRevision)
+    }
+
     /// Reloads the active run trace from disk to verify persistence across reloads.
     public func reload() {
         if privateSpaceUsageID != nil {
             loadAvailableRuns(selectRunId: selectedRunId.isEmpty ? nil : selectedRunId)
+            auditReloadRevision &+= 1
         } else if !selectedRunId.isEmpty {
             selectRun(runId: selectedRunId)
         }
@@ -265,9 +273,8 @@ public struct RunVerificationView: View {
                             }
                         Divider()
                         selectedRunDetail
-                        if let trace = viewModel.currentTrace, trace.id == viewModel.selectedRunId {
-                            ScopedRunAuditSection(spaceID: privateSpaceUsageID, runID: trace.id)
-                                .id(trace.id)
+                        if let request = viewModel.scopedAuditRequest {
+                            ScopedRunAuditSection(request: request)
                         }
                         verificationArtifacts
                     }
@@ -715,15 +722,25 @@ public struct RunVerificationView: View {
 
 // MARK: - Scoped run audit
 
-private struct ScopedRunAuditSection: View {
+struct ScopedRunAuditRequest: Hashable, Sendable {
     let spaceID: UUID
     let runID: String
-    @State private var history: AgentAuditLog.ScopedHistory?
+    let revision: Int
+
+    func load(from auditLog: AgentAuditLog = .shared) async -> AgentAuditLog.ScopedHistory {
+        await auditLog.scopedHistory(spaceID: spaceID, runID: runID)
+    }
+}
+
+private struct ScopedRunAuditSection: View {
+    let request: ScopedRunAuditRequest
+    @State private var loaded: (request: ScopedRunAuditRequest, history: AgentAuditLog.ScopedHistory)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Stored tool audit").font(.headline)
-            if let history {
+            if let loaded, loaded.request == request {
+                let history = loaded.history
                 switch history.coverage {
                 case .missing:
                     Text("No audit log is available.")
@@ -752,10 +769,10 @@ private struct ScopedRunAuditSection: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .accessibilityIdentifier("scopedRunAudit")
-        .task {
-            let snapshot = await AgentAuditLog.shared.scopedHistory(spaceID: spaceID, runID: runID)
+        .task(id: request) {
+            let history = await request.load()
             guard !Task.isCancelled else { return }
-            history = snapshot
+            loaded = (request, history)
         }
     }
 }

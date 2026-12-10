@@ -231,6 +231,37 @@ struct AgentDecisionLogTests {
         #expect(await log.scopedHistory(spaceID: space, runID: target.runId) == .init(coverage: .partial, succeeded: 1))
     }
 
+    @Test @MainActor func reloadingSameRunRefreshesPersistedAuditSnapshot() async throws {
+        let space = UUID()
+        let workspace = RunTraceStorage.spaceUsagePath(spaceID: space)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(atPath: workspace)
+        }
+        let writer = AgentAuditLog(customFileURL: dir.appendingPathComponent("audit.jsonl"))
+        let run = RunTraceRecorder.spaceUsage(spaceID: space)
+        try RunTraceStorage.saveTrace(RunTrace(id: run.runId, status: "completed"), workspacePath: workspace, workspaceOnly: true)
+        await RunTraceContext.$current.withValue(run) {
+            await writer.record(toolName: "read_file", arguments: "synthetic")
+        }
+
+        let viewModel = RunVerificationViewModel(
+            workspacePath: nil, initialRunId: run.runId, evalFeedbackDataset: .shared, privateSpaceUsageID: space
+        )
+        let initial = try #require(viewModel.scopedAuditRequest)
+        #expect(await initial.load(from: writer) == .init(coverage: .read, succeeded: 1))
+        await RunTraceContext.$current.withValue(run) {
+            await writer.record(toolName: "read_file", arguments: "synthetic", status: "failed")
+        }
+        viewModel.reload()
+        let refreshed = try #require(viewModel.scopedAuditRequest)
+        #expect(refreshed.spaceID == initial.spaceID)
+        #expect(refreshed.runID == initial.runID)
+        #expect(refreshed != initial)
+        #expect(await refreshed.load(from: writer) == .init(coverage: .read, succeeded: 1, failed: 1))
+    }
+
     private func auditRows(in text: String) throws -> [[String: Any]] {
         try text.split(separator: "\n").map { line in
             let decoded = try JSONSerialization.jsonObject(with: Data(line.utf8))
