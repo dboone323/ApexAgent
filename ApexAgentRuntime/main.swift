@@ -30,6 +30,15 @@ if let immediate = ApexCLIRouter.renderImmediateSubcommand(invocation.command) {
 }
 
 switch invocation.command {
+case .exportSignedPublicAgentCard:
+    do {
+        try SignedPublicAgentCard.export()
+        exit(0)
+    } catch {
+        fputs("Signed Agent Card export failed; provide exactly 32 raw Ed25519 key bytes on standard input.\n", stderr)
+        exit(65)
+    }
+
 case .localMCPServer:
     do {
         try LocalMCPStdioServer.serve()

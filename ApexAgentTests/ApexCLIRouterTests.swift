@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import ApexAgentCore
@@ -55,6 +56,56 @@ struct ApexCLIRouterTests {
         #expect(!String(decoding: raw, as: UTF8.self).contains("file:///"))
     }
 
+
+    @Test func signedPublicAgentCardExportsAndVerifiesWithAnIndependentTrustedKey() throws {
+        let signer = Curve25519.Signing.PrivateKey()
+        let wire = try exportPublicCard(input: signer.rawRepresentation)
+        #expect(try ApexCLIRouter.parse(arguments: ["ApexAgent", "--export-signed-agent-card"]).command == .exportSignedPublicAgentCard)
+        #expect(throws: ApexCLIError.self) {
+            try ApexCLIRouter.parse(arguments: ["ApexAgent", "--export-signed-agent-card", "--mcp-stdio"])
+        }
+        let trustedKey = try Curve25519.Signing.PublicKey(rawRepresentation: signer.publicKey.rawRepresentation)
+        let card = try SignedPublicAgentCard.verifiedPayload(from: wire, trustedKey: trustedKey)
+        let payload = try #require(JSONSerialization.jsonObject(with: card) as? [String: Any])
+        #expect(Set(payload.keys) == ["privateWorkspaceAccess", "protocol", "readOnly", "resource", "server", "tools", "transport"])
+        #expect(payload["privateWorkspaceAccess"] as? Bool == false)
+        #expect(payload["tools"] as? Bool == false)
+        #expect(!String(decoding: wire, as: UTF8.self).contains(signer.rawRepresentation.base64EncodedString()))
+        let other = Curve25519.Signing.PrivateKey()
+        #expect(throws: SignedPublicAgentCard.Failure.invalidSignature) {
+            try SignedPublicAgentCard.verifiedPayload(from: wire, trustedKey: other.publicKey)
+        }
+    }
+
+    @Test func signedPublicAgentCardRejectsAlteredBytesAndImproperInput() throws {
+        let signer = Curve25519.Signing.PrivateKey()
+        let wire = try exportPublicCard(input: signer.rawRepresentation)
+        let envelope = try JSONDecoder().decode(SignedPublicAgentCard.Envelope.self, from: wire)
+        let altered = try JSONEncoder().encode(SignedPublicAgentCard.Envelope(
+            formatVersion: envelope.formatVersion, payload: envelope.payload + Data([32]), signature: envelope.signature
+        ))
+        #expect(throws: SignedPublicAgentCard.Failure.invalidSignature) {
+            try SignedPublicAgentCard.verifiedPayload(from: altered, trustedKey: signer.publicKey)
+        }
+        #expect(throws: SignedPublicAgentCard.Failure.malformedEnvelope) {
+            try SignedPublicAgentCard.verifiedPayload(from: Data(repeating: 0, count: 4097), trustedKey: signer.publicKey)
+        }
+        for count in [0, 31, 33] {
+            #expect(throws: SignedPublicAgentCard.Failure.invalidKeyInput) {
+                try exportPublicCard(input: Data(repeating: 0, count: count))
+            }
+        }
+    }
+
+    private func exportPublicCard(input bytes: Data) throws -> Data {
+        let input = Pipe()
+        let output = Pipe()
+        try input.fileHandleForWriting.write(contentsOf: bytes)
+        try input.fileHandleForWriting.close()
+        try SignedPublicAgentCard.export(input: input.fileHandleForReading, output: output.fileHandleForWriting)
+        try output.fileHandleForWriting.close()
+        return output.fileHandleForReading.readDataToEndOfFile()
+    }
 
     @Test("Full CLI argument parsing matrix resolves commands, global flags, and structured errors")
     func cliArgumentParsingMatrix() throws {

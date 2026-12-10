@@ -1,4 +1,5 @@
 import CoreFoundation
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -113,7 +114,7 @@ public enum LocalMCPStdioServer {
         }
     }
 
-    private static let capabilityDocument = """
+    fileprivate static let capabilityDocument = """
     {"privateWorkspaceAccess":false,"protocol":"2024-11-05","readOnly":true,"resource":"public-capabilities","server":"ApexAgent","tools":false,"transport":"stdio"}
     """
 
@@ -168,5 +169,62 @@ public enum LocalMCPStdioServer {
               let contents = result["contents"] as? [[String: Any]], contents.count == 1,
               contents[0]["uri"] as? String == uri, contents[0]["text"] as? String == capabilityDocument else { return false }
         return true
+    }
+}
+
+
+// First signed discovery artifact. Export is explicit and offline; no
+// listener, key storage, installation identity or peer trust is provisioned.
+public enum SignedPublicAgentCard {
+    enum Failure: Error, Equatable {
+        case invalidKeyInput, malformedEnvelope, invalidSignature, unsupportedCard
+    }
+
+    struct Envelope: Codable {
+        let formatVersion: Int
+        let payload: Data
+        let signature: Data
+    }
+
+    private static let domain = Data("ApexAgent.PublicAgentCard.v1|".utf8)
+    private static let publicPayload = Data(LocalMCPStdioServer.capabilityDocument.utf8)
+    private static let sizeLimit = 4096
+
+    public static func export(
+        input: FileHandle = .standardInput, output: FileHandle = .standardOutput
+    ) throws {
+        // Read exactly one externally supplied raw Ed25519 private key;
+        // a terminal or trailing bytes are not accepted.
+        guard isatty(input.fileDescriptor) == 0 else { throw Failure.invalidKeyInput }
+        var bytes = Data()
+        while bytes.count < 33, let chunk = try input.read(upToCount: 33 - bytes.count), !chunk.isEmpty {
+            bytes.append(chunk)
+        }
+        defer { bytes.resetBytes(in: bytes.startIndex..<bytes.endIndex) }
+        guard bytes.count == 32 else { throw Failure.invalidKeyInput }
+        let key = try Curve25519.Signing.PrivateKey(rawRepresentation: bytes)
+        let envelope = Envelope(
+            formatVersion: 1, payload: publicPayload, signature: try key.signature(for: domain + publicPayload)
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var wire = try encoder.encode(envelope)
+        wire.append(10)
+        try output.write(contentsOf: wire)
+    }
+
+    /// The verifier must already trust this key. The envelope carries no key
+    /// or authority, and this slice accepts only the fixed public document.
+    public static func verifiedPayload(from wire: Data, trustedKey: Curve25519.Signing.PublicKey) throws -> Data {
+        guard !wire.isEmpty, wire.count <= sizeLimit else { throw Failure.malformedEnvelope }
+        let envelope = try JSONDecoder().decode(Envelope.self, from: wire)
+        guard envelope.formatVersion == 1, envelope.signature.count == 64 else {
+            throw Failure.malformedEnvelope
+        }
+        guard trustedKey.isValidSignature(envelope.signature, for: domain + envelope.payload) else {
+            throw Failure.invalidSignature
+        }
+        guard envelope.payload == publicPayload else { throw Failure.unsupportedCard }
+        return envelope.payload
     }
 }
