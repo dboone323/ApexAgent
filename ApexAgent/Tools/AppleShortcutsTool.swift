@@ -81,40 +81,38 @@ struct AppleShortcutsTool: Tool {
                 return inventory.names.isEmpty ? "No shortcuts installed or shortcuts service is empty."
                     : inventory.names.joined(separator: "\n")
             }
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
-            
             var args = [action.rawValue]
-            if action == .run, let name = arguments.shortcutName {
+            if let name = arguments.shortcutName {
                 args.append(name)
                 if let input = arguments.input {
                     args.append(contentsOf: ["--input-type", "text", "--input", input])
                 }
             }
-            process.arguments = args
-            
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = pipe
-            
-            return try await withThrowingTaskGroup(of: String.self) { group in
-                group.addTask {
-                    try process.run()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    let raw = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    return raw.isEmpty ? "(No output)" : raw
-                }
-                group.addTask {
-                    try await Task.sleep(nanoseconds: 60_000_000_000)
-                    process.terminate()
-                    throw NSError(domain: "AppleShortcutsTool", code: -2, userInfo: [NSLocalizedDescriptionKey: "Command timed out after 60 seconds."])
-                }
-                
-                let first = try await group.next()!
-                group.cancelAll()
-                return first
+            return try await Self.runCommand(executableURL: URL(fileURLWithPath: "/usr/bin/shortcuts"), arguments: args)
+        }
+    }
+
+    enum RunError: LocalizedError, Equatable {
+        case timedOut, failed(Int32)
+
+        var errorDescription: String? {
+            switch self {
+            case .timedOut: "Apple Shortcut timed out."
+            case .failed(-1): "Apple Shortcuts could not be launched."
+            case .failed(let code): "Apple Shortcut failed (exit \(code))."
             }
         }
+    }
+
+    // Runtime supplies only the fixed system executable. Native contract tests
+    // use this same result path with harmless local processes.
+    static func runCommand(executableURL: URL, arguments: [String], timeoutSeconds: TimeInterval = 60) async throws -> String {
+        let result = await ProcessRunner.runProcessWithDeadline(
+            executableURL: executableURL, arguments: arguments, timeoutSeconds: timeoutSeconds
+        )
+        if result.didTimeOut { throw RunError.timedOut }
+        guard result.exitCode == 0 else { throw RunError.failed(result.exitCode) }
+        let output = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return output.isEmpty ? "(No output)" : output
     }
 }
