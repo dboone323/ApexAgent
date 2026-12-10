@@ -1985,7 +1985,7 @@
     }
   },
   {
-    "description" : "Performs live mouse and keyboard actions on the user's desktop: coordinate clicking, typing text, pressing key combos (e.g. command+s), scrolling, and opening applications. Prefer 'control_accessibility' ('inspect_ui' action) FIRST to read the target app's AX outline and pick exact element coordinates; re-inspect or screenshot after acting to verify the expected change happened. Use this tool for raw input that AX element actions cannot express (key shortcuts, scrolling, non-accessible UI). Requires Accessibility permission. At most one desktop input action per call.",
+    "description" : "Performs live mouse and keyboard actions on the user's desktop. Inspect the target app with control_accessibility (inspect_ui) first. When a matching AX element supports the action, use control_accessibility with its elementId instead of coordinates. Use raw input only when the typed action cannot express the task, such as scrolling or a non-accessible control. Re-inspect or verify the result after acting. Requires Accessibility permission. At most one desktop input action per call.",
     "name" : "computer_use",
     "parameters" : {
       "additionalProperties" : false,
