@@ -40,6 +40,17 @@ import Foundation
     }
     
     @MainActor
+    @Test func desktopInputGuidancePrefersTypedElementsInRuntimeAndResource() throws {
+        let runtime = ComputerUseTool(orchestrator: AgentOrchestrator()).description
+        let schema = try #require(getParsedSchemas().first { $0["name"] as? String == "computer_use" })
+        let bundled = try #require(schema["description"] as? String)
+        #expect(runtime == bundled)
+        let typed = try #require(bundled.range(of: "use control_accessibility with its elementId instead of coordinates"))
+        let fallback = try #require(bundled.range(of: "Use raw input only when the typed action cannot express the task"))
+        #expect(typed.lowerBound < fallback.lowerBound)
+    }
+
+    @MainActor
     @Test func testDumpToolSchemas() throws {
         let orchestrator = AgentOrchestrator()
         let tools = orchestrator.toolDispatchEngine.buildAllTools(orchestrator: orchestrator, botManager: nil)
