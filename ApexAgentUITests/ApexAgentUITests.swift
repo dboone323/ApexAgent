@@ -54,6 +54,19 @@ final class ApexAgentUITests: XCTestCase {
             )).firstMatch.waitForExistence(timeout: 5)
         }
         XCTAssertTrue(hasMode("Off"))
+        let entryToggle = isolated.buttons["lifecycleHookEntryToggle"].firstMatch
+        func hasEntryMode(_ value: String) -> Bool {
+            isolated.staticTexts.matching(NSPredicate(
+                format: "identifier == %@ AND value == %@", "lifecycleHookEntryMode", value
+            )).firstMatch.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(hasEntryMode("Off"))
+        XCTAssertTrue(entryToggle.waitForExistence(timeout: 5))
+        entryToggle.click()
+        XCTAssertTrue(hasEntryMode("On"))
+        XCTAssertTrue(hasMode("Off"))
+        entryToggle.click()
+        XCTAssertTrue(hasEntryMode("Off"))
         let failures = isolated.buttons["lifecycleHookFailures"].firstMatch
         XCTAssertTrue(failures.waitForExistence(timeout: 5))
         failures.click()

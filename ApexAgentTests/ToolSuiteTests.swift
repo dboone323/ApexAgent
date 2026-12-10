@@ -135,6 +135,32 @@ import SharedModels
     }
 
     @MainActor
+    @Test func entryHookCountsOnlyCallsThatReachTheRealToolBody() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("Local entry receipt fixture".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let hook = ToolEntryReceiptHook()
+        let tool = FileReadTool(orchestrator: orchestrator)
+        try await ToolLifecycleObservationScope.$entryHook.withValue(hook) {
+            let args = FileReadTool.Arguments(path: url.path)
+            let initial = try await tool.call(arguments: args)
+            #expect(initial.contains("Local entry receipt fixture"))
+            #expect(hook.snapshot == .init())
+            hook.setEnabled(true)
+            let result = try await tool.call(arguments: args)
+            #expect(result.contains("Local entry receipt fixture"))
+            #expect(hook.snapshot == .init(enabled: true, count: 1))
+
+            orchestrator.toolCallingMode = .disabled
+            let denied = try await tool.call(arguments: args)
+            #expect(denied.contains("Tool calling mode is disabled"))
+            #expect(hook.snapshot == .init(enabled: true, count: 1))
+            hook.setEnabled(false)
+            #expect(hook.snapshot == .init())
+        }
+    }
+
+    @MainActor
     @Test func disabledToolDoesNotEmitExecutionLifecycle() async throws {
         orchestrator.toolCallingMode = .disabled
         let bus = TraceBus()

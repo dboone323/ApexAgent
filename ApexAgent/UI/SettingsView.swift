@@ -112,13 +112,27 @@ private struct WorkspaceSkillApprovalView: View {
     }
 }
 
-/// Local owner controls for the single built-in post-tool receipt rule.
+/// Local owner controls for the built-in tool lifecycle rules.
 private struct ToolCompletionHookSettings: View {
     private let hook = ToolCompletionReceiptHook.shared
+    private let entryHook = ToolEntryReceiptHook.shared
 
     var body: some View {
         let rule = hook.snapshot
+        let entry = entryHook.snapshot
         Form {
+            Section("Before tool execution") {
+                Button(entry.enabled ? "Stop recording starts" : "Record tool starts") {
+                    entryHook.setEnabled(!entry.enabled)
+                }
+                .accessibilityIdentifier("lifecycleHookEntryToggle")
+                Text(entry.enabled ? "On" : "Off")
+                    .accessibilityIdentifier("lifecycleHookEntryMode")
+                LabeledContent("Tool starts this session", value: String(entry.count))
+                Text("Count only calls that reach the tool body. No input is recorded.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section("After tool execution") {
                 Text("Record only the outcome of tools that actually run. This local rule never executes commands or stores inputs or results.")
                 Text(rule.rule.rawValue).accessibilityIdentifier("lifecycleHookMode")
