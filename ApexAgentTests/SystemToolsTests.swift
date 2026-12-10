@@ -44,6 +44,36 @@ struct SystemToolsTests {
         }
     }
 
+    @Test func shortcutProcessRejectsNonzeroExitDespiteOutput() async throws {
+        let shell = URL(fileURLWithPath: "/bin/sh")
+        await #expect(throws: AppleShortcutsTool.RunError.failed(7)) {
+            try await AppleShortcutsTool.runCommand(
+                executableURL: shell, arguments: ["-c", "printf 'looks successful'; printf 'private diagnostic' >&2; exit 7"]
+            )
+        }
+    }
+
+    @Test func shortcutProcessReturnsOnlyLegitimateStdout() async throws {
+        let shell = URL(fileURLWithPath: "/bin/sh")
+        let value = try await AppleShortcutsTool.runCommand(
+            executableURL: shell, arguments: ["-c", "printf '  receipt\\n'; printf 'private diagnostic' >&2"]
+        )
+        #expect(value == "receipt")
+        let empty = try await AppleShortcutsTool.runCommand(executableURL: shell, arguments: ["-c", "exit 0"])
+        #expect(empty == "(No output)")
+    }
+
+    @Test func shortcutProcessReportsTimeoutEvenIfTerminationReturnsZero() async throws {
+        let shell = URL(fileURLWithPath: "/bin/sh")
+        await #expect(throws: AppleShortcutsTool.RunError.timedOut) {
+            try await AppleShortcutsTool.runCommand(
+                executableURL: shell,
+                arguments: ["-c", "trap 'exit 0' TERM; printf 'partial success'; while :; do :; done"],
+                timeoutSeconds: 0.25
+            )
+        }
+    }
+
     @Test("OSLogQueryTool retrieves process log entries")
     func testOSLogQueryTool() async throws {
         let orchestrator = AgentOrchestrator()

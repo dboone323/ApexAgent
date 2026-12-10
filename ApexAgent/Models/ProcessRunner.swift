@@ -16,6 +16,7 @@ public enum ProcessRunner {
             var stderrFinished = false
             var processFinished = false
             var isResumed = false
+            var didTimeOut = false
             var continuation: CheckedContinuation<Void, Never>?
 
             mutating func checkNormalCompletion() -> CheckedContinuation<Void, Never>? {
@@ -75,6 +76,20 @@ public enum ProcessRunner {
             cont?.resume()
         }
 
+        // Record the deadline before signaling; a child can exit successfully
+        // from SIGTERM and completion may resume before the watchdog finishes.
+        func beginTimeout() -> Bool {
+            lock.withLock { state in
+                guard !state.isResumed, !(state.stdoutFinished && state.stderrFinished && state.processFinished) else {
+                    return false
+                }
+                state.didTimeOut = true
+                return true
+            }
+        }
+
+        var didTimeOut: Bool { lock.withLock { $0.didTimeOut } }
+
         func forceFinish() {
             let cont = lock.withLock { $0.forceCompletion() }
             cont?.resume()
@@ -109,6 +124,17 @@ public enum ProcessRunner {
         arguments: [String],
         timeoutSeconds: TimeInterval = 600
     ) async -> (exitCode: Int32, stdout: String, stderr: String) {
+        let result = await runProcessWithDeadline(
+            executableURL: executableURL, arguments: arguments, timeoutSeconds: timeoutSeconds
+        )
+        return (result.exitCode, result.stdout, result.stderr)
+    }
+
+    static func runProcessWithDeadline(
+        executableURL: URL,
+        arguments: [String],
+        timeoutSeconds: TimeInterval
+    ) async -> (exitCode: Int32, stdout: String, stderr: String, didTimeOut: Bool) {
         let process = Process()
         process.executableURL = executableURL
         process.arguments = arguments
@@ -152,7 +178,7 @@ public enum ProcessRunner {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
             process.terminationHandler = nil
-            return (-1, "", error.localizedDescription)
+            return (-1, "", error.localizedDescription, false)
         }
 
         let timeoutTask = Task {
@@ -162,6 +188,7 @@ public enum ProcessRunner {
                 return
             }
 
+            guard coordinator.beginTimeout() else { return }
             if process.isRunning {
                 process.terminate()
                 try? await Task.sleep(for: .seconds(2))
@@ -194,6 +221,6 @@ public enum ProcessRunner {
         process.terminationHandler = nil
 
         let (stdout, stderr) = coordinator.results()
-        return (process.terminationStatus, stdout, stderr)
+        return (process.terminationStatus, stdout, stderr, coordinator.didTimeOut)
     }
 }
