@@ -17,6 +17,7 @@ public final class RunVerificationViewModel: ObservableObject {
     @Published public var isLoading: Bool = false
 
     @Published private(set) var isSavingEvalFeedback = false
+    @Published private var auditReloadRevision = 0
 
     public let workspacePath: String?
     private let evalFeedbackDataset: LocalEvalFeedbackDataset
@@ -114,10 +115,17 @@ public final class RunVerificationViewModel: ObservableObject {
         }
     }
 
+    var scopedAuditRequest: ScopedRunAuditRequest? {
+        guard let spaceID = privateSpaceUsageID, let trace = currentTrace,
+              trace.id == selectedRunId else { return nil }
+        return ScopedRunAuditRequest(spaceID: spaceID, runID: trace.id, revision: auditReloadRevision)
+    }
+
     /// Reloads the active run trace from disk to verify persistence across reloads.
     public func reload() {
         if privateSpaceUsageID != nil {
             loadAvailableRuns(selectRunId: selectedRunId.isEmpty ? nil : selectedRunId)
+            auditReloadRevision &+= 1
         } else if !selectedRunId.isEmpty {
             selectRun(runId: selectedRunId)
         }
@@ -265,6 +273,9 @@ public struct RunVerificationView: View {
                             }
                         Divider()
                         selectedRunDetail
+                        if let request = viewModel.scopedAuditRequest {
+                            ScopedRunAuditSection(request: request)
+                        }
                         verificationArtifacts
                     }
                     .frame(maxWidth: .infinity)
@@ -705,6 +716,63 @@ public struct RunVerificationView: View {
                 .disabled((viewModel.newCommentTexts[artifact.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("addCommentButton_\(artifact.id)")
             }
+        }
+    }
+}
+
+// MARK: - Scoped run audit
+
+struct ScopedRunAuditRequest: Hashable, Sendable {
+    let spaceID: UUID
+    let runID: String
+    let revision: Int
+
+    func load(from auditLog: AgentAuditLog = .shared) async -> AgentAuditLog.ScopedHistory {
+        await auditLog.scopedHistory(spaceID: spaceID, runID: runID)
+    }
+}
+
+private struct ScopedRunAuditSection: View {
+    let request: ScopedRunAuditRequest
+    @State private var loaded: (request: ScopedRunAuditRequest, history: AgentAuditLog.ScopedHistory)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Stored tool audit").font(.headline)
+            if let loaded, loaded.request == request {
+                let history = loaded.history
+                switch history.coverage {
+                case .missing:
+                    Text("No audit log is available.")
+                case .unreadable:
+                    Text("The audit log could not be read.")
+                case .read, .partial:
+                    if history.total == 0 {
+                        Text("No matching audit rows were found in the retained data checked.")
+                    } else {
+                        Text("""
+                            \(history.total) recorded rows: \(history.succeeded) succeeded, \(history.failed) failed, \(history.denied) denied, \(history.started) started, \
+                            \(history.autoApproved) auto-approved, \(history.other) other.
+                            """)
+                    }
+                    if history.coverage == .partial {
+                        Text("Partial view: limited or damaged audit data.")
+                    }
+                }
+                Text("Read-only summary. Does not verify log integrity or include unscoped rows.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView("Reading this run’s audit…").controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .accessibilityIdentifier("scopedRunAudit")
+        .task(id: request) {
+            let history = await request.load()
+            guard !Task.isCancelled else { return }
+            loaded = (request, history)
         }
     }
 }
