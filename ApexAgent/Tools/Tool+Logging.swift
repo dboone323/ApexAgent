@@ -162,6 +162,7 @@ extension Tool {
                 result = resultPublication.blockedMessage
             } else {
                 didExecuteBody = true
+                (ToolLifecycleObservationScope.entryHook ?? .shared).recordEntry()
                 result = try await body()
             }
 
@@ -231,6 +232,7 @@ extension Tool {
 enum ToolLifecycleObservationScope {
     @TaskLocal static var traceBus: TraceBus?
     @TaskLocal static var receiptHook: ToolCompletionReceiptHook?
+    @TaskLocal static var entryHook: ToolEntryReceiptHook?
 }
 
 private struct ToolLifecycleObservation {
@@ -318,6 +320,41 @@ final class ToolCompletionReceiptHook: Sendable, Observable {
                       current.rule == .all || (current.rule == .failures && outcome == .failed) else { return }
                 if current.count < Int.max { current.count += 1 }
                 current.last = outcome
+            }
+        }
+    }
+}
+
+/// Fixed, off-by-default observation at actual tool body entry.
+final class ToolEntryReceiptHook: Sendable, Observable {
+    struct Snapshot: Sendable, Equatable {
+        var enabled = false
+        var count = 0
+    }
+
+    static let shared = ToolEntryReceiptHook()
+    private let registrar = ObservationRegistrar()
+    private let state = OSAllocatedUnfairLock(initialState: Snapshot())
+
+    var snapshot: Snapshot {
+        registrar.access(self, keyPath: \.snapshot)
+        return state.withLock { $0 }
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        registrar.withMutation(of: self, keyPath: \.snapshot) {
+            state.withLock { current in
+                guard current.enabled != enabled else { return }
+                current = Snapshot(enabled: enabled)
+            }
+        }
+    }
+
+    func recordEntry() {
+        registrar.withMutation(of: self, keyPath: \.snapshot) {
+            state.withLock { current in
+                guard current.enabled, current.count < Int.max else { return }
+                current.count += 1
             }
         }
     }
