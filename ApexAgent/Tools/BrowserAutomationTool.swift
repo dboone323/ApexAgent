@@ -237,14 +237,15 @@ class BrowserManager: NSObject, WKNavigationDelegate {
         guard allowsToolOperation else { return Self.pausedMessage }
         let epoch = accessEpoch
         if let testHtml = loadedDocumentHtml {
-            return Self.stripHtmlTags(from: testHtml)
+            let report = PromptInjectionClassifier.classifyPageContent(testHtml, isHTML: true, source: "browser_scrape")
+            return BrowserSecurityAuditor.sanitizeScrapedContent(report.safeOutput)
         }
 
         guard let webView = webView else {
             return "ERROR: Browser has not been opened yet. Run open_url first."
         }
         
-        return try await withProtectedResult(epoch: epoch) { continuation in
+        let rawText = try await withProtectedResult(epoch: epoch) { continuation in
             webView.evaluateJavaScript("document.body.innerText") { result, error in
                 if let error = error {
                     continuation.resume(throwing: error)
@@ -253,6 +254,9 @@ class BrowserManager: NSObject, WKNavigationDelegate {
                 }
             }
         }
+        guard rawText != Self.pausedMessage else { return rawText }
+        let report = PromptInjectionClassifier.classifyPageContent(rawText, isHTML: false, source: "browser_scrape")
+        return BrowserSecurityAuditor.sanitizeScrapedContent(report.safeOutput)
     }
 
     func extractLinks() async throws -> String {

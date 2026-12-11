@@ -41,7 +41,17 @@ public final class VirtualizationMicroVMSandbox {
     
     /// Constructs a real Apple Virtualization VZVirtualMachineConfiguration
     /// with isolated VirtIO storage, shared directory mounts, and constrained resources.
-    public func buildMicroVMConfiguration(sharedDirectory: URL? = nil, cpuCount: Int = 2, memoryBytes: UInt64 = 1024 * 1024 * 1024) throws -> VZVirtualMachineConfiguration {
+    /// Enforces `VMCredentialIsolationPolicy.default` so host credentials never enter the VM by default.
+    public func buildMicroVMConfiguration(
+        sharedDirectory: URL? = nil,
+        cpuCount: Int = 2,
+        memoryBytes: UInt64 = 1024 * 1024 * 1024,
+        credentialPolicy: VMCredentialIsolationPolicy = .default
+    ) throws -> VZVirtualMachineConfiguration {
+        if let dir = sharedDirectory {
+            try VMCredentialGuard.validateSharedDirectory(dir, policy: credentialPolicy)
+        }
+
         guard VZVirtualMachine.isSupported else {
             throw NSError(domain: "VirtualizationSandbox", code: 1, userInfo: [NSLocalizedDescriptionKey: "VZVirtualMachine is not supported on this architecture"])
         }
@@ -99,7 +109,14 @@ public final class VirtualizationMicroVMSandbox {
     /// - Note: this provides process-level directory isolation (with post-run
     ///   rollback), NOT hardware virtual-machine isolation. For VM isolation, use
     ///   `buildMicroVMConfiguration` + a `VZVirtualMachine` guest process.
-    public func executeInIsolatedSandbox(command: String, arguments: [String] = [], workingFiles: [URL] = [], timeoutSeconds: TimeInterval = 30.0) async throws -> SandboxExecutionResult {
+    public func executeInIsolatedSandbox(
+        command: String,
+        arguments: [String] = [],
+        workingFiles: [URL] = [],
+        timeoutSeconds: TimeInterval = 30.0,
+        environment: [String: String] = [:],
+        credentialPolicy: VMCredentialIsolationPolicy = .default
+    ) async throws -> SandboxExecutionResult {
         let sandboxId = UUID().uuidString
         let fileManager = FileManager.default
         let tempDir = fileManager.temporaryDirectory.appendingPathComponent("apex_sandbox_\(sandboxId)")
@@ -123,8 +140,8 @@ public final class VirtualizationMicroVMSandbox {
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         process.currentDirectoryURL = tempDir
         
-        // Sanitize environment variables
-        var env: [String: String] = [:]
+        // Sanitize environment variables so host credentials never enter by default
+        var env = VMCredentialGuard.sanitizedEnvironment(from: environment, policy: credentialPolicy)
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         env["HOME"] = tempDir.path
         env["TMPDIR"] = tempDir.path

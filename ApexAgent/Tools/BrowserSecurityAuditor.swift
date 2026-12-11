@@ -9,6 +9,7 @@ public struct BrowserURLPolicy: Sendable, Codable, Equatable {
     public var blockedIPRanges: [String]
     public var maxScrapeLengthBytes: Int
     public var allowLocalhost: Bool
+    public var domainAllowlist: WebDomainAllowlist?
 
     public init(
         allowedSchemes: Set<String> = ["http", "https", "data"],
@@ -20,13 +21,15 @@ public struct BrowserURLPolicy: Sendable, Codable, Equatable {
         ],
         blockedIPRanges: [String] = ["169.254."],
         maxScrapeLengthBytes: Int = 250_000,
-        allowLocalhost: Bool = true
+        allowLocalhost: Bool = true,
+        domainAllowlist: WebDomainAllowlist? = nil
     ) {
         self.allowedSchemes = allowedSchemes
         self.blockedHosts = blockedHosts
         self.blockedIPRanges = blockedIPRanges
         self.maxScrapeLengthBytes = maxScrapeLengthBytes
         self.allowLocalhost = allowLocalhost
+        self.domainAllowlist = domainAllowlist
     }
 }
 
@@ -131,10 +134,22 @@ public enum BrowserSecurityAuditor {
                     message: "Navigation to localhost is disabled by policy."
                 ))
             }
+
+            if let allowlist = policy.domainAllowlist, !allowlist.permits(host: host) {
+                violations.append(BrowserSecurityViolation(
+                    code: "DOMAIN_NOT_ALLOWLISTED",
+                    message: "Navigation to host '\(host)' is blocked because it is not in the domain allowlist."
+                ))
+            }
         } else if scheme != "data" {
             violations.append(BrowserSecurityViolation(
                 code: "MISSING_URL_HOST",
                 message: "URL specifies no host destination."
+            ))
+        } else if policy.domainAllowlist != nil {
+            violations.append(BrowserSecurityViolation(
+                code: "DOMAIN_NOT_ALLOWLISTED",
+                message: "Navigation to '\(scheme):' URL is blocked when a domain allowlist is enforced."
             ))
         }
 
