@@ -233,6 +233,9 @@ enum ToolLifecycleObservationScope {
     @TaskLocal static var traceBus: TraceBus?
     @TaskLocal static var receiptHook: ToolCompletionReceiptHook?
     @TaskLocal static var entryHook: ToolEntryReceiptHook?
+    @TaskLocal static var fileEditHook: ToolCompletionReceiptHook?
+
+    static var fileEdits: ToolCompletionReceiptHook { fileEditHook ?? .fileEdits }
 }
 
 private struct ToolLifecycleObservation {
@@ -291,6 +294,8 @@ final class ToolCompletionReceiptHook: Sendable, Observable {
     }
 
     static let shared = ToolCompletionReceiptHook()
+    // Separate owner toggle and generation; never receives paths or contents.
+    static let fileEdits = ToolCompletionReceiptHook()
     private let registrar = ObservationRegistrar()
     private let state = OSAllocatedUnfairLock(initialState: State())
 

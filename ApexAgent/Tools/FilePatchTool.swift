@@ -153,11 +153,17 @@ struct FilePatchTool: Tool {
             filePath: expandedPath
         ) {
             FileRollback.snapshot(path: expandedPath)
+            let edits = ToolLifecycleObservationScope.fileEdits
+            let editGeneration = edits.admission()
             try newFullContent.write(to: url, atomically: true, encoding: .utf8)
             guard FileManager.default.fileExists(atPath: expandedPath) else {
                 return "ERROR: Verification failed — patched file missing at \(expandedPath)"
             }
-            let verified = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            let readback = try? String(contentsOf: url, encoding: .utf8)
+            if readback == newFullContent {
+                edits.record(.succeeded, admittedIn: editGeneration)
+            }
+            let verified = readback ?? ""
             return "✅ Successfully patched \(expandedPath). Replaced \(occurrences) occurrence(s). [Verified: \(verified.count) chars on disk]"
         }
     }

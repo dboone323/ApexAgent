@@ -116,10 +116,12 @@ private struct WorkspaceSkillApprovalView: View {
 private struct ToolCompletionHookSettings: View {
     private let hook = ToolCompletionReceiptHook.shared
     private let entryHook = ToolEntryReceiptHook.shared
+    private let fileEditHook = ToolCompletionReceiptHook.fileEdits
 
     var body: some View {
         let rule = hook.snapshot
         let entry = entryHook.snapshot
+        let edits = fileEditHook.snapshot
         Form {
             Section("Before tool execution") {
                 Button(entry.enabled ? "Stop recording starts" : "Record tool starts") {
@@ -145,6 +147,20 @@ private struct ToolCompletionHookSettings: View {
                 Button("Turn off") { hook.select(.off) }
                     .accessibilityIdentifier("lifecycleHookOff")
                     .disabled(rule.rule == .off)
+            }
+            Section("After local file edits") {
+                let enabled = edits.rule == .all
+                Button(enabled ? "Stop recording file edits" : "Record local file edits") {
+                    fileEditHook.select(enabled ? .off : .all)
+                }
+                .accessibilityIdentifier("lifecycleHookFileEditToggle")
+                Text(enabled ? "On" : "Off")
+                    .accessibilityIdentifier("lifecycleHookFileEditMode")
+                LabeledContent("Verified local file edits this session", value: String(edits.count))
+                    .accessibilityIdentifier("lifecycleHookFileEditCount")
+                Text("Counts verified atomic writes and patches from local file tools. No paths or file contents are recorded.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Section("Current session") {
                 LabeledContent("Matching executions", value: String(rule.count))
