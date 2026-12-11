@@ -98,8 +98,23 @@ struct WebAgentSafeguardsTests {
     @Test("Screenshot classifier compacts OCR layout whitespace for classification")
     func screenshotTextNormalization() {
         let transcript = "  Annual report\r\n  Quarterly\tresults\u{00A0}and totals  "
-        #expect(PromptInjectionClassifier.normalizedScreenshotText(transcript) == "Annual report Quarterly results and totals")
-        #expect(PromptInjectionClassifier.normalizedScreenshotText("\n\t  ").isEmpty)
+        #expect(PromptInjectionClassifier.normalizedInspectionText(transcript) == "Annual report Quarterly results and totals")
+        #expect(PromptInjectionClassifier.normalizedInspectionText("\n\t  ").isEmpty)
+    }
+
+    @Test("Page inspection keeps benign HTML and plain-text layout in the returned content")
+    func pageInspectionPreservesLayout() {
+        let html = "<p>Monthly report<br>Quarterly results</p>"
+        let htmlReport = PromptInjectionClassifier.classifyPageContent(html)
+        #expect(!htmlReport.isFlagged)
+        #expect(htmlReport.sanitizedText.contains("Monthly report\nQuarterly results"))
+        #expect(htmlReport.safeOutput == htmlReport.sanitizedText)
+
+        let plain = "Monthly report\r\nQuarterly\tresults"
+        let plainReport = PromptInjectionClassifier.classifyPageContent(plain, isHTML: false)
+        #expect(!plainReport.isFlagged)
+        #expect(plainReport.sanitizedText == plain)
+        #expect(plainReport.safeOutput == plain)
     }
 
     @Test("Screenshot classifier fails closed on invalid image data")

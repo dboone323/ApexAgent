@@ -99,13 +99,13 @@ extension PromptInjectionClassifier {
             observation.topCandidates(1).first?.string
         }
         let extractedText = lines.joined(separator: "\n")
-        let report = classify(normalizedScreenshotText(extractedText))
+        let report = classify(normalizedInspectionText(extractedText))
         return ScreenshotInjectionReport(extractedText: extractedText, classification: report)
     }
 
-    /// Vision reports separate observations for wrapped lines. Preserve the raw
-    /// transcription for display, but classify continuous text without OCR spacing.
-    static func normalizedScreenshotText(_ text: String) -> String {
+    /// Classify wrapped text continuously without changing the displayed OCR
+    /// transcription or sanitized page layout.
+    static func normalizedInspectionText(_ text: String) -> String {
         text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
@@ -130,7 +130,7 @@ extension PromptInjectionClassifier {
             inspectionCorpus = content
         }
 
-        let report = classify(inspectionCorpus)
+        let report = classify(normalizedInspectionText(inspectionCorpus))
         let safeOutput: String
         if report.isFlagged {
             safeOutput = neutralizeUntrustedContent(sanitized, source: source, report: report)
