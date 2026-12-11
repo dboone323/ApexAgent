@@ -192,14 +192,9 @@ struct ContentView: View {
                 .accessibilityIdentifier("diagnosticsButton")
                 .accessibilityLabel("System diagnostics")
 
-                Button {
+                BrowserWatchToolbarButton(status: BrowserManager.shared.watchStatus) {
                     showBrowserWatch = true
-                } label: {
-                    Image(systemName: "eye")
                 }
-                .help("Embedded Browser Watch")
-                .accessibilityIdentifier("browserWatchButton")
-                .accessibilityLabel("Browser Watch")
 
                 Button {
                     showVerification.toggle()
@@ -361,6 +356,29 @@ struct ContentView: View {
 }
 
 // MARK: - Embedded Browser Watch
+
+private struct BrowserWatchToolbarButton: View {
+    let status: BrowserWatchStatus
+    let open: () -> Void
+
+    private var isPaused: Bool { status.phase == .paused }
+
+    var body: some View {
+        Button(action: open) {
+            if isPaused {
+                Label("Browser Paused", systemImage: "eye.slash")
+                    .labelStyle(.titleAndIcon)
+            } else {
+                Image(systemName: "eye")
+            }
+        }
+        .help(isPaused ? "Embedded browser access is paused for privacy" : "Embedded Browser Watch")
+        .accessibilityIdentifier("browserWatchButton")
+        .accessibilityLabel(isPaused ? "Browser Paused" : "Browser Watch")
+        // macOS otherwise caches the previous title on the reused toolbar AX element.
+        .id(isPaused)
+    }
+}
 
 private struct BrowserWatchSheet: View {
     let status: BrowserWatchStatus
