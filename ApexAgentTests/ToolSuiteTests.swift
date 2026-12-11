@@ -181,6 +181,16 @@ import SharedModels
             #expect(try String(contentsOf: file, encoding: .utf8) == "after")
             #expect(hook.snapshot == .init(rule: .all, count: 2, last: .succeeded))
 
+            _ = try await writer.call(arguments: .init(path: file.path, content: " + append", append: true))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "after + append")
+            #expect(hook.snapshot == .init(rule: .all, count: 2, last: .succeeded))
+
+            let missing = folder.appendingPathComponent("created-by-append.txt")
+            #expect(!FileManager.default.fileExists(atPath: missing.path))
+            _ = try await writer.call(arguments: .init(path: missing.path, content: "new append", append: true))
+            #expect(try String(contentsOf: missing, encoding: .utf8) == "new append")
+            #expect(hook.snapshot == .init(rule: .all, count: 2, last: .succeeded))
+
             let unmatched = try await patcher.call(arguments: .init(path: file.path, targetContent: "before", replacementContent: "unused"))
             #expect(unmatched.hasPrefix("ERROR:"))
             let failed = try await writer.call(arguments: .init(
@@ -190,7 +200,7 @@ import SharedModels
             orchestrator.toolCallingMode = .disabled
             let denied = try await writer.call(arguments: .init(path: file.path, content: "denied"))
             #expect(denied.contains("Tool calling mode is disabled"))
-            #expect(try String(contentsOf: file, encoding: .utf8) == "after")
+            #expect(try String(contentsOf: file, encoding: .utf8) == "after + append")
             #expect(hook.snapshot == .init(rule: .all, count: 2, last: .succeeded))
 
             hook.select(.off)

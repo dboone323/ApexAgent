@@ -274,7 +274,7 @@ struct FileWriteTool: Tool {
                 guard verifiedContent.count == arguments.content.count else {
                     return "ERROR: Verification failed — character count mismatch (expected \(arguments.content.count), verified \(verifiedContent.count)) at \(expandedPath)"
                 }
-                if verifiedContent == arguments.content {
+                if !shouldAppend, verifiedContent == arguments.content {
                     edits.record(.succeeded, admittedIn: editGeneration)
                 }
                 return "✅ Written \(arguments.content.count) characters to \(expandedPath) [Verified: \(arguments.content.count) chars on disk]"
