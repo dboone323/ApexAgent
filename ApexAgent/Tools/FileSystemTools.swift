@@ -262,6 +262,8 @@ struct FileWriteTool: Tool {
                 // WS5.7: snapshot the previous contents before overwriting so
                 // the write can be rolled back.
                 FileRollback.snapshot(path: expandedPath)
+                let edits = ToolLifecycleObservationScope.fileEdits
+                let editGeneration = edits.admission()
                 try arguments.content.write(to: url, atomically: true, encoding: .utf8)
 
                 // End-to-end execution verification: verify existence and readback integrity
@@ -271,6 +273,9 @@ struct FileWriteTool: Tool {
                 let verifiedContent = try String(contentsOf: url, encoding: .utf8)
                 guard verifiedContent.count == arguments.content.count else {
                     return "ERROR: Verification failed — character count mismatch (expected \(arguments.content.count), verified \(verifiedContent.count)) at \(expandedPath)"
+                }
+                if !shouldAppend, verifiedContent == arguments.content {
+                    edits.record(.succeeded, admittedIn: editGeneration)
                 }
                 return "✅ Written \(arguments.content.count) characters to \(expandedPath) [Verified: \(arguments.content.count) chars on disk]"
             }

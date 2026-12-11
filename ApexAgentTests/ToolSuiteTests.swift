@@ -160,6 +160,54 @@ import SharedModels
         }
     }
 
+    @Test func fileEditHookCountsOnlyVerifiedLocalAtomicWritesAndPatches() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("fixture.txt")
+        let hook = ToolCompletionReceiptHook()
+        let writer = FileWriteTool(orchestrator: orchestrator)
+        let patcher = FilePatchTool(orchestrator: orchestrator)
+        try await ToolLifecycleObservationScope.$fileEditHook.withValue(hook) {
+            _ = try await writer.call(arguments: .init(path: file.path, content: "off"))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "off")
+            #expect(hook.snapshot == .init(rule: .off, count: 0, last: nil))
+
+            hook.select(.all)
+            _ = try await writer.call(arguments: .init(path: file.path, content: "before"))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "before")
+            #expect(hook.snapshot == .init(rule: .all, count: 1, last: .succeeded))
+            _ = try await patcher.call(arguments: .init(path: file.path, targetContent: "before", replacementContent: "after"))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "after")
+            #expect(hook.snapshot == .init(rule: .all, count: 2, last: .succeeded))
+
+            _ = try await writer.call(arguments: .init(path: file.path, content: " + append", append: true))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "after + append")
+            #expect(hook.snapshot == .init(rule: .all, count: 2, last: .succeeded))
+
+            let missing = folder.appendingPathComponent("created-by-append.txt")
+            #expect(!FileManager.default.fileExists(atPath: missing.path))
+            _ = try await writer.call(arguments: .init(path: missing.path, content: "new append", append: true))
+            #expect(try String(contentsOf: missing, encoding: .utf8) == "new append")
+            #expect(hook.snapshot == .init(rule: .all, count: 2, last: .succeeded))
+
+            let unmatched = try await patcher.call(arguments: .init(path: file.path, targetContent: "before", replacementContent: "unused"))
+            #expect(unmatched.hasPrefix("ERROR:"))
+            let failed = try await writer.call(arguments: .init(
+                path: file.appendingPathComponent("invalid").path, content: "invalid"
+            ))
+            #expect(failed.hasPrefix("ERROR:"))
+            orchestrator.toolCallingMode = .disabled
+            let denied = try await writer.call(arguments: .init(path: file.path, content: "denied"))
+            #expect(denied.contains("Tool calling mode is disabled"))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "after + append")
+            #expect(hook.snapshot == .init(rule: .all, count: 2, last: .succeeded))
+
+            hook.select(.off)
+            #expect(hook.snapshot == .init(rule: .off, count: 0, last: nil))
+        }
+    }
+
     @MainActor
     @Test func disabledToolDoesNotEmitExecutionLifecycle() async throws {
         orchestrator.toolCallingMode = .disabled

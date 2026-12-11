@@ -67,6 +67,20 @@ final class ApexAgentUITests: XCTestCase {
         XCTAssertTrue(hasMode("Off"))
         entryToggle.click()
         XCTAssertTrue(hasEntryMode("Off"))
+        func hasEditMode(_ value: String) -> Bool {
+            isolated.staticTexts.matching(NSPredicate(
+                format: "identifier == %@ AND value == %@", "lifecycleHookFileEditMode", value
+            )).firstMatch.waitForExistence(timeout: 5)
+        }
+        let editToggle = isolated.buttons["lifecycleHookFileEditToggle"].firstMatch
+        XCTAssertTrue(hasEditMode("Off"))
+        XCTAssertTrue(editToggle.waitForExistence(timeout: 5))
+        editToggle.click()
+        XCTAssertTrue(hasEditMode("On"))
+        XCTAssertTrue(hasMode("Off"))
+        XCTAssertTrue(hasEntryMode("Off"))
+        editToggle.click()
+        XCTAssertTrue(hasEditMode("Off"))
         let failures = isolated.buttons["lifecycleHookFailures"].firstMatch
         XCTAssertTrue(failures.waitForExistence(timeout: 5))
         failures.click()

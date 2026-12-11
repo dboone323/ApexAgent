@@ -3,4 +3,6 @@ Open **Settings → Lifecycle Hooks**. The completion hook can record all execut
 
 The independent **Before tool execution** rule counts actual tool body entries. Calls rejected before the body do not count; body entries count even if the body later fails. Toggling the rule clears its count. It records no input and never changes whether a tool runs.
 
-Changing the completion mode clears completion receipts and drops pending receipts from the old mode. Closing Settings does not turn it off, and relaunch clears it. There is no custom code execution, edit hook, or run-complete hook in this slice.
+Changing the completion mode clears completion receipts and drops pending receipts from the old mode. Closing Settings does not turn it off, and relaunch clears it. There is no custom code execution or run-complete hook.
+
+**After local file edits** independently counts successful atomic writes and patches made by the native file tools after content readback. It is off by default, records only a session count, and does not include append, guest/VM operations, or manual edits. Toggling clears the count; an edit from a previous enabled period cannot update it.
