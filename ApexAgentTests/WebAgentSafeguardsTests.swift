@@ -271,6 +271,37 @@ struct WebAgentSafeguardsTests {
         }
     }
 
+    @Test("VM credential guard rejects Google Cloud credential locations by default")
+    func vmCredentialGuardRejectsGoogleCloudStores() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("apex-cloud-path-policy-\(UUID().uuidString)")
+        let config = root.appendingPathComponent("config")
+        let gcloud = config.appendingPathComponent("GCloud")
+        try fm.createDirectory(at: gcloud, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        #expect(throws: WebAgentSafeguardError.self) {
+            try VMCredentialGuard.validateSharedDirectory(gcloud)
+        }
+        #expect(throws: WebAgentSafeguardError.self) {
+            try VMCredentialGuard.validateSharedDirectory(root)
+        }
+
+        let export = root.appendingPathComponent("export")
+        try fm.createDirectory(at: export, withIntermediateDirectories: false)
+        try Data().write(to: export.appendingPathComponent("settings.json"))
+        try VMCredentialGuard.validateSharedDirectory(export)
+
+        for filename in ["application_default_credentials.json", "access_tokens.db", "credentials.db"] {
+            let emptyFixture = export.appendingPathComponent(filename)
+            try Data().write(to: emptyFixture)
+            #expect(throws: WebAgentSafeguardError.self) {
+                try VMCredentialGuard.validateSharedDirectory(export)
+            }
+            try fm.removeItem(at: emptyFixture)
+        }
+    }
+
     @Test("VM credential guard requires complete directory coverage within the entry budget")
     func vmCredentialSharedDirectoryRequiresCompleteCoverage() throws {
         let fm = FileManager.default

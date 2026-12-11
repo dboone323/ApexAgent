@@ -342,6 +342,7 @@ public struct VMCredentialIsolationPolicy: Sendable, Codable, Equatable {
             ".gnupg",
             ".kube",
             ".docker",
+            "gcloud",
             "keychains"
         ],
         blockedCredentialFilenames: Set<String> = [
@@ -354,6 +355,9 @@ public struct VMCredentialIsolationPolicy: Sendable, Codable, Equatable {
             "id_ed25519",
             "id_ecdsa",
             "id_dsa",
+            "application_default_credentials.json",
+            "access_tokens.db",
+            "credentials.db",
             "credentials.json",
             "token.json",
             "secrets.json",
