@@ -75,6 +75,7 @@ public enum ApexCLICommand: Sendable, Equatable {
     case approvals(subcommandArgs: [String], jsonOutput: Bool)
     case daemon
     case localMCPServer
+    case exportSignedPublicAgentCard
     case spaceCLI(subcommandArgs: [String])
     case spaceLink(id: UUID, jsonOutput: Bool)
     case gateQueue(subcommandArgs: [String])
@@ -219,6 +220,12 @@ public enum ApexCLIRouter {
 
         case "diagnostics", "--diagnostics":
             return ParsedCLIInvocation(command: .diagnostics(jsonOutput: jsonOutput), providerOverride: providerOverride, modelOverride: modelOverride, jsonOutput: jsonOutput)
+
+        case "--export-signed-agent-card":
+            guard rawArgs == ["--export-signed-agent-card"] else {
+                throw ApexCLIError.unknownSubcommand("expected only --export-signed-agent-card")
+            }
+            return ParsedCLIInvocation(command: .exportSignedPublicAgentCard)
 
         case "--mcp-stdio":
             guard remaining.count == 1, providerOverride == nil, modelOverride == nil, !jsonOutput else {
@@ -540,6 +547,8 @@ public enum ApexCLIRouter {
           skills validate         Validate all skill manifests in the local SkillCatalog
           skills show <id>        Show skill metadata and load full content on demand
           --mcp-stdio            Serve public capability metadata over local MCP stdio only
+          --export-signed-agent-card
+                                 Sign public metadata offline with 32 raw Ed25519 key bytes on stdin
           skills run <id> [args]  Invoke a progressive skill (filesystem or MCP-served)
           skills verify           Run live verification of issue #88 agent skills support
           reviewer-verify         Verify reviewer/critic agent artifact verification before done (G3)
