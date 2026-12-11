@@ -99,8 +99,14 @@ extension PromptInjectionClassifier {
             observation.topCandidates(1).first?.string
         }
         let extractedText = lines.joined(separator: "\n")
-        let report = classify(extractedText)
+        let report = classify(normalizedScreenshotText(extractedText))
         return ScreenshotInjectionReport(extractedText: extractedText, classification: report)
+    }
+
+    /// Vision reports separate observations for wrapped lines. Preserve the raw
+    /// transcription for display, but classify continuous text without OCR spacing.
+    static func normalizedScreenshotText(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
     /// Classifies web page content (HTML or plain text) for prompt-injection markers,
@@ -434,21 +440,39 @@ public enum VMCredentialGuard {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: resolvedPath, isDirectory: &isDir), isDir.boolValue else {
-            return
+            throw WebAgentSafeguardError.credentialIsolationViolation(
+                "Shared directory cannot be verified."
+            )
         }
 
+        var enumerationFailed = false
         guard let enumerator = fm.enumerator(
             at: URL(fileURLWithPath: resolvedPath),
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-            options: []
+            includingPropertiesForKeys: nil,
+            options: [],
+            errorHandler: { _, _ in
+                enumerationFailed = true
+                return false
+            }
         ) else {
-            return
+            throw WebAgentSafeguardError.credentialIsolationViolation(
+                "Shared directory could not be enumerated."
+            )
         }
 
         var scanned = 0
-        while let item = enumerator.nextObject() as? URL {
+        while let entry = enumerator.nextObject() {
+            guard let item = entry as? URL else {
+                throw WebAgentSafeguardError.credentialIsolationViolation(
+                    "Shared directory returned an unverified entry."
+                )
+            }
+            guard scanned < maxScannedEntries else {
+                throw WebAgentSafeguardError.credentialIsolationViolation(
+                    "Shared directory exceeds the credential scan entry limit."
+                )
+            }
             scanned += 1
-            if scanned > maxScannedEntries { break }
 
             let name = item.lastPathComponent.lowercased()
             let ext = item.pathExtension.lowercased()
@@ -470,6 +494,11 @@ public enum VMCredentialGuard {
                     "Directory contains private key or certificate file '\(item.lastPathComponent)'."
                 )
             }
+        }
+        if enumerationFailed {
+            throw WebAgentSafeguardError.credentialIsolationViolation(
+                "Shared directory credential scan did not finish."
+            )
         }
     }
 }

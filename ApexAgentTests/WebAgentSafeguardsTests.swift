@@ -95,6 +95,13 @@ struct WebAgentSafeguardsTests {
         #expect(report.classification.matchedFamilies.contains(.instructionOverride))
     }
 
+    @Test("Screenshot classifier compacts OCR layout whitespace for classification")
+    func screenshotTextNormalization() {
+        let transcript = "  Annual report\r\n  Quarterly\tresults\u{00A0}and totals  "
+        #expect(PromptInjectionClassifier.normalizedScreenshotText(transcript) == "Annual report Quarterly results and totals")
+        #expect(PromptInjectionClassifier.normalizedScreenshotText("\n\t  ").isEmpty)
+    }
+
     @Test("Screenshot classifier fails closed on invalid image data")
     func invalidScreenshotDataThrows() {
         let garbage = Data("not-a-png".utf8)
@@ -246,6 +253,29 @@ struct WebAgentSafeguardsTests {
         try fm.createDirectory(at: sshDir, withIntermediateDirectories: true)
         #expect(throws: WebAgentSafeguardError.self) {
             try VMCredentialGuard.validateSharedDirectory(sshDir)
+        }
+    }
+
+    @Test("VM credential guard requires complete directory coverage within the entry budget")
+    func vmCredentialSharedDirectoryRequiresCompleteCoverage() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("apex-scan-budget-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+
+        try Data("example".utf8).write(to: root.appendingPathComponent("first.txt"))
+        try VMCredentialGuard.validateSharedDirectory(root, maxScannedEntries: 1)
+
+        try Data("example".utf8).write(to: root.appendingPathComponent("second.txt"))
+        #expect(throws: WebAgentSafeguardError.credentialIsolationViolation(
+            "Shared directory exceeds the credential scan entry limit."
+        )) {
+            try VMCredentialGuard.validateSharedDirectory(root, maxScannedEntries: 1)
+        }
+        #expect(throws: WebAgentSafeguardError.credentialIsolationViolation(
+            "Shared directory cannot be verified."
+        )) {
+            try VMCredentialGuard.validateSharedDirectory(root.appendingPathComponent("missing"))
         }
     }
 
