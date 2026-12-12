@@ -6,18 +6,21 @@ on `main` in the meantime.
 
 ## Merge rule
 
-A PR merges only when all three hold on the exact head being merged:
+Daniel reviews and merges. No agent merges, ever — exceptions only
+per-occasion from Daniel in chat. The three checks below are prerequisites
+for a merge, never a substitute for Daniel's authorization:
 
-1. Local gate green on that head (build + `make test-deep`, exit 0).
+1. Local gate green on the exact head being merged (`make lint`, build, and
+   `make test-deep`, exit 0).
 2. Codex review completed clean on that head — zero findings, zero unresolved
    threads. An absent, failed, or still-running Codex review is not a pass.
 3. Secrets pass on the full diff — no keys, tokens, or credential-bearing
    URLs anywhere in the change or its comments.
 
-With all three, merge via admin bypass (required checks cannot report while
-Actions is disabled). Verify `base.ref` is `main` before merging, pin the head
-SHA, and confirm `main` actually moved afterward — "merged: true" into a
-stack branch is not main. No stacked PRs.
+When Daniel authorizes the merge, it goes via admin bypass (required checks
+cannot report while Actions is disabled). Verify `base.ref` is `main` before
+merging, pin the head SHA, and confirm `main` actually moved afterward —
+"merged: true" into a stack branch is not main. No stacked PRs.
 
 ## Running the gate
 
@@ -27,8 +30,9 @@ stack branch is not main. No stacked PRs.
 - Work in a fresh worktree from `origin/main` on its own branch
   (`git worktree list` first; reuse an existing worktree for the same job and
   say so). Do not disturb other checkouts or uncommitted work.
-- Gate = build plus the repo gate target:
-  `xcodebuild -project ApexAgent.xcodeproj -scheme ApexAgent -destination 'platform=macOS' build`
+- Canonical gate is `make lint` then `make test-deep` (AGENTS.md), with the
+  build checked as part of the run: `make lint`, then
+  `xcodebuild -project ApexAgent.xcodeproj -scheme ApexAgent -destination 'platform=macOS' build`,
   then `make test-deep`. State the exact commands you ran.
 - Capture the full log, exit code, and totals (total / passed / failed /
   expected failures / skipped). Explain every skip. The bar is zero-flake:
@@ -66,5 +70,6 @@ findings block the merge. Send only one `@codex` request at a time.
 - Every brief and issue states its type up front — Goal, Problem, or Feature —
   with a clear objective and checkable done-criteria. Issue numbers always
   carry their short title.
-- Agents may open/update PRs and file issues automatically. Merges follow the
-  merge rule above. Never click Review/Accept in Antigravity.
+- Agents may open/update PRs and file issues automatically. Daniel merges;
+  an agent merges only when Daniel explicitly authorizes it in chat for that
+  occasion. Never click Review/Accept in Antigravity.
