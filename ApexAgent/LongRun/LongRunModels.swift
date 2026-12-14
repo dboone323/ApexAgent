@@ -390,9 +390,19 @@ public struct LongRunCheckpoint: Identifiable, Codable, Sendable, Equatable {
         return Double(completedStepIds.count) / Double(spec.steps.count)
     }
 
-    /// Whether this checkpoint's status allows resumption.
+    /// The persisted attempt may already have produced its effect. A process
+    /// restart, pause or interrupt cannot establish that replay is safe.
+    public var requiresReconciliation: Bool {
+        stepRecords.contains { $0.status == .running }
+    }
+
+    var statusDescription: String {
+        guard requiresReconciliation else { return status.badge }
+        return "\(status.badge) — Step in flight or outcome unknown. Reconcile before resuming."
+    }
+
     public var isResumable: Bool {
-        status.isResumable
+        status.isResumable && !requiresReconciliation
     }
 
     public func formatMarkdownReceipt() -> String {
@@ -400,7 +410,7 @@ public struct LongRunCheckpoint: Identifiable, Codable, Sendable, Equatable {
         md += "| Property | Value |\n"
         md += "|---|---|\n"
         md += "| Run ID | `\(runId.uuidString)` |\n"
-        md += "| Status | \(status.badge) |\n"
+        md += "| Status | \(statusDescription) |\n"
         md += "| Checkpoint Seq | `\(sequenceNumber)` |\n"
         md += "| Progress | `\(completedStepIds.count)/\(spec.steps.count)` (\(Int(progressFraction * 100))%) |\n"
         md += "| Elapsed Time | `\(String(format: "%.2f", budgetUsage.elapsedWallClockSeconds))s` |\n"
