@@ -22,6 +22,8 @@ final class Routine {
     var enabled: Bool
     var createdAt: Date
     var updatedAt: Date
+    // Optional for existing stores. The legacy name-based receipt key stays unchanged.
+    var scheduleID: UUID?
 
     init(
         name: String,
@@ -32,6 +34,7 @@ final class Routine {
         messageFilter: String? = nil,
         enabled: Bool = true
     ) {
+        self.scheduleID = UUID()
         self.name = name
         self.descriptionText = descriptionText
         self.trigger = trigger

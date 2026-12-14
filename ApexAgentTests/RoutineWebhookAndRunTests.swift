@@ -1,3 +1,4 @@
+import SwiftData
 import Testing
 import Foundation
 @testable import ApexAgentCore
@@ -129,5 +130,183 @@ struct RoutineWebhookAndRunTests {
         let run = RoutineRun(routineId: UUID(), routineName: "r", prompt: "original")
         #expect(run.prompt == "original")
         #expect(run.routineId != run.id)
+    }
+}
+
+extension RoutineWebhookAndRunTests {
+    @Test @MainActor func oneOccurrenceAcrossWakeAndRestart() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent("runs.json")
+        let config = ModelConfiguration(url: home.appendingPathComponent("routine.store"))
+        let store = try ModelContainer(for: Routine.self, configurations: config)
+        let context = ModelContext(store)
+        let routine = Routine(name: "annual", descriptionText: "first", trigger: .cron, cronExpression: "0 0 1 1 *")
+        context.insert(routine)
+        try context.save()
+        let id = try #require(routine.scheduleID)
+        let scheduler = ExactCronScheduler()
+        let ticker = TickerScheduler()
+        defer { ticker.stop() }
+        let manager = RoutineManager(runsFileURL: file, scheduler: scheduler, ticker: ticker)
+        manager.modelContext = context
+        manager.loadRoutines()
+        manager.startScheduledRoutines()
+        await manager.registrationTask?.value
+        let due = try #require(await scheduler.nextScheduledDate())
+        await manager.evaluateHeartbeat(at: due)
+        #expect(await scheduler.evaluateDueJobs(at: due.addingTimeInterval(120)) == 1)
+        await manager.evaluateHeartbeat(at: due.addingTimeInterval(15))
+        #expect(manager.runReceipts(for: id).count == 1)
+        manager.stopScheduledRoutines()
+        await manager.registrationTask?.value
+        #expect(await scheduler.allJobs().isEmpty)
+        await scheduler.stop()
+
+        let second = ExactCronScheduler()
+        let restarted = RoutineManager(runsFileURL: file, scheduler: second, ticker: ticker)
+        restarted.modelContext = ModelContext(store)
+        restarted.loadRoutines()
+        #expect(restarted.routines.first?.scheduleID == id)
+        restarted.startScheduledRoutines()
+        await restarted.registrationTask?.value
+        #expect(await second.evaluateDueJobs(at: due) == 1)
+        #expect(restarted.runReceipts(for: id).count == 1)
+        let next = try #require(await second.nextScheduledDate())
+        #expect(next > due)
+        #expect(await second.evaluateDueJobs(at: next) == 1)
+        #expect(restarted.runReceipts(for: id).count == 2)
+        #expect(restarted.recentRuns.allSatisfy { $0.origin == .cron && $0.error == "BotManager unavailable" })
+        restarted.stopScheduledRoutines()
+        await restarted.registrationTask?.value
+        await second.stop()
+    }
+
+    @Test @MainActor func distinctNamesakesAndFailedOccurrencePersistence() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent("runs.json")
+        let scheduler = ExactCronScheduler()
+        let ticker = TickerScheduler()
+        defer { ticker.stop() }
+        let manager = RoutineManager(runsFileURL: file, scheduler: scheduler, ticker: ticker)
+        // Persisted names upsert. Distinct in-memory definitions must still route by identity.
+        let pair = ["one", "two"].map {
+            Routine(name: "same", descriptionText: $0, trigger: .cron, cronExpression: "0 0 1 1 *")
+        }
+        manager.routines = pair
+        manager.startScheduledRoutines()
+        await manager.registrationTask?.value
+        let due = try #require(await scheduler.nextScheduledDate())
+        try Data("occupied".utf8).write(to: file.appendingPathExtension("occurrences"))
+        #expect(await scheduler.evaluateDueJobs(at: due) == 2)
+        #expect(manager.recentRuns.isEmpty)
+        try FileManager.default.removeItem(at: file.appendingPathExtension("occurrences"))
+        let next = try #require(await scheduler.nextScheduledDate())
+        #expect(await scheduler.evaluateDueJobs(at: next) == 2)
+        await manager.evaluateHeartbeat(at: next)
+        for routine in pair {
+            let receipts = manager.runReceipts(for: routine.scheduleID)
+            #expect(receipts.count == 1)
+            #expect(receipts.first?.prompt == routine.descriptionText)
+        }
+        manager.stopScheduledRoutines()
+        await manager.registrationTask?.value
+        await scheduler.stop()
+    }
+
+    @Test @MainActor func persistedEditsReconcileAfterEmptyStart() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let store = try ModelContainer(for: Routine.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = ModelContext(store)
+        let scheduler = ExactCronScheduler()
+        let ticker = TickerScheduler()
+        defer { ticker.stop() }
+        let manager = RoutineManager(runsFileURL: home.appendingPathComponent("runs.json"), scheduler: scheduler, ticker: ticker)
+        manager.modelContext = context
+        manager.startScheduledRoutines()
+        let routine = Routine(name: UUID().uuidString, descriptionText: "first", trigger: .cron, cronExpression: "0 0 1 1 *")
+        context.insert(routine)
+        try context.save()
+        manager.loadRoutines()
+        await manager.registrationTask?.value
+        let id = try #require(routine.scheduleID)
+        #expect(await scheduler.job(id: id)?.expression == "0 0 1 1 *")
+        routine.name = UUID().uuidString
+        routine.descriptionText = "edited"
+        routine.cronExpression = "0 0 1 2 *"
+        manager.save(routine)
+        await manager.registrationTask?.value
+        let updated = try #require(await scheduler.job(id: id))
+        #expect(updated.name == routine.name)
+        #expect(updated.expression == routine.cronExpression)
+        manager.toggle(routine)
+        await manager.registrationTask?.value
+        #expect(await scheduler.job(id: id) == nil)
+        manager.toggle(routine)
+        await manager.registrationTask?.value
+        #expect(await scheduler.job(id: id) != nil)
+        manager.delete(routine)
+        await manager.registrationTask?.value
+        #expect(await scheduler.allJobs().isEmpty)
+        manager.stopScheduledRoutines()
+        await scheduler.stop()
+    }
+}
+
+extension RoutineWebhookAndRunTests {
+    @Test @MainActor func upsertAfterContextReplacementPreservesIdentity() throws {
+        let store = try ModelContainer(for: Routine.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let manager = RoutineManager(scheduler: ExactCronScheduler(), ticker: TickerScheduler())
+        manager.modelContext = ModelContext(store)
+        let name = UUID().uuidString
+        manager.save(Routine(name: name, descriptionText: "before", trigger: .manual))
+        let id = try #require(manager.routines.first?.scheduleID)
+        manager.modelContext = ModelContext(store)
+        manager.save(Routine(name: name, descriptionText: "after", trigger: .manual))
+        #expect(manager.routines.count == 1)
+        #expect(manager.routines.first?.scheduleID == id)
+        #expect(manager.routines.first?.descriptionText == "after")
+    }
+
+    @Test @MainActor func competingSchedulersAndIntervalReplay() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent("runs.json")
+        let first = ExactCronScheduler()
+        let second = ExactCronScheduler()
+        let ticker = TickerScheduler()
+        defer { ticker.stop() }
+        let owner = RoutineManager(runsFileURL: file, scheduler: first, ticker: ticker)
+        let contender = RoutineManager(runsFileURL: file, scheduler: second, ticker: ticker)
+        let cron = Routine(name: "yearly", descriptionText: "cron", trigger: .cron, cronExpression: "0 0 1 1 *")
+        let interval = Routine(name: "periodic", descriptionText: "interval", trigger: .timeInterval, scheduledMinutes: 10)
+        for manager in [owner, contender] {
+            manager.routines = [cron, interval]
+            manager.startScheduledRoutines()
+            await manager.registrationTask?.value
+        }
+        let due = try #require(await first.nextScheduledDate())
+        async let a = first.evaluateDueJobs(at: due)
+        async let b = second.evaluateDueJobs(at: due.addingTimeInterval(30))
+        let evaluated = await (a, b)
+        #expect(evaluated.0 == 1 && evaluated.1 == 1)
+        #expect(owner.recentRuns.count + contender.recentRuns.count == 1)
+        owner.loadRuns()
+        await owner.evaluateHeartbeat(at: interval.updatedAt.addingTimeInterval(600))
+        await contender.evaluateHeartbeat(at: interval.updatedAt.addingTimeInterval(630))
+        await owner.evaluateHeartbeat(at: interval.updatedAt.addingTimeInterval(1200))
+        let saved = RoutineManager(runsFileURL: file)
+        #expect(saved.runReceipts(for: cron.scheduleID).map(\.origin) == [.cron])
+        #expect(saved.runReceipts(for: interval.scheduleID).map(\.origin) == [.interval, .interval])
+        for manager in [owner, contender] {
+            manager.stopScheduledRoutines()
+            await manager.registrationTask?.value
+        }
+        await first.stop()
+        await second.stop()
     }
 }

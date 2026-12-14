@@ -42,7 +42,8 @@ public actor ExactCronScheduler {
     public typealias JobAction = @Sendable () async throws -> Void
 
     private var jobs: [UUID: ExactCronJob] = [:]
-    private var actions: [UUID: JobAction] = [:]
+    private var actions: [UUID: @Sendable (Date) async throws -> Void] = [:]
+    private var revisions: [UUID: UUID] = [:]
     private var lastFiredMinute: [UUID: Int] = [:]
     private var isRunning: Bool = false
     private var runnerTask: Task<Void, Never>?
@@ -60,6 +61,15 @@ public actor ExactCronScheduler {
         name: String,
         expression: String,
         action: @escaping JobAction
+    ) throws -> UUID {
+        try registerOccurrence(id: id, name: name, expression: expression) { _ in try await action() }
+    }
+
+    /// Supply the scheduled instant, even when a sleeping machine wakes late.
+    @discardableResult
+    func registerOccurrence(
+        id: UUID, name: String, expression: String,
+        action: @escaping @Sendable (Date) async throws -> Void
     ) throws -> UUID {
         let schedule = try CronSchedule(expression: expression)
         let now = Date()
@@ -79,6 +89,7 @@ public actor ExactCronScheduler {
 
         jobs[id] = job
         actions[id] = action
+        revisions[id] = UUID()
         AppLog.info(.routine, "ExactCronScheduler: Registered job '\(name)' [\(id)] with cron '\(expression)', next run at \(nextDate?.description ?? "none")")
 
         if isRunning {
@@ -90,6 +101,7 @@ public actor ExactCronScheduler {
     /// Unregisters an existing cron job.
     public func unregister(id: UUID) {
         if let job = jobs.removeValue(forKey: id) {
+            revisions.removeValue(forKey: id)
             actions.removeValue(forKey: id)
             lastFiredMinute.removeValue(forKey: id)
             AppLog.info(.routine, "ExactCronScheduler: Unregistered job '\(job.name)' [\(id)]")
@@ -102,6 +114,7 @@ public actor ExactCronScheduler {
     /// Enables or disables a registered job.
     public func setEnabled(_ enabled: Bool, for id: UUID) {
         guard var job = jobs[id] else { return }
+        revisions[id] = UUID()
         job.isEnabled = enabled
         if enabled {
             job.nextRunDate = job.schedule.nextDate(after: Date())
@@ -154,14 +167,16 @@ public actor ExactCronScheduler {
         guard var job = jobs[id], let action = actions[id] else {
             throw NSError(domain: "ExactCronScheduler", code: 404, userInfo: [NSLocalizedDescriptionKey: "Job \(id) not found"])
         }
+        let revision = revisions[id]
         let firedAt = Date()
         do {
-            try await action()
+            try await action(firedAt)
             job.lastError = nil
         } catch {
             job.lastError = error.localizedDescription
             AppLog.error(.routine, "ExactCronScheduler: Job '\(job.name)' execution error: \(error)")
         }
+        guard revisions[id] == revision else { return firedAt }
         job.lastRunDate = firedAt
         job.runCount += 1
         job.nextRunDate = job.schedule.nextDate(after: firedAt)
@@ -172,34 +187,37 @@ public actor ExactCronScheduler {
     /// Evaluates due jobs at the specified timestamp. Returns the number of jobs executed.
     @discardableResult
     public func evaluateDueJobs(at targetDate: Date = Date()) async -> Int {
-        let currentMinute = Int(targetDate.timeIntervalSince1970) / 60
         var executedCount = 0
+        // Re-read each registration after every suspension, including other jobs.
+        for (id, revision) in revisions {
+            guard revisions[id] == revision, var job = jobs[id], job.isEnabled,
+                  let action = actions[id] else { continue }
+            let occurrence: Date
+            if job.schedule.matches(date: targetDate) {
+                occurrence = targetDate
+            } else if let due = job.nextRunDate, due <= targetDate {
+                occurrence = due
+            } else {
+                continue
+            }
+            let minute = Int(floor(occurrence.timeIntervalSince1970 / 60))
+            guard lastFiredMinute[id].map({ $0 < minute }) ?? true else { continue }
+            lastFiredMinute[id] = minute
+            executedCount += 1
+            job.lastRunDate = targetDate
+            job.runCount += 1
+            job.nextRunDate = job.schedule.nextDate(after: targetDate)
+            jobs[id] = job
 
-        for (id, var job) in jobs where job.isEnabled {
-            let alreadyFiredThisMinute = (lastFiredMinute[id] == currentMinute)
-            let isDue = job.schedule.matches(date: targetDate) || (job.nextRunDate != nil && targetDate >= job.nextRunDate!)
-
-            if isDue && !alreadyFiredThisMinute {
-                lastFiredMinute[id] = currentMinute
-                if let action = actions[id] {
-                    AppLog.info(.routine, "ExactCronScheduler: Executing '\(job.name)' at exact time \(targetDate)")
-                    do {
-                        try await action()
-                        job.lastError = nil
-                    } catch {
-                        job.lastError = error.localizedDescription
-                        AppLog.error(.routine, "ExactCronScheduler: Error executing '\(job.name)': \(error)")
-                    }
-                }
-                job.lastRunDate = targetDate
-                job.runCount += 1
-                job.nextRunDate = job.schedule.nextDate(after: targetDate)
-                jobs[id] = job
-                executedCount += 1
-            } else if job.nextRunDate != nil && targetDate > job.nextRunDate! {
-                // If it passed without matching, advance nextRunDate to upcoming window
-                job.nextRunDate = job.schedule.nextDate(after: targetDate)
-                jobs[id] = job
+            var failure: String?
+            do {
+                try await action(Date(timeIntervalSince1970: Double(minute) * 60))
+            } catch {
+                failure = error.localizedDescription
+                AppLog.error(.routine, "ExactCronScheduler: Error executing '\(job.name)': \(error)")
+            }
+            if revisions[id] == revision && lastFiredMinute[id] == minute {
+                jobs[id]?.lastError = failure
             }
         }
 
