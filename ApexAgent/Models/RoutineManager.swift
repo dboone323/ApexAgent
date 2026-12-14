@@ -221,7 +221,7 @@ final class RoutineManager: Observable {
             return nil
         }
 
-        var run = RoutineRun(
+        let run = RoutineRun(
             routineId: routine.stableUUID,
             routineName: routine.name,
             prompt: prompt,
@@ -234,19 +234,38 @@ final class RoutineManager: Observable {
         recordRun(run)
 
         let session = botManager.session(for: targetBot)
-        let response = await session.executeIsolatedTurn(prompt: prompt)
+        let outcome = await session.executeIsolatedTurnOutcome(prompt: prompt)
+        return finishRun(run, outcome: outcome)
+    }
 
+    /// Persist the router state independently of the text shown by conversation callers.
+    @discardableResult
+    func finishRun(_ running: RoutineRun, outcome: IsolatedTurnOutcome) -> String? {
+        var run = running
         run.finishedAt = Date()
-        if let response = response {
-            run.status = .completed
-            run.output = response
-        } else {
-            run.status = .failed
-            run.error = "Bot execution returned no response or timed out."
+        run.status = .failed
+        run.output = nil
+        run.error = nil
+        switch outcome {
+        case .busy:
+            run.error = "Bot is busy"
+        case .emptyPrompt:
+            run.error = "Routine prompt is empty"
+        case .missingOrchestrator:
+            run.error = "Bot orchestrator unavailable"
+        case .routed(.completed(let output)):
+            if output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                run.error = RuntimeTerminalState.emptyOutput.terminalDescription
+            } else {
+                run.status = .completed
+                run.output = output
+            }
+        case .routed(let terminal):
+            if case .cancelled = terminal { run.status = .cancelled }
+            run.error = terminal.terminalDescription
         }
         recordRun(run)
-
-        return response
+        return run.output
     }
 
     func runNow(_ routine: Routine) async {
