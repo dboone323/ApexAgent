@@ -463,3 +463,36 @@ struct SchedulerTrioTests {
         #expect(await coordinator.allStats().isEmpty)
     }
 }
+
+extension SchedulerTrioTests {
+    @Test("An in-flight job cannot restore a removed registration")
+    func testExactCronDoesNotResurrectRemovedJob() async throws {
+        let scheduler = ExactCronScheduler()
+        let id = UUID()
+        try await scheduler.register(id: id, name: "removed", expression: "* * * * *") {
+            await scheduler.unregister(id: id)
+        }
+        #expect(await scheduler.evaluateDueJobs() == 1)
+        #expect(await scheduler.job(id: id) == nil)
+    }
+}
+
+extension SchedulerTrioTests {
+    @Test("A delayed action cannot overwrite a replacement or a disable")
+    func testExactCronStaleCompletions() async throws {
+        let scheduler = ExactCronScheduler()
+        let id = UUID()
+        try await scheduler.register(id: id, name: "old", expression: "* * * * *") {
+            try await scheduler.register(id: id, name: "new", expression: "* * * * *") {
+                await scheduler.setEnabled(false, for: id)
+            }
+        }
+        _ = try await scheduler.triggerNow(id: id)
+        #expect(await scheduler.job(id: id)?.name == "new")
+        #expect(await scheduler.job(id: id)?.runCount == 0)
+        #expect(await scheduler.evaluateDueJobs() == 1)
+        #expect(await scheduler.job(id: id)?.isEnabled == false)
+        #expect(await scheduler.job(id: id)?.nextRunDate == nil)
+        #expect(await scheduler.evaluateDueJobs() == 0)
+    }
+}
