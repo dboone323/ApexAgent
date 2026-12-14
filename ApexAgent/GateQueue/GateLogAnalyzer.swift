@@ -71,6 +71,7 @@ public struct GateLogAnalysis: Sendable, Equatable {
     public let totals: GateLogTotals?
     public let alerts: [DetectedAlert]
     public let countsByCategory: [AlertCategory: AlertCounts]
+    /// Up to five examples per classification in each category, in log order.
     public let firstExamples: [AlertCategory: [DetectedAlert]]
 
     public var hasNewAlerts: Bool {
@@ -109,10 +110,9 @@ public final class GateLogAnalyzer: Sendable {
             }
             counts[alert.category] = current
 
-            var list = examples[alert.category] ?? []
-            if list.count < 5 {
-                list.append(alert)
-                examples[alert.category] = list
+            let classCount = alert.classification == .baselineKnown ? current.baselineKnown : current.newAlerts
+            if classCount <= 5 {
+                examples[alert.category, default: []].append(alert)
             }
         }
 
@@ -207,15 +207,8 @@ public final class GateLogAnalyzer: Sendable {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty { continue }
 
-            // Ignore positive / zero indicators
-            if isFalsePositive(line) {
-                continue
-            }
-
             let lineNumber = index + 1
-            let matchedCategory = categorizeLine(line)
-
-            if let category = matchedCategory {
+            if let category = categorizeLine(line), !isCleanSummary(line) {
                 let matchedNoise = baseline?.matchesKnownNoise(line)
                 let classification: AlertClassification = (matchedNoise != nil) ? .baselineKnown : .newAlert
                 alerts.append(DetectedAlert(
@@ -231,16 +224,10 @@ public final class GateLogAnalyzer: Sendable {
         return alerts
     }
 
-    /// Determines if a line is a false positive (e.g. "0 errors", "0 failures", "0 warnings", etc.)
-    private func isFalsePositive(_ line: String) -> Bool {
-        let lower = line.lowercased()
-        if lower.contains("0 error") || lower.contains("0 failure") || lower.contains("0 warning") || lower.contains("0 failed") {
-            return true
-        }
-        if lower.hasPrefix("passed:") || lower.hasPrefix("test passed") || lower.contains("** test passed **") {
-            return true
-        }
-        return false
+    // Only suppress complete clean summaries. A diagnostic may quote a zero count.
+    private func isCleanSummary(_ line: String) -> Bool {
+        let summary = #"^(?:passed:\s*\d+,\s*failed:\s*0(?:,\s*skipped:\s*\d+)?|(?:⚠️|❌)?\s*0\s+(?:errors?|warnings?|failures?|failed)(?:[, ]+0\s+(?:errors?|warnings?|failures?|failed))*)\.?$"#
+        return line.range(of: summary, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// Matches a line to one of the 5 alert categories.

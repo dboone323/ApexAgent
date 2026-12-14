@@ -364,3 +364,52 @@ struct GateQueueWorkerTests {
         #expect(logContent.contains(literalArg))
     }
 }
+
+extension GateQueueWorkerTests {
+    @Test("New and baseline warnings each retain five examples in source order")
+    func independentDiagnosticLimits() async throws {
+        let project = try createTempDirectory(prefix: "diagnostics")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let lock = GateSlotLock(lockDirectoryURL: project.appendingPathComponent("slot"))
+        let worker = GateQueueWorker(registeredProjects: [project], lock: lock)
+        let known = (1...6).map { "warning: old noise \($0)" }
+        let fresh = (1...6).map { "warning: new diagnostic \($0)" }
+        for (index, lines) in [known + fresh, fresh + known].enumerated() {
+            let baseline = index == 0 ? "## Known Noise\n- old noise" : "- noise: old noise"
+            try baseline.write(to: project.appendingPathComponent("base.md"), atomically: true, encoding: .utf8)
+            let spec = GateJobSpec(jobName: "diagnostics-\(index)", targetProject: project.path,
+                                   gateCommand: ["/usr/bin/printf", "%s\\n"] + lines, baselineFile: "base.md")
+            try spec.submit()
+            let report = try #require(try await worker.processNextPendingJob(lockWaitTimeout: 2))
+            let counts = try #require(report.analysis.countsByCategory[.warning])
+            #expect(counts.total == 12)
+            #expect(counts.baselineKnown == 6)
+            #expect(counts.newAlerts == 6)
+            let text = try String(contentsOf: report.reportFileURL, encoding: .utf8)
+            for (offset, line) in lines.enumerated() {
+                let suffix = line.contains("old noise") ? " (matched `old noise`)" : ""
+                let example = "Line \(offset + 1)\(suffix): `\(line)`"
+                #expect(text.contains(example) == (offset % 6 < 5))
+            }
+        }
+    }
+
+    @Test("Clean summaries do not suppress diagnostics on mixed lines")
+    func mixedDiagnosticLines() {
+        let baseline = GateBaseline.parse(text: "Noise: familiar\n- noise: known issue")
+        let analysis = GateLogAnalyzer().analyze(log: """
+        Passed: 7, Failed: 0, Skipped: 0
+        0 warnings, 0 errors
+        warning: 0 errors but obsolete API
+        warning: familiar
+        warning: known issue
+        error: 10 failures
+        Passed: 7, Failed: 2, Skipped: 0
+        """, baseline: baseline)
+        #expect(analysis.alerts.map(\.lineNumber) == [3, 4, 5, 6, 7])
+        #expect(analysis.countsByCategory[.warning]?.baselineKnown == 2)
+        #expect(analysis.countsByCategory[.warning]?.newAlerts == 1)
+        #expect(analysis.countsByCategory[.error]?.newAlerts == 1)
+        #expect(analysis.countsByCategory[.failed]?.newAlerts == 1)
+    }
+}
