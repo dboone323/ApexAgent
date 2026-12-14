@@ -364,3 +364,90 @@ struct GateQueueWorkerTests {
         #expect(logContent.contains(literalArg))
     }
 }
+
+extension GateQueueWorkerTests {
+    @Test("Only an abandoned claim can be recovered, including while waiting for a slot")
+    func activeClaim() async throws {
+        let project = try createTempDirectory(prefix: "claim")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let slot = project.appendingPathComponent("slot")
+        let holder = GateSlotLock(lockDirectoryURL: slot)
+        let observer = GateQueueWorker(registeredProjects: [project], lock: GateSlotLock(lockDirectoryURL: slot))
+        let spec = GateJobSpec(jobName: "job with spaces", targetProject: project.path, gateCommand: ["/bin/date"])
+        try spec.submit()
+        var owner: GateQueueWorker? = GateQueueWorker(registeredProjects: [project], lock: GateSlotLock(lockDirectoryURL: slot))
+        let pending = try #require(await owner?.findPendingJobs().first)
+        let claim = try #require(await owner?.claim(pendingItem: pending))
+        #expect(await observer.recoverStaleInProgressJobs().isEmpty)
+        try await holder.acquire(owner: "other job with spaces", maxWaitTime: 1)
+        #expect(holder.readCurrentOwner()?.owner == "other job with spaces")
+        do {
+            _ = try await owner?.executeJob(spec: pending.spec, inProgressURL: claim, lockWaitTimeout: 0)
+            Issue.record("Occupied slot was acquired")
+        } catch GateLockError.timedOut { }
+        holder.release()
+        #expect(await observer.recoverStaleInProgressJobs().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: claim.path))
+        owner = nil
+        let recovered = await observer.recoverStaleInProgressJobs()
+        #expect(recovered.count == 1)
+        #expect(await observer.recoverStaleInProgressJobs().isEmpty)
+    }
+
+    @Test("Unknown metadata waits and a dated expired owner remains detectable")
+    func metadataAge() async throws {
+        let project = try createTempDirectory(prefix: "age")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let slot = project.appendingPathComponent("slot")
+        try FileManager.default.createDirectory(at: slot, withIntermediateDirectories: false)
+        let lock = GateSlotLock(lockDirectoryURL: slot)
+        for content in [nil, "broken metadata"] as [String?] {
+            try content?.write(to: lock.ownerFileURL, atomically: true, encoding: .utf8)
+            #expect(lock.readCurrentOwner() == nil)
+            do {
+                try await lock.acquire(owner: "waiter", maxWaitTime: 0)
+                Issue.record("Unknown owner was replaced")
+            } catch GateLockError.timedOut { }
+        }
+        try "old job 2001-01-01T00:00:00Z\n".write(to: lock.ownerFileURL, atomically: true, encoding: .utf8)
+        do {
+            try await lock.acquire(owner: "waiter", maxWaitTime: 0)
+            Issue.record("Stale lock was silently acquired")
+        } catch GateLockError.staleLock(let name, _) {
+            #expect(name == "old job")
+        }
+    }
+
+    @Test("An occupied metadata path fails publication and preserves the worker claim")
+    func failedMetadataWrite() async throws {
+        let project = try createTempDirectory(prefix: "owner-write")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let slot = project.appendingPathComponent("slot")
+        let lock = GateSlotLock(lockDirectoryURL: slot)
+        let worker = GateQueueWorker(registeredProjects: [project], lock: lock)
+        let other = GateQueueWorker(registeredProjects: [project], lock: GateSlotLock(lockDirectoryURL: slot))
+        let spec = GateJobSpec(jobName: "metadata", targetProject: project.path, gateCommand: ["/usr/bin/touch", "ran"])
+        try spec.submit()
+        let pending = try #require(await worker.findPendingJobs().first)
+        let claim = try #require(await worker.claim(pendingItem: pending))
+        // Force the real owner write to encounter a nonempty directory.
+        try FileManager.default.createDirectory(at: lock.ownerFileURL, withIntermediateDirectories: true)
+        let marker = lock.ownerFileURL.appendingPathComponent("existing")
+        try Data("preserve".utf8).write(to: marker)
+        do {
+            try lock.recordOwner("metadata")
+            Issue.record("Owner write failure did not propagate")
+        } catch GateLockError.cannotCreateLockDirectory(let description) {
+            #expect(description.contains("Owner metadata"))
+        }
+        #expect(try Data(contentsOf: marker) == Data("preserve".utf8))
+        do {
+            _ = try await worker.executeJob(spec: pending.spec, inProgressURL: claim, lockWaitTimeout: 0)
+            Issue.record("Unverified slot admitted execution")
+        } catch GateLockError.timedOut { }
+        #expect(!FileManager.default.fileExists(atPath: project.appendingPathComponent("ran").path))
+        try FileManager.default.removeItem(at: slot)
+        #expect(await other.recoverStaleInProgressJobs().isEmpty)
+        withExtendedLifetime(worker) {}
+    }
+}

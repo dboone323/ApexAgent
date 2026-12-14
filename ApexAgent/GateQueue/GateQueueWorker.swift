@@ -16,6 +16,24 @@ public actor GateQueueWorker {
     public private(set) var registeredProjects: [URL]
     public let lock: GateSlotLock
     public let analyzer: GateLogAnalyzer
+    // The kernel releases a claim on process exit, even if the worker is interrupted.
+    private var claims: [URL: FileHandle] = [:]
+
+    private func reserve(_ url: URL) -> FileHandle? {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_EXLOCK | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return handle
+    }
+
+    private func stillOwns(_ url: URL, handle: FileHandle) -> Bool {
+        var held = stat()
+        var current = stat()
+        return fstat(handle.fileDescriptor, &held) == 0 && lstat(url.path, &current) == 0
+            && held.st_dev == current.st_dev && held.st_ino == current.st_ino
+    }
 
     public init(
         registeredProjects: [URL] = [],
@@ -61,16 +79,19 @@ public actor GateQueueWorker {
 
             for item in items {
                 let name = item.lastPathComponent
-                if name.contains(".in-progress") {
-                    let baseName = name
-                        .replacingOccurrences(of: ".in-progress.json", with: "")
-                        .replacingOccurrences(of: ".in-progress", with: "")
+                let suffix = ".in-progress.json"
+                if name.hasSuffix(suffix) {
+                    // A live worker holds this inode even before it acquires the gate
+                    // slot. Leave ambiguous files and active legacy slots alone.
+                    guard let lease = reserve(item) else { continue }
+                    defer { withExtendedLifetime(lease) {} }
+                    guard !lock.isLocked, stillOwns(item, handle: lease),
+                          let data = try? Data(contentsOf: item),
+                          (try? GateJobSpec.fromJSONData(data)) != nil else { continue }
+                    let baseName = String(name.dropLast(suffix.count))
 
                     let recoveredURL = queueDir.appendingPathComponent("\(baseName).stale-recovered.json")
                     let reportURL = queueDir.appendingPathComponent("\(baseName)-stale-recovery.md")
-
-                    // Move to recovered file
-                    try? FileManager.default.moveItem(at: item, to: recoveredURL)
 
                     // Write recovery notification report
                     let formatter = ISO8601DateFormatter()
@@ -91,7 +112,14 @@ public actor GateQueueWorker {
                     Per Worker Semantics, this job has been preserved as `\(recoveredURL.lastPathComponent)` and will **not** be silently re-run or dropped. Manual inspection or resubmission is required.
                     """
 
-                    try? reportContent.write(to: reportURL, atomically: true, encoding: .utf8)
+                    guard stillOwns(item, handle: lease),
+                          renamex_np(item.path, recoveredURL.path, UInt32(RENAME_EXCL)) == 0 else { continue }
+                    do {
+                        try reportContent.write(to: reportURL, atomically: true, encoding: .utf8)
+                    } catch {
+                        // Keep the recovered job, but do not advertise a missing report.
+                        continue
+                    }
 
                     recoveries.append(StaleJobRecovery(
                         projectPath: projectURL.path,
@@ -172,12 +200,10 @@ public actor GateQueueWorker {
         let filename = sourceURL.deletingPathExtension().lastPathComponent
         let inProgressURL = queueDir.appendingPathComponent("\(filename).in-progress.json")
 
-        do {
-            try FileManager.default.moveItem(at: sourceURL, to: inProgressURL)
-            return inProgressURL
-        } catch {
-            return nil
-        }
+        guard let lease = reserve(sourceURL), stillOwns(sourceURL, handle: lease),
+              renamex_np(sourceURL.path, inProgressURL.path, UInt32(RENAME_EXCL)) == 0 else { return nil }
+        claims[inProgressURL] = lease
+        return inProgressURL
     }
 
     // MARK: - Job Execution (§Worker Semantics 1–4)
@@ -210,7 +236,16 @@ public actor GateQueueWorker {
 
         // 1. Strict serialization via GateSlotLock: wait-instead-of-stop
         let ownerTag = "gate-queue-worker-\(spec.jobName)-\(spec.id.prefix(8))"
+        guard let lease = claims[inProgressURL], stillOwns(inProgressURL, handle: lease) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        // A failed slot acquisition leaves the claim with this worker for retry.
         try await lock.acquire(owner: ownerTag, maxWaitTime: lockWaitTimeout)
+        defer { claims[inProgressURL] = nil }
+        guard stillOwns(inProgressURL, handle: lease) else {
+            lock.release()
+            throw CocoaError(.fileReadNoSuchFile)
+        }
 
         var processExitCode: Int32 = 1
         let startTime = Date()
