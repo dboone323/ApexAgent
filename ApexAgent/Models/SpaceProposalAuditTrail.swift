@@ -225,8 +225,7 @@ public final class SpaceProposalBatchReviewer: Sendable {
     ) -> Int {
         var approvedCount = 0
         for proposal in proposals {
-            if proposal.state == .pending {
-                spaceManager.approveProposal(proposal, editorName: editorName)
+            if spaceManager.approveProposal(proposal, editorName: editorName) == .applied {
                 approvedCount += 1
             }
         }

@@ -1757,6 +1757,7 @@ struct AddSpaceParticipantSheet: View {
 // MARK: - Space Proposal Review Card (Approve / Deny / Change)
 
 struct SpaceProposalReviewCard: View {
+    @State private var approvalError: String?
     let proposal: SpacePageProposal
     @Bindable var spaceManager: SpaceManager
     let onModify: () -> Void
@@ -1804,9 +1805,14 @@ struct SpaceProposalReviewCard: View {
                 }
             }
 
+            if let approvalError {
+                Text(approvalError).foregroundStyle(.red)
+            }
             HStack(spacing: 8) {
                 Button {
-                    spaceManager.approveProposal(proposal, editorName: spaceManager.activeHumanSender?.displayName ?? "User")
+                    approvalError = spaceManager.approveProposal(
+                        proposal, editorName: spaceManager.activeHumanSender?.displayName ?? "User"
+                    ).message
                 } label: {
                     Label("Approve", systemImage: "checkmark.circle.fill")
                         .font(.system(size: 11, weight: .semibold))
@@ -1849,6 +1855,7 @@ struct SpaceProposalReviewCard: View {
 // MARK: - Change Proposal Sheet
 
 struct ChangeProposalSheet: View {
+    @State private var approvalError: String?
     let proposal: SpacePageProposal
     @Bindable var spaceManager: SpaceManager
     @Environment(\.dismiss) private var dismiss
@@ -1875,15 +1882,18 @@ struct ChangeProposalSheet: View {
                 .padding(6)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
 
+            if let approvalError {
+                Text(approvalError).foregroundStyle(.red)
+            }
             HStack {
                 Spacer()
                 Button("Approve With Changes") {
-                    spaceManager.modifyAndApproveProposal(
+                    approvalError = spaceManager.modifyAndApproveProposal(
                         proposal,
                         modifiedContent: editedContent,
                         editorName: spaceManager.activeHumanSender?.displayName ?? "User"
-                    )
-                    dismiss()
+                    ).message
+                    if approvalError == nil { dismiss() }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)

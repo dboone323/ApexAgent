@@ -704,28 +704,96 @@ public final class SpaceManager {
 
     // MARK: - Space Page Proposal Actions (Approve, Deny, Change)
 
-    public func approveProposal(_ proposal: SpacePageProposal, editorName: String = "User") {
-        guard let space = proposal.space ?? activeSpace else { return }
-        proposal.state = .approved
-        proposal.reviewedAt = Date()
+    public enum ApprovalResult: Equatable {
+        case applied, wrongSpace, alreadyReviewed, missingPage, changed, saveFailed
 
-        if let existingPage = space.pages.first(where: { $0.id == proposal.pageId }) {
-            existingPage.markdownBody = proposal.proposedContent
-            existingPage.lastEditedByName = "\(proposal.authorName) (Approved by \(editorName))"
-            existingPage.updatedAt = Date()
-        } else {
-            let newPage = SpacePage(
-                id: proposal.pageId,
-                title: proposal.pageTitle,
-                markdownBody: proposal.proposedContent,
-                lastEditedByName: "\(proposal.authorName) (Approved by \(editorName))"
-            )
-            newPage.space = space
-            space.pages.append(newPage)
-            modelContext?.insert(newPage)
+        var message: String? {
+            switch self {
+            case .applied: nil
+            case .wrongSpace: "Open the Space that owns this proposal."
+            case .alreadyReviewed: "This proposal is no longer pending."
+            case .missingPage: "The original page is missing. Nothing was recreated."
+            case .changed: "The page or proposal changed. Review the latest page and request a new proposal."
+            case .saveFailed: "Could not save approval. Check the Space store and try again."
+            }
         }
-        space.updatedAt = Date()
-        saveContext()
+    }
+
+    @discardableResult
+    public func approveProposal(_ proposal: SpacePageProposal, editorName: String = "User") -> ApprovalResult {
+        applyProposal(proposal, modifiedContent: nil, editorName: editorName)
+    }
+
+    @discardableResult
+    public func modifyAndApproveProposal(
+        _ proposal: SpacePageProposal, modifiedContent: String, editorName: String = "User"
+    ) -> ApprovalResult {
+        applyProposal(proposal, modifiedContent: modifiedContent, editorName: editorName)
+    }
+
+    private func applyProposal(
+        _ proposal: SpacePageProposal, modifiedContent: String?, editorName: String
+    ) -> ApprovalResult {
+        guard let context = modelContext, context.container.configurations.contains(where: \.allowsSave)
+        else { return .saveFailed }
+        guard let space = proposal.space, space === activeSpace, space.modelContext === context,
+              proposal.modelContext === context, space.proposals.contains(where: { $0 === proposal })
+        else { return .wrongSpace }
+        guard proposal.stateRaw == SpaceProposalState.pending.rawValue, proposal.reviewedAt == nil
+        else { return .alreadyReviewed }
+        guard let page = space.pages.first(where: { $0.id == proposal.pageId }),
+              page.space === space, page.modelContext === context, !page.isDeleted
+        else { return .missingPage }
+        guard page.title == proposal.pageTitle, page.markdownBody == proposal.originalContent,
+              page.updatedAt <= proposal.createdAt else { return .changed }
+
+        // The UI context may still hold a page that another context edited or removed.
+        do {
+            let reader = ModelContext(context.container)
+            let pageID = page.id
+            let proposalID = proposal.id
+            let pages = try reader.fetch(FetchDescriptor<SpacePage>(predicate: #Predicate { $0.id == pageID }))
+            guard let saved = pages.first, saved.persistentModelID == page.persistentModelID,
+                  saved.space?.persistentModelID == space.persistentModelID else { return .missingPage }
+            guard pages.count == 1, saved.updatedAt == page.updatedAt,
+                  saved.title == page.title, saved.markdownBody == page.markdownBody else { return .changed }
+            let reviews = try reader.fetch(FetchDescriptor<SpacePageProposal>(predicate: #Predicate { $0.id == proposalID }))
+            guard reviews.count == 1, let review = reviews.first,
+                  review.persistentModelID == proposal.persistentModelID,
+                  review.space?.persistentModelID == space.persistentModelID,
+                  review.pageId == pageID, review.originalContent == proposal.originalContent,
+                  review.proposedContent == proposal.proposedContent, review.createdAt == proposal.createdAt,
+                  review.pageTitle == proposal.pageTitle else { return .changed }
+            guard review.stateRaw == proposal.stateRaw, review.reviewedAt == nil else { return .alreadyReviewed }
+        } catch {
+            return .saveFailed
+        }
+
+        let oldPage = (page.markdownBody, page.lastEditedByName, page.updatedAt)
+        let oldContent = proposal.proposedContent
+        let oldSpaceDate = space.updatedAt
+        let now = Date()
+        proposal.state = modifiedContent == nil ? .approved : .modified
+        proposal.proposedContent = modifiedContent ?? oldContent
+        proposal.reviewedAt = now
+        page.markdownBody = proposal.proposedContent
+        page.lastEditedByName = modifiedContent == nil
+            ? "\(proposal.authorName) (Approved by \(editorName))"
+            : "\(editorName) (Modified \(proposal.authorName)'s draft)"
+        page.updatedAt = now
+        space.updatedAt = now
+        do {
+            try context.save()
+            return .applied
+        } catch {
+            // A context-wide rollback would discard unrelated edits.
+            (page.markdownBody, page.lastEditedByName, page.updatedAt) = oldPage
+            proposal.state = .pending
+            proposal.proposedContent = oldContent
+            proposal.reviewedAt = nil
+            space.updatedAt = oldSpaceDate
+            return .saveFailed
+        }
     }
 
     public func denyProposal(_ proposal: SpacePageProposal, reason: String? = nil) {
@@ -733,31 +801,6 @@ public final class SpaceManager {
         proposal.reviewedAt = Date()
         proposal.userFeedback = reason
         proposal.space?.updatedAt = Date()
-        saveContext()
-    }
-
-    public func modifyAndApproveProposal(_ proposal: SpacePageProposal, modifiedContent: String, editorName: String = "User") {
-        guard let space = proposal.space ?? activeSpace else { return }
-        proposal.state = .modified
-        proposal.proposedContent = modifiedContent
-        proposal.reviewedAt = Date()
-
-        if let existingPage = space.pages.first(where: { $0.id == proposal.pageId }) {
-            existingPage.markdownBody = modifiedContent
-            existingPage.lastEditedByName = "\(editorName) (Modified \(proposal.authorName)'s draft)"
-            existingPage.updatedAt = Date()
-        } else {
-            let newPage = SpacePage(
-                id: proposal.pageId,
-                title: proposal.pageTitle,
-                markdownBody: modifiedContent,
-                lastEditedByName: "\(editorName) (Modified \(proposal.authorName)'s draft)"
-            )
-            newPage.space = space
-            space.pages.append(newPage)
-            modelContext?.insert(newPage)
-        }
-        space.updatedAt = Date()
         saveContext()
     }
 
