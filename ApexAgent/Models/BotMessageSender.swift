@@ -2,6 +2,14 @@ import Foundation
 import FoundationModels
 import AppKit
 
+/// Pre-dispatch refusals have no router result or conversation text.
+enum IsolatedTurnOutcome {
+    case emptyPrompt
+    case busy
+    case missingOrchestrator
+    case routed(RuntimeTerminalState)
+}
+
 // MARK: - BotMessageSender: sendMessage logic for BotSession
 
 extension BotSession {
@@ -173,9 +181,37 @@ extension BotSession {
         overrideInstructions: String? = nil,
         toolCallingMode: AgentToolCallingMode? = nil
     ) async -> String? {
+        let outcome = await executeIsolatedTurnOutcome(
+            prompt: prompt, attachments: attachments, ephemeralHistory: ephemeralHistory,
+            overrideInstructions: overrideInstructions, toolCallingMode: toolCallingMode
+        )
+        guard case .routed(let result) = outcome else { return nil }
+        switch result {
+        case .completed(let output):
+            return output
+        case .failed(let error, _):
+            return "❌ Error: \(error)"
+        case .fallbackExhausted(let errors):
+            return "⚠️ Provider fallback exhausted: \(errors.joined(separator: "; "))"
+        case .cancelled(let reason):
+            return "⏹️ \(reason)"
+        case .timedOut(let duration):
+            return "⏱️ Timed out after \(Int(duration))s"
+        case .emptyOutput:
+            return "⚠️ Turn produced no output."
+        }
+    }
+
+    func executeIsolatedTurnOutcome(
+        prompt: String,
+        attachments: [NSImage] = [],
+        ephemeralHistory: [ChatMessage] = [],
+        overrideInstructions: String? = nil,
+        toolCallingMode: AgentToolCallingMode? = nil
+    ) async -> IsolatedTurnOutcome {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
-        guard !isGenerating else { return nil }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return .emptyPrompt }
+        guard !isGenerating else { return .busy }
 
         isGenerating = true
         defer {
@@ -193,7 +229,7 @@ extension BotSession {
         )
 
         guard let orch = orchestrator else {
-            return nil
+            return .missingOrchestrator
         }
 
         let instructions = overrideInstructions ?? systemInstructions
@@ -208,21 +244,7 @@ extension BotSession {
             onEvent: { _ in },
             onUpdate: { _ in }
         )
-
-        switch result {
-        case .completed(let output):
-            return output
-        case .failed(let error, _):
-            return "❌ Error: \(error)"
-        case .fallbackExhausted(let errors):
-            return "⚠️ Provider fallback exhausted: \(errors.joined(separator: "; "))"
-        case .cancelled(let reason):
-            return "⏹️ \(reason)"
-        case .timedOut(let duration):
-            return "⏱️ Timed out after \(Int(duration))s"
-        case .emptyOutput:
-            return "⚠️ Turn produced no output."
-        }
+        return .routed(result)
     }
 
     /// Dispatches chained turns for other bots that were @mentioned in a 1:1 conversation.

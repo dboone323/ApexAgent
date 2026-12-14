@@ -55,6 +55,65 @@ struct RoutineWebhookAndRunTests {
         #expect(receipts.allSatisfy { $0.formatAsMarkdown().contains("Started by") })
     }
 
+    @Test @MainActor func routerRejectionAndBusySessionPersistDifferentFailures() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("runs.json")
+        let manager = RoutineManager(runsFileURL: file)
+        let orchestrator = AgentOrchestrator()
+        defer { withExtendedLifetime(orchestrator) {} }
+        let bots = BotManager(orchestrator: orchestrator)
+        manager.botManager = bots
+        let bot = bots.createBot(name: "Routine Reviewer", title: "Reviewer", descriptionText: "Review status")
+        let session = bots.session(for: bot)
+        let routine = Routine(name: "Review", descriptionText: "Review status", trigger: .manual)
+        // A nonexistent owning Space rejects the request before provider planning.
+        let scope = RunTraceRecorder.spaceUsage(spaceID: UUID(), store: SpaceDailyCostAlertStore(root: directory))
+        await RunTraceContext.$current.withValue(scope) {
+            await manager.runNow(routine)
+        }
+        session.isGenerating = true
+        defer { session.isGenerating = false }
+        await manager.runNow(routine)
+
+        let receipts = RoutineManager(runsFileURL: file).runReceipts(for: routine.stableUUID)
+        try #require(receipts.count == 2)
+        #expect(receipts.allSatisfy { $0.status == .failed && $0.output == nil && $0.finishedAt != nil })
+        #expect(receipts[0].error == "Bot is busy")
+        #expect(receipts[1].error == "Failed: The owning Space is not available.")
+    }
+
+    @Test @MainActor func typedOutcomesSurviveReceiptReload() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("runs.json")
+        let manager = RoutineManager(runsFileURL: file)
+        let warning = "⚠️ Provider fallback exhausted: review this report"
+        let cases: [(RuntimeTerminalState, RoutineRunStatus, String?, String?)] = [
+            (.completed(output: warning), .completed, warning, nil),
+            (.completed(output: "  "), .failed, nil, "Empty response from provider"),
+            (.emptyOutput, .failed, nil, "Empty response from provider"),
+            (.cancelled(reason: "Stopped"), .cancelled, nil, "Cancelled: Stopped"),
+            (.timedOut(duration: 12.5), .failed, nil, "Timed out after 12.5s"),
+            (.failed(error: "Offline", isRetryable: true), .failed, nil, "Failed: Offline"),
+            (.fallbackExhausted(errors: ["A", "B"]), .failed, nil, "Fallback exhausted: A; B")
+        ]
+        for (state, status, output, error) in cases {
+            let run = RoutineRun(routineId: UUID(), routineName: "Report", prompt: "Review", status: .running)
+            manager.recordRun(run)
+            let reply = manager.finishRun(run, outcome: .routed(state))
+            let receipts = RoutineManager(runsFileURL: file).runReceipts(for: run.routineId)
+            try #require(receipts.count == 1)
+            let saved = receipts[0]
+            #expect(saved.id == run.id)
+            #expect(saved.finishedAt != nil)
+            #expect(saved.status == status)
+            #expect(saved.output == output)
+            #expect(saved.error == error)
+            #expect(reply == output)
+        }
+    }
+
     @Test func oldReceiptDoesNotInferOriginFromConfiguredSchedule() throws {
         let old = RoutineRun(routineId: UUID(), routineName: "nightly", prompt: "p", trigger: .cron)
         let serialized = try JSONEncoder().encode(old)
