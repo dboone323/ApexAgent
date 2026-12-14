@@ -198,6 +198,81 @@ struct LongRunTests {
 
     // MARK: - 1. Checkpointed State Tests
 
+    @Test func testHistoryPreservesEveryTransition() async throws {
+        let root = try createTempDirectory(prefix: "history")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LongRunCheckpointStore(baseDirectory: root)
+        let step = LongRunStepSpec(id: "effect", title: "Print", kind: .shellCommand, inputPayload: ["command": "echo ready"])
+        let spec = LongRunSpec(name: "History", steps: [step, LongRunStepSpec(
+            id: "next", title: "Next", kind: .shellCommand, inputPayload: ["command": "echo next"]
+        )])
+        let final = try await LongRunCoordinator(store: store).start(spec: spec)
+        #expect(final.sequenceNumber == 5)
+        let reader = LongRunCheckpointStore(baseDirectory: root)
+        let expected: [[StepExecutionStatus]] = [
+            [.pending, .pending], [.running, .pending], [.completed, .pending],
+            [.completed, .running], [.completed, .completed], [.completed, .completed]
+        ]
+        for (index, states) in expected.enumerated() {
+            let saved = await reader.loadCheckpointSequence(runId: spec.id, sequence: index)
+            #expect(saved?.stepRecords.map(\.status) == states)
+        }
+    }
+
+    @Test func testFailedCheckpointDoesNotRetryCompletedEffect() async throws {
+        let root = try createTempDirectory(prefix: "uncertain")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LongRunCheckpointStore(baseDirectory: root)
+        let id = UUID()
+        let history = await store.historyDirectory(for: id)
+        let marker = root.appendingPathComponent("effect.txt")
+        // Occupy the next snapshot path only after the real side effect.
+        let command = """
+        cd '\(history.path)' || exit 1
+        printf x >> '\(marker.path)' || exit 1
+        slots=(*.json)
+        mkdir "$(printf '%06d.json' "$#slots")"
+        """
+        let step = LongRunStepSpec(id: "once", title: "Append", kind: .shellCommand, inputPayload: ["command": command])
+        let spec = LongRunSpec(id: id, name: "Interrupted save", steps: [step])
+        do {
+            _ = try await LongRunCoordinator(store: store).start(spec: spec)
+            Issue.record("A failed checkpoint must not report success")
+        } catch {
+            #expect(error.localizedDescription.lowercased().contains("reconcil"))
+        }
+        let reader = LongRunCheckpointStore(baseDirectory: root)
+        let initial = await reader.loadCheckpointSequence(runId: id, sequence: 0)
+        #expect(initial?.stepRecords.first?.status == .pending)
+        let latest = try #require(await reader.loadLatestCheckpoint(runId: id))
+        #expect(latest.requiresReconciliation)
+        #expect(!latest.isResumable)
+        #expect(latest.formatMarkdownReceipt().contains("Reconcile"))
+        #expect(latest.stepRecords.first?.status == .running)
+        #expect(latest.stepRecords.first?.attempts == 1)
+        #expect(latest.stepRecords.first?.retryDelays.isEmpty == true)
+        do {
+            _ = try await LongRunCoordinator(store: reader).resume(runId: id)
+            Issue.record("An uncertain effect must not resume")
+        } catch {
+            #expect(error.localizedDescription.lowercased().contains("reconcil"))
+        }
+        // Clear only the disposable obstruction, then verify a status change
+        // cannot turn an uncertain attempt into a resumable one.
+        try FileManager.default.removeItem(at: history.appendingPathComponent("000002.json"))
+        let coordinator = LongRunCoordinator(store: reader)
+        let paused = try await coordinator.pause(runId: id)
+        #expect(paused.status == .paused)
+        #expect(!paused.isResumable)
+        await #expect(throws: LongRunCoordinatorError.self) {
+            try await coordinator.resume(runId: id)
+        }
+        await #expect(throws: LongRunCoordinatorError.self) {
+            try await coordinator.start(spec: spec)
+        }
+        #expect(try String(contentsOf: marker, encoding: .utf8) == "x")
+    }
+
     @Test("Checkpointed State: durable persistence, sequence numbering, and on-disk snapshotting")
     func testCheckpointedStateDurablePersistence() async throws {
         let tempDir = try createTempDirectory(prefix: "apex-checkpoint-test")
@@ -417,6 +492,13 @@ struct LongRunTests {
         #expect(result.status == .completed)
         let rec = result.stepRecords.first(where: { $0.stepId == "flaky-1" })
         #expect(rec != nil)
+        for attempt in 1...3 {
+            let started = await store.loadCheckpointSequence(runId: runId, sequence: attempt * 2 - 1)
+            #expect(started?.stepRecords.first?.status == .running)
+            #expect(started?.stepRecords.first?.attempts == attempt)
+            let result = await store.loadCheckpointSequence(runId: runId, sequence: attempt * 2)
+            #expect(result?.stepRecords.first?.status == (attempt == 3 ? .completed : .retrying))
+        }
         #expect(rec?.attempts == 3)
         #expect(rec?.retryDelays.count == 2)
         #expect(rec?.status == .completed)
