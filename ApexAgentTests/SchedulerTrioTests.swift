@@ -496,3 +496,27 @@ extension SchedulerTrioTests {
         #expect(await scheduler.evaluateDueJobs() == 0)
     }
 }
+
+extension SchedulerTrioTests {
+    @Test("A cancelled cron evaluation leaves the other due job for the next evaluation")
+    func cancelledCronEvaluationPreservesDueJobs() async throws {
+        let scheduler = ExactCronScheduler()
+        let first = try await scheduler.register(name: "first", expression: "* * * * *") {
+            await Task.yield()
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        let second = try await scheduler.register(name: "second", expression: "* * * * *") {
+            await Task.yield()
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        let now = Date()
+        let interrupted = Task { await scheduler.evaluateDueJobs(at: now) }
+        #expect(await interrupted.value == 1)
+        for id in [first, second] {
+            #expect(await scheduler.job(id: id)?.nextRunDate != nil)
+        }
+        let replacement = Task { await scheduler.evaluateDueJobs(at: now) }
+        #expect(await replacement.value == 1)
+        #expect(await scheduler.evaluateDueJobs(at: now) == 0)
+    }
+}
