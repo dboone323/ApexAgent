@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Represents the completed evaluation and report for a gate queue job.
 public struct GateJobReport: Sendable {
@@ -130,7 +131,20 @@ public struct GateJobReport: Sendable {
 
     /// Writes the report to its destination URL.
     public func writeReport() throws {
-        let content = renderMarkdown()
-        try content.write(to: reportFileURL, atomically: true, encoding: .utf8)
+        try Self.publish(renderMarkdown(), to: reportFileURL)
+    }
+
+    // Readers must never observe a partial sentinel or overwrite an earlier receipt.
+    static func publish(_ text: String, to destination: URL) throws {
+        let temporary = destination.deletingLastPathComponent()
+            .appendingPathComponent(".gate-" + UUID().uuidString)
+        try Data(text.utf8).write(to: temporary, options: .withoutOverwriting)
+        try moveExclusively(temporary, to: destination)
+    }
+
+    static func moveExclusively(_ source: URL, to destination: URL) throws {
+        guard renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 }
