@@ -10,12 +10,43 @@ public struct StaleJobRecovery: Sendable, Equatable {
     public let reportURL: URL
 }
 
+/// A gate command may have exited successfully even when its receipt was lost.
+public struct GateEvidenceError: LocalizedError, Sendable {
+    public let jobID: String
+    public let processExitCode: Int32?
+    public let stage: String
+    public let detail: String
+
+    public var errorDescription: String? {
+        let outcome = processExitCode.map { "process exit \($0)" } ?? "not started"
+        return "Gate evidence failure for \(jobID) at \(stage) (\(outcome)): \(detail)"
+    }
+}
+
 /// Actor managing the Gate Queue lifecycle, strict machine-wide serialization,
 /// log streaming, sentinel emission, and report generation.
 public actor GateQueueWorker {
     public private(set) var registeredProjects: [URL]
     public let lock: GateSlotLock
     public let analyzer: GateLogAnalyzer
+    // The kernel releases a claim on process exit, even if the worker is interrupted.
+    private var claims: [URL: FileHandle] = [:]
+
+    private func reserve(_ url: URL) -> FileHandle? {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_EXLOCK | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return handle
+    }
+
+    private func stillOwns(_ url: URL, handle: FileHandle) -> Bool {
+        var held = stat()
+        var current = stat()
+        return fstat(handle.fileDescriptor, &held) == 0 && lstat(url.path, &current) == 0
+            && held.st_dev == current.st_dev && held.st_ino == current.st_ino
+    }
 
     public init(
         registeredProjects: [URL] = [],
@@ -61,16 +92,19 @@ public actor GateQueueWorker {
 
             for item in items {
                 let name = item.lastPathComponent
-                if name.contains(".in-progress") {
-                    let baseName = name
-                        .replacingOccurrences(of: ".in-progress.json", with: "")
-                        .replacingOccurrences(of: ".in-progress", with: "")
+                let suffix = ".in-progress.json"
+                if name.hasSuffix(suffix) {
+                    // A live worker holds this inode even before it acquires the gate
+                    // slot. Leave ambiguous files and active legacy slots alone.
+                    guard let lease = reserve(item) else { continue }
+                    defer { withExtendedLifetime(lease) {} }
+                    guard !lock.isLocked, stillOwns(item, handle: lease),
+                          let data = try? Data(contentsOf: item),
+                          (try? GateJobSpec.fromJSONData(data)) != nil else { continue }
+                    let baseName = String(name.dropLast(suffix.count))
 
                     let recoveredURL = queueDir.appendingPathComponent("\(baseName).stale-recovered.json")
                     let reportURL = queueDir.appendingPathComponent("\(baseName)-stale-recovery.md")
-
-                    // Move to recovered file
-                    try? FileManager.default.moveItem(at: item, to: recoveredURL)
 
                     // Write recovery notification report
                     let formatter = ISO8601DateFormatter()
@@ -91,7 +125,14 @@ public actor GateQueueWorker {
                     Per Worker Semantics, this job has been preserved as `\(recoveredURL.lastPathComponent)` and will **not** be silently re-run or dropped. Manual inspection or resubmission is required.
                     """
 
-                    try? reportContent.write(to: reportURL, atomically: true, encoding: .utf8)
+                    guard stillOwns(item, handle: lease),
+                          renamex_np(item.path, recoveredURL.path, UInt32(RENAME_EXCL)) == 0 else { continue }
+                    do {
+                        try reportContent.write(to: reportURL, atomically: true, encoding: .utf8)
+                    } catch {
+                        // Keep the recovered job, but do not advertise a missing report.
+                        continue
+                    }
 
                     recoveries.append(StaleJobRecovery(
                         projectPath: projectURL.path,
@@ -172,12 +213,10 @@ public actor GateQueueWorker {
         let filename = sourceURL.deletingPathExtension().lastPathComponent
         let inProgressURL = queueDir.appendingPathComponent("\(filename).in-progress.json")
 
-        do {
-            try FileManager.default.moveItem(at: sourceURL, to: inProgressURL)
-            return inProgressURL
-        } catch {
-            return nil
-        }
+        guard let lease = reserve(sourceURL), stillOwns(sourceURL, handle: lease),
+              renamex_np(sourceURL.path, inProgressURL.path, UInt32(RENAME_EXCL)) == 0 else { return nil }
+        claims[inProgressURL] = lease
+        return inProgressURL
     }
 
     // MARK: - Job Execution (§Worker Semantics 1–4)
@@ -192,69 +231,98 @@ public actor GateQueueWorker {
         let queueDir = inProgressURL.deletingLastPathComponent()
         let targetURL = URL(fileURLWithPath: spec.targetProject, isDirectory: true)
 
-        // Generate timestamp string formatted: yyyymmdd-hhmmss
-        let dateUtcFormatter = DateFormatter()
-        dateUtcFormatter.dateFormat = "yyyyMMdd-HHmmss"
-        dateUtcFormatter.timeZone = TimeZone(secondsFromGMT: 0)
-        let timestampSegment = dateUtcFormatter.string(from: Date())
-
-        let sanitizedJobName = spec.jobName
-            .lowercased()
-            .replacingOccurrences(of: " ", with: "-")
-            .replacingOccurrences(of: "/", with: "-")
-        let baseFilePrefix = "\(sanitizedJobName)-\(timestampSegment)"
-
+        guard !spec.id.isEmpty, !spec.id.contains("/"), !spec.id.contains("\0") else {
+            throw GateEvidenceError(jobID: spec.id, processExitCode: nil, stage: "identity", detail: "Invalid job ID")
+        }
+        let baseFilePrefix = "gate-\(spec.id)"
+        let completedURL = inProgressURL.deletingPathExtension().deletingPathExtension()
+            .appendingPathExtension("completed.json")
         let logFileURL = queueDir.appendingPathComponent("\(baseFilePrefix).log")
         let sentinelFileURL = queueDir.appendingPathComponent("\(baseFilePrefix).log.done")
         let reportFileURL = queueDir.appendingPathComponent("\(baseFilePrefix)-report.md")
 
         // 1. Strict serialization via GateSlotLock: wait-instead-of-stop
         let ownerTag = "gate-queue-worker-\(spec.jobName)-\(spec.id.prefix(8))"
+        guard let lease = claims[inProgressURL], stillOwns(inProgressURL, handle: lease) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        // A failed slot acquisition leaves the claim with this worker for retry.
         try await lock.acquire(owner: ownerTag, maxWaitTime: lockWaitTimeout)
-
-        var processExitCode: Int32 = 1
-        let startTime = Date()
-
-        do {
-            // 2. Prepare log file
-            FileManager.default.createFile(atPath: logFileURL.path, contents: nil)
-            guard let logHandle = FileHandle(forWritingAtPath: logFileURL.path) else {
-                throw NSError(domain: "GateQueueWorker", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "Failed to create write handle for log at \(logFileURL.path)"
-                ])
-            }
-
-            // 3. Execution without shell interpolation
-            let process = Process()
-            process.currentDirectoryURL = targetURL
-
-            guard !spec.gateCommand.isEmpty else {
-                throw NSError(domain: "GateQueueWorker", code: 2, userInfo: [
-                    NSLocalizedDescriptionKey: "gateCommand is empty"
-                ])
-            }
-
-            let executable = spec.gateCommand[0]
-            if executable.hasPrefix("/") || executable.hasPrefix("./") || executable.hasPrefix("../") {
-                process.executableURL = URL(fileURLWithPath: executable)
-                process.arguments = Array(spec.gateCommand.dropFirst())
-            } else {
-                // Use /usr/bin/env to resolve executable in PATH without shell interpolation
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-                process.arguments = spec.gateCommand
-            }
-
-            process.standardOutput = logHandle
-            process.standardError = logHandle
-
-            try process.run()
-            process.waitUntilExit()
-
-            processExitCode = process.terminationStatus
-            try? logHandle.close()
-        } catch {
+        defer { claims[inProgressURL] = nil }
+        guard stillOwns(inProgressURL, handle: lease) else {
             lock.release()
-            throw error
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+
+        defer { lock.release() }
+
+        var status: Int32?
+        func evidence<T>(_ stage: String, _ operation: () throws -> T) throws -> T {
+            do {
+                return try operation()
+            } catch {
+                throw GateEvidenceError(jobID: spec.id, processExitCode: status,
+                                        stage: stage, detail: error.localizedDescription)
+            }
+        }
+
+        func validateClaim() throws {
+            let claimed = try GateJobSpec.fromJSONData(Data(contentsOf: inProgressURL))
+            // Normalize submittedAt to the queue's ISO-8601 wire precision.
+            guard inProgressURL.lastPathComponent.hasSuffix(".in-progress.json"),
+                  try claimed.toJSONData() == spec.toJSONData() else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+
+        let startTime = Date()
+        let logHandle = try evidence("reserve") {
+            try validateClaim()
+            for url in [sentinelFileURL, reportFileURL, completedURL] where FileManager.default.fileExists(atPath: url.path) {
+                throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: url.path])
+            }
+            let fd = open(logFileURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        }
+
+        // 3. Execution without shell interpolation
+        let process = Process()
+        process.currentDirectoryURL = targetURL
+
+        guard !spec.gateCommand.isEmpty else {
+            throw NSError(domain: "GateQueueWorker", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "gateCommand is empty"
+            ])
+        }
+
+        let executable = spec.gateCommand[0]
+        if executable.hasPrefix("/") || executable.hasPrefix("./") || executable.hasPrefix("../") {
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = Array(spec.gateCommand.dropFirst())
+        } else {
+            // Use /usr/bin/env to resolve executable in PATH without shell interpolation
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = spec.gateCommand
+        }
+
+        process.standardOutput = logHandle
+        process.standardError = logHandle
+
+        try process.run()
+        process.waitUntilExit()
+        let processExitCode = process.terminationStatus
+        status = processExitCode
+        let logString = try evidence("log") {
+            try logHandle.synchronize()
+            var original = stat()
+            var current = stat()
+            guard fstat(logHandle.fileDescriptor, &original) == 0,
+                  lstat(logFileURL.path, &current) == 0,
+                  original.st_dev == current.st_dev, original.st_ino == current.st_ino,
+                  current.st_nlink == 1 else { throw CocoaError(.fileReadCorruptFile) }
+            try logHandle.close()
+            return try String(contentsOf: logFileURL, encoding: .utf8)
         }
 
         let duration = Date().timeIntervalSince(startTime)
@@ -269,12 +337,10 @@ public actor GateQueueWorker {
             } else {
                 baselineURL = targetURL.appendingPathComponent(baselinePath)
             }
-            baseline = try? GateBaseline.load(from: baselineURL)
+            baseline = try evidence("baseline") { try GateBaseline.load(from: baselineURL) }
         }
 
         // 3. Log analysis & effective exit code (never report 0 when xcodebuild printed ** TEST FAILED **)
-        let logData = (try? Data(contentsOf: logFileURL)) ?? Data()
-        let logString = String(data: logData, encoding: .utf8) ?? ""
         let analysis = analyzer.analyze(log: logString, baseline: baseline)
 
         let hasXcodebuildTestFailedLine = logString
@@ -291,7 +357,6 @@ public actor GateQueueWorker {
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime]
         let sentinelText = "\(effectiveExitCode) \(isoFormatter.string(from: completedAt))\n"
-        try? sentinelText.data(using: .utf8)?.write(to: sentinelFileURL, options: .atomic)
 
         let report = GateJobReport(
             jobSpec: spec,
@@ -303,16 +368,27 @@ public actor GateQueueWorker {
             completedAt: completedAt,
             analysis: analysis
         )
-        try? report.writeReport()
-
-        // 4. Mark job completed
-        let filename = inProgressURL.deletingPathExtension().lastPathComponent
-            .replacingOccurrences(of: ".in-progress", with: "")
-        let completedURL = queueDir.appendingPathComponent("\(filename).completed.json")
-        try? FileManager.default.moveItem(at: inProgressURL, to: completedURL)
-
-        // Release the machine-wide gate lock
-        lock.release()
+        try evidence("claim") { try validateClaim() }
+        // A command may have created the destination after reservation. Do not
+        // publish a successful sentinel for an already occupied completion.
+        try evidence("completion") {
+            if FileManager.default.fileExists(atPath: completedURL.path) {
+                throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: completedURL.path])
+            }
+        }
+        try evidence("report") { try report.writeReport() }
+        try evidence("sentinel") {
+            try GateJobReport.publish(sentinelText, to: sentinelFileURL)
+        }
+        try evidence("completion") {
+            try validateClaim()
+            guard try Data(contentsOf: sentinelFileURL) == Data(sentinelText.utf8),
+                  try Data(contentsOf: reportFileURL) == Data(report.renderMarkdown().utf8),
+                  try Data(contentsOf: logFileURL, options: .mappedIfSafe).elementsEqual(logString.utf8) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try GateJobReport.moveExclusively(inProgressURL, to: completedURL)
+        }
 
         return report
     }

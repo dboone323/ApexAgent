@@ -112,25 +112,53 @@ public struct CronSchedule: Sendable, Equatable {
     }
     
     public func nextDates(after startDate: Date = Date(), count: Int, calendar: Calendar = .current) -> [Date] {
-        var results: [Date] = []
-        var currentDate = startDate
-        
-        guard let nextMinuteDate = calendar.date(byAdding: .minute, value: 1, to: currentDate) else { return [] }
-        currentDate = calendar.date(from: calendar.dateComponents([.year, .month, .day, .hour, .minute], from: nextMinuteDate)) ?? nextMinuteDate
-        
-        let maxDate = calendar.date(byAdding: .year, value: 5, to: startDate) ?? startDate
-        
-        while results.count < count && currentDate < maxDate {
-            if matches(date: currentDate, calendar: calendar) {
-                results.append(currentDate)
-            }
-            guard let nextDate = calendar.date(byAdding: .minute, value: 1, to: currentDate) else { break }
-            currentDate = nextDate
-        }
-        
-        return results
+        search(after: startDate, count: count, calendar: calendar).dates
     }
-    
+
+    // Count candidates so sparse lookup cost can be tested independently of machine speed.
+    func search(after start: Date, count: Int, calendar: Calendar) -> (dates: [Date], steps: Int) {
+        guard count > 0, !Task.isCancelled,
+              let limit = calendar.date(byAdding: .year, value: 5, to: start),
+              var cursor = calendar.dateInterval(of: .minute, for: start)?.end else {
+            return ([], 0)
+        }
+
+        var dates: [Date] = []
+        var steps = 0
+        let sortedMinutes = minutes.sorted()
+        while cursor < limit && dates.count < count && !Task.isCancelled {
+            steps += 1
+            let parts = calendar.dateComponents([.month, .day, .weekday, .hour, .minute], from: cursor)
+            guard let month = parts.month, let day = parts.day, let weekday = parts.weekday,
+                  let hour = parts.hour, let minute = parts.minute else { break }
+
+            let next: Date?
+            if !months.contains(month) {
+                next = calendar.dateInterval(of: .month, for: cursor)?.end
+            } else if !daysOfMonth.contains(day) || !daysOfWeek.contains(weekday - 1) {
+                next = calendar.dateInterval(of: .day, for: cursor)?.end
+            } else {
+                let allowedHour = hours.contains(hour)
+                if allowedHour && minutes.contains(minute) {
+                    dates.append(cursor)
+                    if dates.count == count { break }
+                }
+                // Stop at the next hour. If the offset changes, walk only the
+                // transition segment in real minutes, including partial-hour folds.
+                let target = allowedHour ? sortedMinutes.first { $0 > minute } ?? 60 : 60
+                let jump = cursor.addingTimeInterval(TimeInterval((target - minute) * 60))
+                if calendar.timeZone.secondsFromGMT(for: cursor) != calendar.timeZone.secondsFromGMT(for: jump) {
+                    next = cursor.addingTimeInterval(60)
+                } else {
+                    next = jump
+                }
+            }
+            guard let next, next > cursor else { break }
+            cursor = next
+        }
+        return (dates, steps)
+    }
+
     public var humanReadableDescription: String {
         switch rawExpression {
         case "* * * * *": return "Every minute"

@@ -154,7 +154,7 @@ public enum LongRunCLI {
         }
         do {
             let ckpt = try await LongRunCoordinator.shared.pause(runId: runId)
-            printOut("Paused long run '\(runId.uuidString)'. Status: \(ckpt.status.badge), Checkpoint seq: \(ckpt.sequenceNumber)")
+            printOut("Paused long run '\(runId.uuidString)'. Status: \(ckpt.statusDescription), Checkpoint seq: \(ckpt.sequenceNumber)")
             return 0
         } catch {
             printErr("Failed to pause long run: \(error.localizedDescription)")
@@ -186,7 +186,7 @@ public enum LongRunCLI {
         let reason = arguments.count > 1 ? arguments.dropFirst().joined(separator: " ") : "CLI user interrupt"
         do {
             let ckpt = try await LongRunCoordinator.shared.interrupt(runId: runId, reason: reason)
-            printOut("Interrupted long run '\(runId.uuidString)'. Status: \(ckpt.status.badge), Checkpoint seq: \(ckpt.sequenceNumber)")
+            printOut("Interrupted long run '\(runId.uuidString)'. Status: \(ckpt.statusDescription), Checkpoint seq: \(ckpt.sequenceNumber)")
             return 0
         } catch {
             printErr("Failed to interrupt long run: \(error.localizedDescription)")
@@ -218,7 +218,7 @@ public enum LongRunCLI {
         printOut("| Run ID | Name | Status | Steps | Seq | Saved At |")
         printOut("|---|---|---|---|---|---|")
         for r in runs {
-            printOut("| `\(r.runId.uuidString.prefix(8))...` | \(r.spec.name) | \(r.status.badge) | \(r.completedStepIds.count)/\(r.spec.steps.count) | `\(r.sequenceNumber)` | `\(r.savedAt)` |")
+            printOut("| `\(r.runId.uuidString.prefix(8))...` | \(r.spec.name) | \(r.statusDescription) | \(r.completedStepIds.count)/\(r.spec.steps.count) | `\(r.sequenceNumber)` | `\(r.savedAt)` |")
         }
         return 0
     }
@@ -268,7 +268,7 @@ public enum LongRunCLI {
         let recovered = await LongRunCoordinator.shared.recoverInterruptedRuns()
         printOut("Discovered and recovered \(recovered.count) crashed/unclosed run(s).")
         for r in recovered {
-            printOut("- Recovered run: \(r.runId.uuidString) (\(r.spec.name)) -> \(r.status.badge)")
+            printOut("- Recovered run: \(r.runId.uuidString) (\(r.spec.name)) -> \(r.statusDescription)")
         }
         return 0
     }
