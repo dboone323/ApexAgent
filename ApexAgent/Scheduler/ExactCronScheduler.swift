@@ -179,7 +179,8 @@ public actor ExactCronScheduler {
         guard revisions[id] == revision else { return firedAt }
         job.lastRunDate = firedAt
         job.runCount += 1
-        job.nextRunDate = job.schedule.nextDate(after: firedAt)
+        let nextDate = job.schedule.nextDate(after: firedAt)
+        if !Task.isCancelled { job.nextRunDate = nextDate }
         jobs[id] = job
         return firedAt
     }
@@ -190,6 +191,7 @@ public actor ExactCronScheduler {
         var executedCount = 0
         // Re-read each registration after every suspension, including other jobs.
         for (id, revision) in revisions {
+            guard !Task.isCancelled else { break }
             guard revisions[id] == revision, var job = jobs[id], job.isEnabled,
                   let action = actions[id] else { continue }
             let occurrence: Date
@@ -202,11 +204,14 @@ public actor ExactCronScheduler {
             }
             let minute = Int(floor(occurrence.timeIntervalSince1970 / 60))
             guard lastFiredMinute[id].map({ $0 < minute }) ?? true else { continue }
+            let nextDate = job.schedule.nextDate(after: targetDate)
+            // Cancellation is not evidence that this schedule has no next occurrence.
+            guard !Task.isCancelled else { break }
             lastFiredMinute[id] = minute
             executedCount += 1
             job.lastRunDate = targetDate
             job.runCount += 1
-            job.nextRunDate = job.schedule.nextDate(after: targetDate)
+            job.nextRunDate = nextDate
             jobs[id] = job
 
             var failure: String?
