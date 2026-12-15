@@ -22,6 +22,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           lfs: true
+          fetch-depth: 0
 
       - name: Install Git LFS
         # shared-kit is an LFS-backed repo; the dependency fetch fails without it.
@@ -40,7 +41,11 @@ jobs:
       - name: Pre-Push Hygiene & Security Gate
         run: make hygiene
 
-      - name: Diff-Scoped Swift Syntax & Lint Gate
+      - name: Diff-Scoped Swift Lint Gate
+        env:
+          LINT_EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: make lint
 
       - name: Build (release) & Verify ApexFlow Catalog
