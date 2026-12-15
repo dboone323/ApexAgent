@@ -125,7 +125,10 @@ public actor LongRunCoordinator {
         guard var ckpt = await store.loadLatestCheckpoint(runId: runId) else {
             throw LongRunCoordinatorError.runNotFound(runId)
         }
-        guard ckpt.status.isResumable else {
+        guard !ckpt.requiresReconciliation else {
+            throw LongRunCoordinatorError.runNotResumable(runId, currentStatusBadge: ckpt.statusDescription)
+        }
+        guard ckpt.isResumable else {
             throw LongRunCoordinatorError.runNotResumable(runId, currentStatusBadge: ckpt.status.badge)
         }
 
@@ -157,8 +160,13 @@ public actor LongRunCoordinator {
             ckpt.sequenceNumber += 1
             ckpt.savedAt = Date()
             ckpt.logs.append(LongRunLogEntry(message: "Recovered unclosed run from crash/sleep", level: "WARN"))
-            try? await store.save(checkpoint: ckpt)
-            recovered.append(ckpt)
+            do {
+                try await store.save(checkpoint: ckpt)
+                recovered.append(ckpt)
+            } catch {
+                // Keep the last durable evidence. Never report an unsaved recovery.
+                continue
+            }
         }
 
         return recovered
@@ -240,11 +248,6 @@ public actor LongRunCoordinator {
                 checkpoint.stepRecords.append(stepRecord)
             }
 
-            stepRecord.status = .running
-            stepRecord.startedAt = stepRecord.startedAt ?? Date()
-            updateStepRecord(stepRecord, in: &checkpoint)
-            try await store.save(checkpoint: checkpoint)
-
             // Retry loop
             var stepSuccess = false
             while !stepSuccess {
@@ -263,13 +266,28 @@ public actor LongRunCoordinator {
                     return checkpoint
                 }
 
+                // Publish each attempt before dispatch, including retries. A running step
+                // without a durable outcome must be reconciled before any replay.
+                stepRecord.status = .running
+                stepRecord.startedAt = stepRecord.startedAt ?? Date()
+                updateStepRecord(stepRecord, in: &checkpoint)
+                checkpoint.sequenceNumber += 1
+                checkpoint.savedAt = Date()
+                try await store.save(checkpoint: checkpoint)
+
+                let outcome: Result<LongRunStepExecutor.StepResult, Error>
                 do {
-                    let result = try await executor.execute(
+                    outcome = .success(try await executor.execute(
                         step: step,
                         currentAttempt: stepRecord.attempts,
                         sharedState: checkpoint.sharedState
-                    )
+                    ))
+                } catch {
+                    outcome = .failure(error)
+                }
 
+                switch outcome {
+                case .success(let result):
                     // Step succeeded
                     stepSuccess = true
                     stepRecord.status = .completed
@@ -301,7 +319,7 @@ public actor LongRunCoordinator {
                     checkpoint.logs.append(LongRunLogEntry(stepId: step.id, message: "Completed step '\(step.title)'", level: "INFO"))
                     try await store.save(checkpoint: checkpoint)
 
-                } catch {
+                case .failure(let error):
                     stepRecord.error = error.localizedDescription
 
                     if stepRecord.attempts <= retryPolicy.maxRetries {

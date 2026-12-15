@@ -198,14 +198,32 @@ public actor LongRunCheckpointStore {
         runDirectory(for: runId).appendingPathComponent("checkpoints", isDirectory: true)
     }
 
-    /// Persists a checkpoint atomically to disk.
     public func save(checkpoint: LongRunCheckpoint) throws {
+        do {
+            try publish(checkpoint)
+        } catch {
+            throw LongRunCoordinatorError.checkpointSaveFailed(
+                "Run \(checkpoint.runId), sequence \(checkpoint.sequenceNumber). Reconcile before retrying. \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private func publish(_ checkpoint: LongRunCheckpoint) throws {
         let runDir = runDirectory(for: checkpoint.runId)
         let histDir = historyDirectory(for: checkpoint.runId)
         let fm = FileManager.default
 
         if !fm.fileExists(atPath: histDir.path) {
             try fm.createDirectory(at: histDir, withIntermediateDirectories: true)
+        }
+
+        let latestFile = latestCheckpointURL(for: checkpoint.runId)
+        if fm.fileExists(atPath: latestFile.path) {
+            guard let previous = loadLatestCheckpoint(runId: checkpoint.runId),
+                  previous.runId == checkpoint.runId,
+                  previous.sequenceNumber < checkpoint.sequenceNumber else {
+                throw CocoaError(.fileWriteFileExists)
+            }
         }
 
         // 1. Ensure spec is written
@@ -218,13 +236,14 @@ public actor LongRunCheckpointStore {
         // 2. Encode checkpoint
         let data = try encoder.encode(checkpoint)
 
-        // 3. Save latest checkpoint atomically
-        let latestFile = latestCheckpointURL(for: checkpoint.runId)
+        // Publish complete history without replacing an occupied slot. If the
+        // latest pointer fails, preserve the snapshot for reconciliation.
+        let snapshot = histDir.appendingPathComponent(String(format: "%06lld.json", Int64(checkpoint.sequenceNumber)))
+        let staging = histDir.appendingPathComponent(UUID().uuidString + ".tmp")
+        defer { try? fm.removeItem(at: staging) }
+        try data.write(to: staging, options: .withoutOverwriting)
+        try fm.linkItem(at: staging, to: snapshot)
         try data.write(to: latestFile, options: .atomic)
-
-        // 4. Save sequenced historical snapshot
-        let seqFile = histDir.appendingPathComponent(String(format: "%06d.json", checkpoint.sequenceNumber))
-        try data.write(to: seqFile, options: .atomic)
 
         // 5. If terminal, write Markdown receipt
         if checkpoint.status.isTerminal {
@@ -249,7 +268,7 @@ public actor LongRunCheckpointStore {
     /// Loads a specific sequence checkpoint.
     public func loadCheckpointSequence(runId: UUID, sequence: Int) -> LongRunCheckpoint? {
         let histDir = historyDirectory(for: runId)
-        let file = histDir.appendingPathComponent(String(format: "%06d.json", sequence))
+        let file = histDir.appendingPathComponent(String(format: "%06lld.json", Int64(sequence)))
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         do {
             let data = try Data(contentsOf: file)

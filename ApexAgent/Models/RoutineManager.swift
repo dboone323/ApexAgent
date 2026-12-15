@@ -39,7 +39,13 @@ final class RoutineManager: Observable {
 
     private let runsFileURL: URL
 
-    init(runsFileURL: URL? = nil) {
+    private let scheduler: ExactCronScheduler
+    private let ticker: TickerScheduler
+    private let heartbeatID = "RoutineManager.heartbeat." + UUID().uuidString
+
+    init(runsFileURL: URL? = nil, scheduler: ExactCronScheduler = .shared, ticker: TickerScheduler = .shared) {
+        self.scheduler = scheduler
+        self.ticker = ticker
         self.runsFileURL = runsFileURL ?? Self.defaultRunsFileURL
         loadRuns()
     }
@@ -94,18 +100,36 @@ final class RoutineManager: Observable {
 
     // MARK: - Timer scheduler for time-interval and cron routines
 
-    /// The backing timer used by `startScheduledRoutines` / `stopScheduledRoutines`.
-    private var cronHeartbeatTimer: Timer?
-    private var scheduledRoutines: [Routine] = []
-    private var lastRunTimes: [String: Date] = [:]
+    private struct Registration: Equatable, Sendable {
+        let id: UUID
+        let name: String
+        let prompt: String
+        let trigger: RoutineTrigger
+        let expression: String?
+        let minutes: Int
+        let updated: Date
+
+        init?(_ routine: Routine) {
+            guard routine.enabled, let identity = routine.scheduleID,
+                  routine.trigger == .timeInterval || routine.trigger == .cron else { return nil }
+            id = identity
+            name = routine.name
+            prompt = routine.descriptionText
+            trigger = routine.trigger
+            expression = routine.cronExpression
+            minutes = routine.scheduledMinutes
+            updated = routine.updatedAt
+        }
+    }
+
+    private var active = false
+    private var registrations: [UUID: Registration] = [:]
+    private(set) var registrationTask: Task<Void, Never>?
 
     // MARK: - Load / Persist / Toggle / Delete
 
     func reset() {
-        cronHeartbeatTimer?.invalidate()
-        cronHeartbeatTimer = nil
-        scheduledRoutines.removeAll()
-        lastRunTimes.removeAll()
+        stopScheduledRoutines()
         routines.removeAll()
         modelContext = nil
         botManager = nil
@@ -121,6 +145,7 @@ final class RoutineManager: Observable {
         )
         do {
             routines = try context.fetch(descriptor)
+            if active { reconcileSchedules() }
         } catch {
             AppLog.error(.routine, "⚠️ Failed to load routines: \(error.localizedDescription)")
             routines = []
@@ -129,8 +154,23 @@ final class RoutineManager: Observable {
 
     func save(_ routine: Routine) {
         guard let context = modelContext else { return }
-        context.insert(routine)
-        try? context.save()
+        if routine.modelContext == nil {
+            // A unique-name SwiftData upsert replaces the definition, not its identity.
+            // Cached models can be invalid after a context reset.
+            let name = routine.name
+            var query = FetchDescriptor<Routine>(predicate: #Predicate { $0.name == name })
+            query.fetchLimit = 1
+            do {
+                if let existing = try context.fetch(query).first {
+                    routine.scheduleID = existing.scheduleID ?? UUID()
+                }
+            } catch {
+                AppLog.error(.routine, "Failed to resolve schedule identity: \(error.localizedDescription)")
+                return
+            }
+            context.insert(routine)
+        }
+        guard persist(context) else { return }
         SpotlightIndexer.indexRoutine(
             id: routine.stableUUID.uuidString,
             name: routine.name,
@@ -144,16 +184,27 @@ final class RoutineManager: Observable {
         guard let context = modelContext else { return }
         let routineId = routine.stableUUID.uuidString
         context.delete(routine)
-        try? context.save()
+        guard persist(context) else { return }
         SpotlightIndexer.removeRoutine(id: routineId)
         loadRoutines()
     }
 
     func toggle(_ routine: Routine) {
+        guard let context = modelContext else { return }
         routine.enabled.toggle()
         routine.updatedAt = Date()
-        try? modelContext?.save()
+        guard persist(context) else { return }
         loadRoutines()
+    }
+
+    private func persist(_ context: ModelContext) -> Bool {
+        do {
+            try context.save()
+            return true
+        } catch {
+            AppLog.error(.routine, "Routine save failed: \(error)")
+            return false
+        }
     }
 
     // MARK: - Execution
@@ -166,11 +217,11 @@ final class RoutineManager: Observable {
     ///
     /// - Parameter routine: the routine to run.
     /// - Returns: the assistant's response text, or `nil` if execution failed.
-    func execute(_ routine: Routine, origin: RoutineRunOrigin? = nil) async -> String? {
+    func execute(_ routine: Routine, origin: RoutineRunOrigin? = nil, scheduledID: UUID? = nil) async -> String? {
         guard let botManager = botManager else {
             AppLog.error(.routine, "⚠️ No BotManager — cannot execute routine '\(routine.name)'")
             let failedRun = RoutineRun(
-                routineId: routine.stableUUID,
+                routineId: scheduledID ?? routine.stableUUID,
                 routineName: routine.name,
                 prompt: routine.descriptionText,
                 trigger: routine.trigger,
@@ -205,7 +256,7 @@ final class RoutineManager: Observable {
 
         guard !prompt.isEmpty else {
             let failedRun = RoutineRun(
-                routineId: routine.stableUUID,
+                routineId: scheduledID ?? routine.stableUUID,
                 routineName: routine.name,
                 prompt: "",
                 botId: targetBot.id,
@@ -222,7 +273,7 @@ final class RoutineManager: Observable {
         }
 
         let run = RoutineRun(
-            routineId: routine.stableUUID,
+            routineId: scheduledID ?? routine.stableUUID,
             routineName: routine.name,
             prompt: prompt,
             botId: targetBot.id,
@@ -274,87 +325,119 @@ final class RoutineManager: Observable {
 
     // MARK: - Scheduled execution
 
-    /// Starts the Timer-based scheduler for all enabled time-interval and cron routines.
     func startScheduledRoutines() {
-        scheduledRoutines = routines.filter { $0.enabled && ($0.trigger == .timeInterval || $0.trigger == .cron) }
-        guard !scheduledRoutines.isEmpty else { return }
-        
-        let now = Date()
-        for routine in scheduledRoutines {
-            if lastRunTimes[routine.name] == nil {
-                lastRunTimes[routine.name] = now
-            }
-        }
-
-        // Exact cron scheduling (Issue #76)
-        for routine in scheduledRoutines where routine.trigger == .cron {
-            guard let cronExpr = routine.cronExpression else { continue }
-            let routineName = routine.name
-            let routineUUID = routine.stableUUID
-            Task {
-                try? await ExactCronScheduler.shared.register(
-                    id: routineUUID,
-                    name: routineName,
-                    expression: cronExpr
-                ) {
-                    await RoutineManager.shared.executeCronRoutine(named: routineName)
-                }
-            }
-        }
-        Task {
-            await ExactCronScheduler.shared.start()
-        }
-        
-        TickerScheduler.shared.register(
-            id: "RoutineManager.heartbeat",
-            policy: PollPolicy(baseInterval: 60.0, minInterval: 60.0, maxInterval: 120.0)
+        active = true
+        reconcileSchedules()
+        ticker.register(
+            id: heartbeatID,
+            policy: PollPolicy(baseInterval: 60, minInterval: 60, maxInterval: 120)
         ) { [weak self] in
-            Task { @MainActor in
-                self?.evaluateHeartbeat()
-            }
+            Task { @MainActor in await self?.evaluateHeartbeat() }
             return true
         }
-        TickerScheduler.shared.start(checkIntervalSeconds: 5.0)
+        ticker.start(checkIntervalSeconds: 5)
     }
 
     func stopScheduledRoutines() {
-        TickerScheduler.shared.unregister(id: "RoutineManager.heartbeat")
-        cronHeartbeatTimer?.invalidate()
-        cronHeartbeatTimer = nil
-        Task {
-            for routine in scheduledRoutines where routine.trigger == .cron {
-                await ExactCronScheduler.shared.unregister(id: routine.stableUUID)
-            }
-        }
-        scheduledRoutines = []
+        active = false
+        ticker.unregister(id: heartbeatID)
+        reconcileSchedules()
     }
 
+    private func reconcileSchedules() {
+        if active, let context = modelContext {
+            let legacy = routines.filter { $0.scheduleID == nil }
+            if !legacy.isEmpty {
+                for routine in legacy { routine.scheduleID = UUID() }
+                guard persist(context) else {
+                    for routine in legacy { routine.scheduleID = nil }
+                    return
+                }
+            }
+        }
+        let previous = registrations
+        var desired: [UUID: Registration] = [:]
+        if active {
+            for registration in routines.compactMap(Registration.init) {
+                desired[registration.id] = registration
+            }
+        }
+        registrations = desired
+        let removed = previous.values.filter { $0.trigger == .cron && desired[$0.id] != $0 }
+        let added = desired.values.filter { $0.trigger == .cron && previous[$0.id] != $0 }
+        guard !removed.isEmpty || !added.isEmpty else { return }
+        // Serialize snapshots so a late unregister cannot remove a newer definition.
+        let predecessor = registrationTask
+        registrationTask = Task { [weak self, scheduler] in
+            await predecessor?.value
+            for old in removed { await scheduler.unregister(id: old.id) }
+            for entry in added {
+                guard self?.registrations[entry.id] == entry, let expression = entry.expression else { continue }
+                do {
+                    try await scheduler.registerOccurrence(id: entry.id, name: entry.name, expression: expression) { [weak self] date in
+                        await self?.fire(entry, at: date)
+                    }
+                } catch {
+                    AppLog.error(.routine, "Cron registration failed: \(error)")
+                }
+            }
+            if !added.isEmpty { await scheduler.start() }
+        }
+    }
+
+    // Keep the legacy explicit entry point, but never choose an ambiguous namesake.
     func executeCronRoutine(named name: String) async {
-        guard let routine = routines.first(where: { $0.name == name && $0.enabled }) else { return }
-        lastRunTimes[routine.name] = Date()
-        _ = await execute(routine, origin: .cron)
+        let matches = routines.filter { $0.name == name && $0.enabled && $0.trigger == .cron }
+        guard matches.count == 1, let routine = matches.first else { return }
+        if let id = routine.scheduleID, let entry = registrations[id] {
+            await fire(entry, at: Date())
+        } else if routine.cronExpression == nil {
+            _ = await execute(routine, origin: .cron)
+        }
     }
 
-    private func evaluateHeartbeat() {
-        let now = Date()
-        for routine in scheduledRoutines where routine.enabled {
-            if routine.trigger == .timeInterval {
-                guard routine.scheduledMinutes > 0 else { continue }
-                let interval = TimeInterval(routine.scheduledMinutes * 60)
-                let lastRun = lastRunTimes[routine.name] ?? Date.distantPast
-                if now.timeIntervalSince(lastRun) >= interval {
-                    lastRunTimes[routine.name] = now
-                    Task { _ = await self.execute(routine, origin: .interval) }
-                }
-            } else if routine.trigger == .cron {
-                guard let cronExpr = routine.cronExpression,
-                      let schedule = try? CronSchedule(expression: cronExpr) else { continue }
-                if schedule.matches(date: now) {
-                    lastRunTimes[routine.name] = now
-                    Task { _ = await self.execute(routine, origin: .cron) }
-                }
-            }
+    func evaluateHeartbeat(at now: Date = Date()) async {
+        // Cron has a single timer owner. Intervals use their definition's stable
+        // time grid so delayed heartbeats and restarts identify the same slot.
+        for entry in registrations.values where entry.trigger == .timeInterval && entry.minutes > 0 {
+            let interval = Double(entry.minutes) * 60
+            let elapsed = floor(now.timeIntervalSince(entry.updated) / interval)
+            guard elapsed >= 1 else { continue }
+            await fire(entry, at: entry.updated.addingTimeInterval(elapsed * interval))
         }
+    }
+
+    private func fire(_ entry: Registration, at occurrence: Date) async {
+        guard active, registrations[entry.id] == entry,
+              let routine = routines.first(where: { $0.scheduleID == entry.id }),
+              Registration(routine) == entry else { return }
+        do {
+            guard try claim(entry.id, at: occurrence) else { return }
+        } catch {
+            AppLog.error(.routine, "Scheduled occurrence could not be persisted: \(error)")
+            return
+        }
+        _ = await execute(routine, origin: entry.trigger == .cron ? .cron : .interval, scheduledID: entry.id)
+    }
+
+    // One high-water mark per routine, independent of bounded/clearable run history.
+    // Lock a separate inode so an atomic replacement never drops the advisory lock.
+    private func claim(_ id: UUID, at date: Date) throws -> Bool {
+        let directory = runsFileURL.appendingPathExtension("occurrences")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent(id.uuidString)
+        let fd = open(path.appendingPathExtension("lock").path, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        let minute = Int64(floor(date.timeIntervalSince1970 / 60))
+        do {
+            let last = try JSONDecoder().decode(Int64.self, from: Data(contentsOf: path))
+            if minute <= last { return false }
+        } catch CocoaError.fileReadNoSuchFile {
+            // First occurrence for this persisted ID.
+        }
+        try JSONEncoder().encode(minute).write(to: path, options: .atomic)
+        return true
     }
 
     // MARK: - Outcome-reactive dispatch
