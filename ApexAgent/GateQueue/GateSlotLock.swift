@@ -61,12 +61,11 @@ public final class GateSlotLock: Sendable {
               let content = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
             return nil
         }
-        let parts = content.components(separatedBy: " ")
-        guard parts.count >= 2 else {
-            return (content, Date.distantPast)
+        guard let separator = content.lastIndex(of: " "), separator != content.startIndex else {
+            return nil
         }
-        let owner = parts[0]
-        let dateString = parts[1]
+        let owner = String(content[..<separator])
+        let dateString = String(content[content.index(after: separator)...])
 
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -77,7 +76,22 @@ public final class GateSlotLock: Sendable {
         if let date = formatter.date(from: dateString) {
             return (owner, date)
         }
-        return (owner, Date.distantPast)
+        return nil
+    }
+
+    /// Finish a newly created reservation. Never admit a command without metadata.
+    func recordOwner(_ owner: String) throws {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        let nowString = formatter.string(from: Date())
+        let ownerContent = "\(owner) \(nowString)\n"
+        do {
+            try Data(ownerContent.utf8).write(to: ownerFileURL, options: .atomic)
+        } catch {
+            // Only undo our own empty reservation, never remove another owner's files.
+            _ = rmdir(lockDirectoryURL.path)
+            throw GateLockError.cannotCreateLockDirectory("Owner metadata: " + error.localizedDescription)
+        }
     }
 
     /// Attempts to acquire the gate slot lock atomically.
@@ -103,12 +117,7 @@ public final class GateSlotLock: Sendable {
             // Atomic mkdir call using POSIX mkdir
             let result = mkdir(lockPath, 0o755)
             if result == 0 {
-                // Successfully created lock directory! Write owner file.
-                let formatter = ISO8601DateFormatter()
-                formatter.formatOptions = [.withInternetDateTime]
-                let nowString = formatter.string(from: Date())
-                let ownerContent = "\(owner) \(nowString)\n"
-                try? ownerContent.data(using: .utf8)?.write(to: ownerFileURL, options: .atomic)
+                try recordOwner(owner)
                 return
             }
 
@@ -131,7 +140,8 @@ public final class GateSlotLock: Sendable {
                 }
 
                 // Wait before retrying (wait-instead-of-stop)
-                let sleepDuration = UInt64(pollInterval * 1_000_000_000)
+                let remaining = maxWaitTime.map { max(0, $0 - Date().timeIntervalSince(startTime)) }
+                let sleepDuration = UInt64(min(pollInterval, remaining ?? pollInterval) * 1_000_000_000)
                 try await Task.sleep(nanoseconds: sleepDuration)
             } else {
                 let errorMsg = String(cString: strerror(err))
