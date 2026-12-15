@@ -364,3 +364,93 @@ struct GateQueueWorkerTests {
         #expect(logContent.contains(literalArg))
     }
 }
+
+extension GateQueueWorkerTests {
+    @Test("Same-name jobs keep separate evidence and a repeated ID cannot overwrite the log")
+    func uniqueReceipts() async throws {
+        let project = try createTempDirectory(prefix: "receipt")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let lock = GateSlotLock(lockDirectoryURL: project.appendingPathComponent("slot"))
+        let worker = GateQueueWorker(registeredProjects: [project], lock: lock)
+        let submitted = Date(timeIntervalSince1970: 1_700_000_000)
+        for id in ["first", "second"] {
+            let spec = GateJobSpec(id: id, jobName: "same name", targetProject: project.path,
+                                   gateCommand: ["/bin/echo", id], submittedAt: submitted)
+            try spec.submit()
+        }
+        let reports = try await worker.drainQueue(lockWaitTimeout: 2)
+        try #require(reports.count == 2)
+        for report in reports {
+            let id = report.jobSpec.id
+            for url in [report.logFileURL, report.sentinelFileURL, report.reportFileURL] {
+                #expect(url.lastPathComponent.contains(id))
+            }
+            let log = try String(contentsOf: report.logFileURL, encoding: .utf8)
+            #expect(log == id + "\n")
+            let markdown = try String(contentsOf: report.reportFileURL, encoding: .utf8)
+            #expect(markdown.contains("Job ID:** `\(id)`"))
+        }
+        let prior = reports[0]
+        try GateJobSpec(id: prior.jobSpec.id, jobName: "different", targetProject: project.path,
+                        gateCommand: ["/bin/echo", "replacement"]).submit()
+        do {
+            _ = try await worker.processNextPendingJob(lockWaitTimeout: 2)
+            Issue.record("Duplicate job ID was accepted")
+        } catch let error as GateEvidenceError {
+            #expect(error.stage == "reserve")
+            #expect(error.processExitCode == nil)
+        }
+        let original = try String(contentsOf: prior.logFileURL, encoding: .utf8)
+        #expect(original == prior.jobSpec.id + "\n")
+        #expect(!lock.isLocked)
+    }
+
+    @Test("Incomplete evidence keeps the claim and the actual process status")
+    func evidenceFailures() async throws {
+        let cases: [(String, String, Int32)] = [
+            ("log", "printf '\\377'", 0),
+            ("log", "echo lost; unlink gate-receipt.log", 0),
+            ("log", "echo first; mv gate-receipt.log original; echo other > gate-receipt.log", 0),
+            ("claim", "echo ok; cp ../other-spec job-receipt.in-progress.json", 0),
+            ("report", "echo ok; echo preserved > gate-receipt-report.md", 0),
+            ("sentinel", "echo failed; echo preserved > gate-receipt.log.done; exit 7", 7),
+            ("completion", "echo ok; echo preserved > job-receipt.completed.json", 0)
+        ]
+        for (stage, script, status) in cases {
+            let project = try createTempDirectory(prefix: "partial")
+            defer { try? FileManager.default.removeItem(at: project) }
+            let lock = GateSlotLock(lockDirectoryURL: project.appendingPathComponent("slot"))
+            let worker = GateQueueWorker(registeredProjects: [project], lock: lock)
+            let spec = GateJobSpec(id: "receipt", jobName: "job", targetProject: project.path,
+                                   gateCommand: ["/bin/sh", "-ec", "cd runs/gate-queue; " + script])
+            let queue = try spec.submit().deletingLastPathComponent()
+            let other = GateJobSpec(jobName: "other", targetProject: project.path, gateCommand: ["/bin/date"])
+            try other.toJSONData().write(to: queue.deletingLastPathComponent().appendingPathComponent("other-spec"))
+            do {
+                _ = try await worker.processNextPendingJob(lockWaitTimeout: 2)
+                Issue.record("Accepted incomplete evidence at \(stage)")
+            } catch let error as GateEvidenceError {
+                #expect(error.jobID == spec.id)
+                #expect(error.stage == stage)
+                #expect(error.processExitCode == status)
+            }
+            #expect(!lock.isLocked)
+            let claim = queue.appendingPathComponent("job-receipt.in-progress.json")
+            #expect(FileManager.default.fileExists(atPath: claim.path))
+            let completed = queue.appendingPathComponent("job-receipt.completed.json")
+            if stage != "completion" {
+                #expect(!FileManager.default.fileExists(atPath: completed.path))
+            }
+            if stage != "sentinel" {
+                let sentinel = queue.appendingPathComponent("gate-receipt.log.done")
+                #expect(!FileManager.default.fileExists(atPath: sentinel.path))
+            }
+            let occupied = ["report": "gate-receipt-report.md", "sentinel": "gate-receipt.log.done",
+                            "completion": "job-receipt.completed.json"]
+            if let name = occupied[stage] {
+                let contents = try String(contentsOf: queue.appendingPathComponent(name), encoding: .utf8)
+                #expect(contents == "preserved\n")
+            }
+        }
+    }
+}
