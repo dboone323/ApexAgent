@@ -1,0 +1,2 @@
+# pattern|scope|reason|ref|required
+com\.apple\.linkd\.autoShortcut|runtime test log|LinkD autoShortcut XPC service is not available to the test host; this is an OS service-connection log emitted while the app registers App Intents, not an implementation diagnostic. Re-check if the service becomes available.|#219|0
