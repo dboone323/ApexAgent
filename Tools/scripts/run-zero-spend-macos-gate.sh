@@ -88,6 +88,7 @@ clean=(/usr/bin/env -i HOME="$HOME" USER="$(id -un)" TMPDIR="${TMPDIR:-/tmp}" PA
 "${inputs[@]}" profile "$out/runtime.sb" "$HOME"
 [[ "$mode" == full ]] || { echo 'Real cache, roster, lock and sandbox preflight passed; no tests ran.'; exit 0; }
 
+"$py" -B Tools/scripts/coverage_receipt.py begin "$out/ApexAgent-UnitTests.xcresult" "$out/expected-roster.json"
 destination=platform=macOS,arch=arm64
 build() {
     local plan="$1" tag="$2"
@@ -164,6 +165,8 @@ merged="$out/ApexAgent-UnitTests.xcresult"
 "$xr" get test-results summary --path "$merged" >"$out/unit-summary.json"
 "${inputs[@]}" summary unit "$out/unit-summary.json" "$out/unit-build.json"
 ./Tools/scripts/xcresult-report.sh "$merged" --strict
+check_tree
+"$py" -B Tools/scripts/coverage_receipt.py finish "$merged"
 
 if /usr/bin/pgrep -x ApexAgent; then echo 'Refusing UI test alongside the owner application.'; exit 75; fi
 build "$ui" ui
