@@ -93,6 +93,135 @@ final class OpenDotsTests: XCTestCase {
 
     // MARK: - Space Page Proposal Lifecycle (Approve, Deny, Change)
 
+    private func pendingReview(in container: ModelContainer? = nil) throws -> (SpaceManager, SpaceModel, SpacePage, SpacePageProposal) {
+        let context = ModelContext(try container ?? makeInMemoryContainer())
+        let orchestrator = AgentOrchestrator()
+        let bots = BotManager(orchestrator: orchestrator, computer: Computer())
+        let manager = SpaceManager(orchestrator: orchestrator, botManager: bots)
+        manager.modelContext = context
+        let space = SpaceModel(name: "Review")
+        context.insert(space)
+        manager.spaces = [space]
+        manager.activeSpaceId = space.id
+        let page = manager.createPage(in: space, title: "Plan", markdownBody: "base")
+        let proposal = SpacePageProposal(
+            pageId: page.id, pageTitle: page.title, summary: "Update",
+            originalContent: page.markdownBody, proposedContent: "draft"
+        )
+        proposal.space = space
+        context.insert(proposal)
+        try context.save()
+        return (manager, space, page, proposal)
+    }
+
+    func testProposalReadOnlyFailureAndDiskReopen() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let url = folder.appendingPathComponent("review.store")
+        func openStore(writable: Bool) throws -> ModelContainer {
+            let config = ModelConfiguration(schema: schema, url: url, allowsSave: writable)
+            return try ModelContainer(for: schema, configurations: [config])
+        }
+
+        _ = try pendingReview(in: openStore(writable: true))
+        for writable in [false, true] {
+            let context = ModelContext(try openStore(writable: writable))
+            let manager = SpaceManager()
+            manager.modelContext = context
+            manager.spaces = try context.fetch(FetchDescriptor<SpaceModel>())
+            let proposal = try XCTUnwrap(context.fetch(FetchDescriptor<SpacePageProposal>()).first)
+            XCTAssertEqual(proposal.state, .pending)
+            XCTAssertEqual(try context.fetch(FetchDescriptor<SpacePage>()).first?.markdownBody, "base")
+            XCTAssertEqual(manager.approveProposal(proposal), writable ? .applied : .saveFailed)
+            if !writable {
+                XCTAssertNil(proposal.reviewedAt)
+                XCTAssertFalse(context.hasChanges)
+            }
+        }
+        let reopened = ModelContext(try openStore(writable: false))
+        XCTAssertEqual(try reopened.fetch(FetchDescriptor<SpacePage>()).first?.markdownBody, "draft")
+        XCTAssertEqual(try reopened.fetch(FetchDescriptor<SpacePageProposal>()).first?.state, .approved)
+    }
+
+    func testProposalPreservesInterveningEdit() throws {
+        let (manager, _, page, proposal) = try pendingReview()
+        manager.updatePage(page, markdownBody: "human")
+        let count = SpaceProposalBatchReviewer.approveAll(proposals: [proposal], spaceManager: manager)
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(proposal.state, .pending)
+        let context = ModelContext(try XCTUnwrap(manager.modelContext).container)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<SpacePage>()).first?.markdownBody, "human")
+    }
+
+    func testModifiedProposalCannotResurrectPage() throws {
+        let (manager, space, page, proposal) = try pendingReview()
+        manager.deletePage(page, from: space)
+        manager.modifyAndApproveProposal(proposal, modifiedContent: "changed")
+        XCTAssertEqual(proposal.state, .pending)
+        XCTAssertEqual(proposal.proposedContent, "draft")
+        let context = ModelContext(try XCTUnwrap(manager.modelContext).container)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<SpacePage>()), 0)
+    }
+
+    func testProposalRequiresItsOwnSpaceAndStore() throws {
+        let (manager, space, page, proposal) = try pendingReview()
+        let context = try XCTUnwrap(manager.modelContext)
+        manager.modelContext = nil
+        XCTAssertEqual(manager.approveProposal(proposal), .saveFailed)
+        manager.modelContext = context
+        let other = SpaceModel(name: "Unrelated")
+        context.insert(other)
+        manager.spaces.append(other)
+        manager.activeSpaceId = other.id
+        XCTAssertEqual(manager.approveProposal(proposal), .wrongSpace)
+        manager.activeSpaceId = space.id
+        proposal.space = nil
+        XCTAssertEqual(manager.approveProposal(proposal), .wrongSpace)
+        XCTAssertEqual(page.markdownBody, "base")
+        XCTAssertNil(proposal.reviewedAt)
+    }
+
+    func testProposalChecksPersistedRevisionAcrossContexts() throws {
+        let (manager, _, _, proposal) = try pendingReview()
+        let container = try XCTUnwrap(manager.modelContext).container
+        let writer = ModelContext(container)
+        let page = try XCTUnwrap(writer.fetch(FetchDescriptor<SpacePage>()).first)
+        page.markdownBody = "newer"
+        page.updatedAt = proposal.createdAt.addingTimeInterval(10)
+        try writer.save()
+        XCTAssertEqual(manager.approveProposal(proposal), .changed)
+        XCTAssertEqual(proposal.state, .pending)
+        let reader = ModelContext(container)
+        XCTAssertEqual(try reader.fetch(FetchDescriptor<SpacePage>()).first?.markdownBody, "newer")
+    }
+
+    func testProposalRejectsRevertedContentsAndUnknownState() throws {
+        let (manager, _, page, proposal) = try pendingReview()
+        proposal.stateRaw = "unknown"
+        XCTAssertEqual(manager.approveProposal(proposal), .alreadyReviewed)
+        proposal.state = .pending
+        page.updatedAt = proposal.createdAt.addingTimeInterval(10)
+        try manager.modelContext?.save()
+        XCTAssertEqual(manager.approveProposal(proposal), .changed)
+        XCTAssertEqual(page.markdownBody, "base")
+    }
+
+    func testProposalAppliesOnceAndReopens() throws {
+        let (manager, _, _, proposal) = try pendingReview()
+        XCTAssertEqual(manager.modifyAndApproveProposal(proposal, modifiedContent: "final"), .applied)
+        XCTAssertEqual(manager.approveProposal(proposal), .alreadyReviewed)
+        XCTAssertEqual(manager.modifyAndApproveProposal(proposal, modifiedContent: "second"), .alreadyReviewed)
+        let reader = ModelContext(try XCTUnwrap(manager.modelContext).container)
+        let review = try XCTUnwrap(reader.fetch(FetchDescriptor<SpacePageProposal>()).first)
+        XCTAssertEqual(review.state, .modified)
+        XCTAssertNotNil(review.reviewedAt)
+        XCTAssertEqual(review.proposedContent, "final")
+        XCTAssertEqual(try reader.fetch(FetchDescriptor<SpacePage>()).first?.markdownBody, "final")
+    }
+
     func testSpacePageProposalApprovalLifecycle() throws {
         let container = try makeInMemoryContainer()
         let context = ModelContext(container)
@@ -303,6 +432,15 @@ final class OpenDotsTests: XCTestCase {
         let diffResult = try await diffTool.call(arguments: diffArgs)
         XCTAssertTrue(diffResult.contains("Staged diff proposal"))
         XCTAssertEqual(space.pendingProposals.count, 2)
+
+        let newArgs = SpaceWritePageTool.Arguments(pageTitleOrId: "New", content: "Reviewed", summary: "Create")
+        let newResult = try await writeTool.call(arguments: newArgs)
+        XCTAssertTrue(newResult.contains("Staged proposal"))
+        let newProposal = try XCTUnwrap(space.pendingProposals.first { $0.pageTitle == "New" })
+        XCTAssertEqual(spaceManager.approveProposal(newProposal), .applied)
+        let reader = ModelContext(container)
+        let pages = try reader.fetch(FetchDescriptor<SpacePage>()).filter { $0.title == "New" }
+        XCTAssertEqual(pages.map(\.markdownBody), ["Reviewed"])
     }
 
     // MARK: - Model Registry: Gemini 3.8/3.1 & GitHub Copilot

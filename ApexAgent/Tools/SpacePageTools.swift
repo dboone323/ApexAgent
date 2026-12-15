@@ -94,7 +94,18 @@ struct SpaceWritePageTool: Tool {
 
                 let pageId = existingPage?.id ?? UUID()
                 let pageTitle = existingPage?.title ?? arguments.pageTitleOrId
-                let original = existingPage?.markdownBody ?? ""
+                guard let context = spaceMgr.modelContext else { return "Error: Space storage unavailable." }
+                let page = existingPage ?? SpacePage(
+                    id: pageId,
+                    title: pageTitle,
+                    markdownBody: "# \(pageTitle)\n\n*(Draft proposal pending human review)*",
+                    lastEditedByName: "Agent (Pending)"
+                )
+                if existingPage == nil {
+                    page.space = space
+                    context.insert(page)
+                }
+                let original = page.markdownBody
 
                 let proposal = SpacePageProposal(
                     pageId: pageId,
@@ -106,27 +117,14 @@ struct SpaceWritePageTool: Tool {
                     state: .pending
                 )
                 proposal.space = space
-                space.proposals.append(proposal)
 
-                if let context = spaceMgr.modelContext {
-                    context.insert(proposal)
-                    try? context.save()
-                }
-
-                // If page doesn't exist yet, stage a draft page entity so it is discoverable
-                if existingPage == nil {
-                    let newPage = SpacePage(
-                        id: pageId,
-                        title: pageTitle,
-                        markdownBody: "# \(pageTitle)\n\n*(Draft proposal pending human review)*",
-                        lastEditedByName: "Agent (Pending)"
-                    )
-                    newPage.space = space
-                    space.pages.append(newPage)
-                    if let context = spaceMgr.modelContext {
-                        context.insert(newPage)
-                        try? context.save()
-                    }
+                context.insert(proposal)
+                do {
+                    try context.save()
+                } catch {
+                    context.delete(proposal)
+                    if existingPage == nil { context.delete(page) }
+                    return "Error: Could not save the page proposal."
                 }
 
                 return "✅ Staged proposal #\(proposal.id.uuidString.prefix(6)) to update '\(pageTitle)'. The user can now Approve, Deny, or Change this proposal via the interactive review card."
@@ -200,12 +198,14 @@ struct SpaceProposeDiffTool: Tool {
                     proposedContent: newContent,
                     state: .pending
                 )
+                guard let context = spaceMgr.modelContext else { return "Error: Space storage unavailable." }
                 proposal.space = space
-                space.proposals.append(proposal)
-
-                if let context = spaceMgr.modelContext {
-                    context.insert(proposal)
-                    try? context.save()
+                context.insert(proposal)
+                do {
+                    try context.save()
+                } catch {
+                    context.delete(proposal)
+                    return "Error: Could not save the page proposal."
                 }
 
                 return "✅ Staged diff proposal #\(proposal.id.uuidString.prefix(6)) on '\(existingPage.title)'. Waiting for human review (Approve, Deny, Change)."
