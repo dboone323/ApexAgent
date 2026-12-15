@@ -69,27 +69,23 @@ public struct GateBaseline: Codable, Sendable, Equatable {
                 }
             }
 
-            // Check for section headers
-            let lower = line.lowercased()
-            if lower.contains("noise") || lower.contains("known alert") || lower.contains("known warnings") {
-                inNoiseSection = true
+            // Parse inline rules before headings. A pattern can itself contain "noise".
+            if let prefix = line.range(of: #"^[-*•]?\s*noise:\s*(?=\S)"#,
+                                       options: [.regularExpression, .caseInsensitive]) {
+                noisePatterns.append(String(line[prefix.upperBound...]))
                 continue
-            } else if line.hasPrefix("#") {
-                inNoiseSection = false
             }
 
-            // Capture noise patterns
-            if inNoiseSection {
+            let heading = line.trimmingCharacters(in: CharacterSet(charactersIn: "#: ")).lowercased()
+            if ["noise", "known noise", "known alerts", "known alert", "known warnings",
+                "known noise patterns", "noise patterns", "baseline-known alerts"].contains(heading) {
+                inNoiseSection = true
+            } else if line.hasPrefix("#") {
+                inNoiseSection = false
+            } else if inNoiseSection {
                 let cleaned = line
                     .replacingOccurrences(of: "^[-*•]\\s*", with: "", options: .regularExpression)
                     .replacingOccurrences(of: "^`|`$", with: "", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespaces)
-                if !cleaned.isEmpty && !cleaned.hasPrefix("#") {
-                    noisePatterns.append(cleaned)
-                }
-            } else if line.hasPrefix("- noise:") || line.hasPrefix("noise:") {
-                let cleaned = line
-                    .replacingOccurrences(of: "^[-*•]?\\s*noise:\\s*", with: "", options: [.regularExpression, .caseInsensitive])
                     .trimmingCharacters(in: .whitespaces)
                 if !cleaned.isEmpty {
                     noisePatterns.append(cleaned)
