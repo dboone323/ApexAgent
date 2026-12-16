@@ -15,6 +15,28 @@ import time
 MCP = "@modelcontextprotocol/server-filesystem"
 APP_ENV = "APEX_MODEL_PROVIDER"
 TARGETS = {"ApexAgentTests", "ApexAgentIntelligenceTests", "ApexAgentContainerTests"}
+HOST_CREDENTIAL_SUBPATHS = (
+    ".aws",
+    ".azure",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".claude",
+    ".codex",
+    ".config/gh",
+    ".config/github-copilot",
+    ".config/gcloud",
+    ".config/op",
+    ".docker",
+    ".gem/credentials",
+    ".git-credentials",
+    ".gnupg",
+    ".kube",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".ssh",
+    "Library/Application Support/ApexAgent",
+)
 
 
 def run(*args):
@@ -56,6 +78,27 @@ def cache_check(warm, npm_cache, roster, tree):
     print(f"Admitted {len(pins)} clean SwiftPM pins and {len(ids)} canonical test IDs.")
 
 
+def build_profile(owner_home, listeners=(), gh_paths=()):
+    """Build the ordinary loopback + host-credential Seatbelt profile text."""
+    resolved_home = Path(owner_home).resolve()
+    lines = ["(version 1)", "(allow default)", "(deny network*)"]
+    lines += [
+        '(allow network-bind (local ip "localhost:*"))',
+        '(allow network-inbound (local ip "localhost:*"))',
+        '(allow network-outbound (remote ip "localhost:*"))',
+    ]
+    # The real synthetic OAuth fixture must access its per-space Keychain item.
+    # Keep the network restriction; do not deny the entire OS Keychain directory.
+    for relative in HOST_CREDENTIAL_SUBPATHS:
+        subpath = json.dumps(str(resolved_home / relative))
+        lines.append(f"(deny file-read* file-write* (subpath {subpath}))")
+    for p in sorted(set(gh_paths)):
+        lines.append(f"(deny process-exec (literal {json.dumps(str(p))}))")
+    for port in sorted(set(listeners) | {11434, 18789}):
+        lines.append(f'(deny network-outbound (remote ip "localhost:{port}"))')
+    return "\n".join(lines) + "\n"
+
+
 def profile(path, owner_home):
     lsof = subprocess.run(
         ["/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"],
@@ -66,25 +109,9 @@ def profile(path, owner_home):
     listeners = {int(p) for p in re.findall(r"^n.*:(\d+)$", lsof.stdout, re.M)}
     if 11434 in listeners:
         raise ValueError("Ollama listener is active")
-    lines = ["(version 1)", "(allow default)", "(deny network*)"]
-    lines += [
-        '(allow network-bind (local ip "localhost:*"))',
-        '(allow network-inbound (local ip "localhost:*"))',
-        '(allow network-outbound (remote ip "localhost:*"))',
-    ]
-    # The real synthetic OAuth fixture must access its per-space Keychain item.
-    # Keep the network restriction; do not deny the entire OS Keychain directory.
-    for relative in (".config/github-copilot", ".config/gh", ".git-credentials",
-                     ".netrc", ".npmrc",
-                     "Library/Application Support/ApexAgent"):
-        lines.append(f"(deny file-read* (subpath {json.dumps(str(owner_home / relative))}))")
     gh = shutil.which("gh")
-    if gh:
-        for p in {Path(gh), Path(gh).resolve(strict=True)}:
-            lines.append(f"(deny process-exec (literal {json.dumps(str(p))}))")
-    for port in sorted(listeners | {11434, 18789}):
-        lines.append(f'(deny network-outbound (remote ip "localhost:{port}"))')
-    path.write_text("\n".join(lines) + "\n")
+    gh_paths = {Path(gh), Path(gh).resolve(strict=True)} if gh else set()
+    path.write_text(build_profile(owner_home, listeners=listeners, gh_paths=gh_paths))
     subprocess.run(["/usr/bin/sandbox-exec", "-f", str(path), "/usr/bin/true"], check=True)
     print(f"Loaded ordinary loopback profile; denied {len(listeners)} existing TCP listeners.")
 
