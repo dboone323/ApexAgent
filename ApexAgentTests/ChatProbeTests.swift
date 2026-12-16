@@ -29,11 +29,15 @@ struct ChatProbeTests {
 
     @Test("real Ollama chat returns a response")
     func realOllamaChat() async throws {
-        // Probe Ollama reachability before running the test
-        let host = UserDefaults.standard.string(forKey: "apex.ollamaHost") ?? "http://localhost:11434"
-        guard let url = URL(string: "\(host)/api/tags") else { return }
+        // Resolve ONE validated endpoint — the same key the engine uses
+        // (apex.ollamaHostURL via OllamaEndpoint) — so model discovery and chat
+        // execution hit the same daemon. (Codex P2: don't read the stale
+        // apex.ollamaHost key / default port here.)
+        let endpoint = (try? OllamaEndpoint.resolvedFromUserDefaults()) ?? OllamaEndpoint.defaultEndpointValue
+        let base = endpoint.url.absoluteString
+        guard let tagsURL = URL(string: "\(base)/api/tags") else { return }
         var isReachable = false
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: tagsURL)
         req.timeoutInterval = 2
         do {
             let (_, response) = try await URLSession.shared.data(for: req)
@@ -43,7 +47,7 @@ struct ChatProbeTests {
         } catch {}
 
         guard isReachable else {
-            print("[PROBE] Ollama daemon is not currently running at \(host); skipping live chat test.")
+            print("[PROBE] Ollama daemon is not currently running at \(base); skipping live chat test.")
             return
         }
 
@@ -52,8 +56,49 @@ struct ChatProbeTests {
         orch.modelPreference = .localOllama
         print("[PROBE] step 2: orchestrator ready; provider = \(orch.modelPreference.rawValue)")
 
-        let engine = OllamaAgentEngine(orchestrator: orch)
-        print("[PROBE] step 3: OllamaAgentEngine created")
+        // Use an installed model: the tiered defaults (qwen2.5:7b / qwen2.5-coder:7b)
+        // are not installed on every machine, and Ollama returns 404 for them.
+        // Pick the first available and pass it explicitly as the engine override.
+        let tagsData: Data
+        do {
+            let (data, _) = try await URLSession.shared.data(from: tagsURL)
+            tagsData = data
+        } catch {
+            print("[PROBE] Ollama tags unreachable; skipping live chat test.")
+            return
+        }
+        struct TagsResponse: Decodable { let models: [NamedModel] }
+        struct NamedModel: Decodable { let name: String }
+        struct ShowResponse: Decodable { let capabilities: [String]? }
+        let installedModels = (try? JSONDecoder().decode(TagsResponse.self, from: tagsData))?.models.map(\.name) ?? []
+        // /api/tags exposes names only, not capabilities; an embedding-only model
+        // (e.g. nomic-embed-text) or one without tool support would fail /api/chat.
+        // Ollama advertises "completion" (not "chat") for chat models, so require
+        // completion+tools before picking — otherwise every model is rejected and
+        // the probe silently skips.
+        func supportsCompletionAndTools(_ name: String) async -> Bool {
+            var showReq = URLRequest(url: URL(string: "\(base)/api/show")!)
+            showReq.httpMethod = "POST"
+            showReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            showReq.httpBody = try? JSONSerialization.data(withJSONObject: ["name": name])
+            guard let (data, _) = try? await URLSession.shared.data(for: showReq),
+                  let show = try? JSONDecoder().decode(ShowResponse.self, from: data),
+                  let caps = show.capabilities else { return false }
+            return caps.contains("completion") && caps.contains("tools")
+        }
+        var installedModel: String?
+        for name in installedModels where await supportsCompletionAndTools(name) {
+            installedModel = name
+            break
+        }
+        guard let chosenModel = installedModel else {
+            print("[PROBE] no installed model supports completion+tools; skipping live chat test.")
+            return
+        }
+        print("[PROBE] using model \(chosenModel)")
+
+        let engine = OllamaStreamingEngine(orchestrator: orch, bot: nil, modelOverride: chosenModel)
+        print("[PROBE] step 3: OllamaStreamingEngine created with model override")
 
         let instructions = "You are ApexAgent, a concise coding assistant. Use tools when helpful."
         let prompt = "Hello. In ONE short sentence, what can you do and which tools are available?"

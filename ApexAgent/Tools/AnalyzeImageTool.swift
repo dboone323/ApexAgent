@@ -164,7 +164,7 @@ struct AnalyzeImageTool: Tool {
             let model = CloudGeminiLanguageModel(apiKey: apiKey)
             return LanguageModelSession(profile: MultimodalReaderProfile(instructions: instructions, model: model, reasoningLevel: apexConfiguredReasoningLevel(), maxResponseTokens: apexConfiguredMaxResponseTokens()), history: transcript)
         case .localOllama:
-            let hostURL = URL(string: UserDefaults.standard.string(forKey: "apex.ollamaHostURL") ?? "http://localhost:11434") ?? URL(string: "http://localhost:11434")!
+            let hostURL = OllamaEndpoint.resolvedOrDefault().url
             let model = LocalOllamaLanguageModel(hostURL: hostURL)
             return LanguageModelSession(profile: MultimodalReaderProfile(instructions: instructions, model: model, reasoningLevel: apexConfiguredReasoningLevel(), maxResponseTokens: apexConfiguredMaxResponseTokens()), history: transcript)
         case .localMLX:

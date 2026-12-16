@@ -111,13 +111,9 @@ final class OllamaAgentEngine: AgentEngine {
         modelOverride: String? = nil,
         onUpdate: (@Sendable (String) -> Void)? = nil
     ) async throws -> OllamaTurnResult {
-        let hostStr = UserDefaults.standard.string(forKey: "apex.ollamaHostURL") ?? "http://localhost:11434"
-        guard let host = URL(string: hostStr) else {
-            throw NSError(domain: "OllamaAgentEngine", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid Ollama Host URL: \(hostStr)"])
-        }
-
+        let baseURL = try OllamaEndpoint.resolvedFromUserDefaults().url
         let selectedModel = modelOverride ?? ModelRegistry.ollamaModel(for: bot, role: bot?.title, prompt: prompt)
-        let endpoint = host.appendingPathComponent("api/chat")
+        let endpoint = baseURL.appendingPathComponent("api/chat")
 
         var messages: [[String: Any]] = []
 
@@ -353,5 +349,101 @@ struct OllamaStreamingEngine: AgentEngine {
             }
         )
         return result.tokenCounts
+    }
+}
+
+
+// MARK: - Ollama endpoint loopback validation (#336)
+
+/// Validation for the local Ollama endpoint ApexAgent talks to.
+///
+/// Ollama exposes an HTTP API. If the configured endpoint is not loopback, that
+/// API can be reachable on a non-loopback interface and exposed beyond the
+/// machine. ApexAgent therefore accepts only loopback endpoints and refuses (or
+/// rewrites) everything else. (Follow-up to #120 / #336.)
+enum OllamaEndpointError: Error, Equatable, Sendable {
+    case invalidURL
+    case unsupportedScheme(String)
+    case nonLoopbackHost(String)
+}
+
+/// A validated, loopback-only Ollama endpoint.
+struct OllamaEndpoint: Sendable, Equatable {
+    static let defaultEndpoint = "http://localhost:11434"
+    static let userDefaultsKey = "apex.ollamaHostURL"
+
+    let url: URL
+
+    static var defaultEndpointValue: OllamaEndpoint {
+        guard let parsed = try? OllamaEndpoint(string: defaultEndpoint) else {
+            fatalError("Ollama default endpoint must be valid")
+        }
+        return parsed
+    }
+
+    init(string: String) throws {
+        guard let parsed = URL(string: string) else {
+            throw OllamaEndpointError.invalidURL
+        }
+        guard let scheme = parsed.scheme?.lowercased() else {
+            throw OllamaEndpointError.invalidURL
+        }
+        guard scheme == "http" || scheme == "https" else {
+            throw OllamaEndpointError.unsupportedScheme(scheme)
+        }
+        guard let rawHost = parsed.host else {
+            throw OllamaEndpointError.invalidURL
+        }
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard Self.isLoopbackHost(host) else {
+            throw OllamaEndpointError.nonLoopbackHost(host)
+        }
+        self.url = parsed
+    }
+
+    var isLoopback: Bool {
+        (try? OllamaEndpoint(string: url.absoluteString)) != nil
+    }
+
+    /// Resolves the configured endpoint, refusing non-loopback hosts.
+    static func resolvedFromUserDefaults(
+        key: String = userDefaultsKey,
+        defaults: UserDefaults = .standard
+    ) throws -> OllamaEndpoint {
+        let raw = defaults.string(forKey: key) ?? defaultEndpoint
+        return try OllamaEndpoint(string: raw)
+    }
+
+    /// Resolves the configured endpoint, rewriting non-loopback or invalid values
+    /// to the loopback default so a misconfigured host is never used.
+    static func resolvedOrDefault(
+        key: String = userDefaultsKey,
+        defaults: UserDefaults = .standard
+    ) -> OllamaEndpoint {
+        let raw = defaults.string(forKey: key) ?? defaultEndpoint
+        return (try? OllamaEndpoint(string: raw)) ?? defaultEndpointValue
+    }
+
+    /// True for localhost, the 127.0.0.0/8 range, and ::1.
+    static func isLoopbackHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        if h == "localhost" { return true }
+        if h == "::1" || h == "0:0:0:0:0:0:0:1" { return true }
+        // Require exactly four numeric octets, each 0...255, first 127.
+        // (Do NOT compactMap: that silently drops non-numeric labels and would
+        // accept a host like "127.0.0.1.attacker.example" as loopback.)
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        // Digits only, no leading zeros (except the single octet "0"):
+        // inet_aton reads "0127" as octal 87, so a leading zero would validate
+        // as 127 yet resolve to 87.0.0.1 — a non-loopback bypass.
+        let octets = parts.compactMap { octet -> Int? in
+            guard !octet.isEmpty,
+                  octet.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+                  !(octet.count > 1 && octet.hasPrefix("0")) else { return nil }
+            return Int(octet)
+        }
+        guard octets.count == 4, octets.allSatisfy({ $0 >= 0 && $0 <= 255 }) else { return false }
+        return octets[0] == 127
     }
 }
