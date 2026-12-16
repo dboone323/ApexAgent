@@ -88,9 +88,12 @@ public final class GateSlotLock: Sendable {
         do {
             try Data(ownerContent.utf8).write(to: ownerFileURL, options: .atomic)
         } catch {
-            // Only undo our own empty reservation, never remove another owner's files.
-            _ = rmdir(lockDirectoryURL.path)
-            throw GateLockError.cannotCreateLockDirectory("Owner metadata: " + error.localizedDescription)
+            // Keep our reservation. A failed metadata write must never drop the slot
+            // or hand it to another owner while a claim may still be held; recovery
+            // never steals a broken reservation, and operators clear it explicitly.
+            throw GateLockError.cannotCreateLockDirectory(
+                "Owner metadata: \(error.localizedDescription); reservation preserved at \(lockDirectoryURL.path)"
+            )
         }
     }
 
