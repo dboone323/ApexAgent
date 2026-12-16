@@ -19,11 +19,27 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 EXCLUSIONS="${EXCLUSIONS:-$SCRIPT_DIR/../zero-warning-exclusions.tsv}"
+usage() {
+  echo "usage: $0 --log <path> [--exclusions <tsv>]" >&2
+}
+
 LOG=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --log) LOG="${2:-}"; shift 2 ;;
-    --exclusions) EXCLUSIONS="${2:-}"; shift 2 ;;
+    --log)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        usage
+        exit 2
+      fi
+      LOG="$2"; shift 2
+      ;;
+    --exclusions)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        usage
+        exit 2
+      fi
+      EXCLUSIONS="$2"; shift 2
+      ;;
     -h|--help)
       echo "usage: $0 --log <path> [--exclusions <tsv>]"
       exit 0
@@ -36,7 +52,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$LOG" ]; then
-  echo "usage: $0 --log <path> [--exclusions <tsv>]" >&2
+  usage
   exit 2
 fi
 if [ ! -f "$LOG" ]; then
@@ -84,6 +100,14 @@ process_line() {
 
   if printf '%s' "$full" | grep -qE '(^|[: ])error: '; then
     is_error=1
+  fi
+
+  # Compiler errors are never excludable, even when a build-scope pattern matches.
+  if [ "$kind" = "compiler" ] && [ "$is_error" -eq 1 ]; then
+    unexcluded=$((unexcluded + 1))
+    compiler_errors=$((compiler_errors + 1))
+    printf 'UNEXCLUDED COMPILER ERROR: %s\n' "$full" >&2
+    return
   fi
 
   while IFS='|' read -r pattern scope reason ref required || [ -n "${pattern:-}" ]; do
