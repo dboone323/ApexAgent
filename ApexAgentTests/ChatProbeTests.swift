@@ -52,8 +52,29 @@ struct ChatProbeTests {
         orch.modelPreference = .localOllama
         print("[PROBE] step 2: orchestrator ready; provider = \(orch.modelPreference.rawValue)")
 
-        let engine = OllamaAgentEngine(orchestrator: orch)
-        print("[PROBE] step 3: OllamaAgentEngine created")
+        // Use an installed model: the tiered defaults (qwen2.5:7b / qwen2.5-coder:7b)
+        // are not installed on every machine, and Ollama returns 404 for them.
+        // Pick the first available and pass it explicitly as the engine override.
+        let tagsURL = URL(string: "\(host)/api/tags")!
+        let tagsData: Data
+        do {
+            let (data, _) = try await URLSession.shared.data(from: tagsURL)
+            tagsData = data
+        } catch {
+            print("[PROBE] Ollama tags unreachable; skipping live chat test.")
+            return
+        }
+        struct TagsResponse: Decodable { let models: [NamedModel] }
+        struct NamedModel: Decodable { let name: String }
+        let installedModels = (try? JSONDecoder().decode(TagsResponse.self, from: tagsData))?.models.map(\.name) ?? []
+        guard let installedModel = installedModels.first else {
+            print("[PROBE] Ollama has no models; skipping live chat test.")
+            return
+        }
+        print("[PROBE] using model \(installedModel)")
+
+        let engine = OllamaStreamingEngine(orchestrator: orch, bot: nil, modelOverride: installedModel)
+        print("[PROBE] step 3: OllamaStreamingEngine created with model override")
 
         let instructions = "You are ApexAgent, a concise coding assistant. Use tools when helpful."
         let prompt = "Hello. In ONE short sentence, what can you do and which tools are available?"
