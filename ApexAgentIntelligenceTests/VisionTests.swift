@@ -18,7 +18,7 @@ import Darwin
 
 // MARK: - Vision / OCR Tests
 
-@Suite("Vision Tools", .tags(.vision))
+@Suite("Vision Tools", .tags(.vision), .serialized)
 struct VisionTests {
 
     // MARK: - OCR: DetectImageTextTool
