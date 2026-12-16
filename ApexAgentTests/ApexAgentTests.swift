@@ -1135,4 +1135,20 @@ struct OllamaEndpointTests {
         let endpoint = try OllamaEndpoint(string: OllamaEndpoint.defaultEndpoint)
         #expect(endpoint.isLoopback)
     }
+
+    @Test("Hostname with a numeric loopback prefix is rejected (no compactMap bypass)")
+    func numericPrefixHostnameRejected() {
+        #expect(throws: OllamaEndpointError.self) {
+            try OllamaEndpoint(string: "http://127.0.0.1.attacker.example:11434")
+        }
+        #expect(throws: OllamaEndpointError.self) {
+            try OllamaEndpoint(string: "http://127.0.0.1.evil:11434")
+        }
+        #expect(throws: OllamaEndpointError.self) {
+            try OllamaEndpoint(string: "http://127.1:11434")
+        }
+        #expect(throws: OllamaEndpointError.self) {
+            try OllamaEndpoint(string: "http://127.0.0.256:11434")
+        }
+    }
 }

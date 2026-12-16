@@ -429,7 +429,13 @@ struct OllamaEndpoint: Sendable, Equatable {
         let h = host.lowercased()
         if h == "localhost" { return true }
         if h == "::1" || h == "0:0:0:0:0:0:0:1" { return true }
-        let parts = h.split(separator: ".").compactMap { Int($0) }
-        return parts.count == 4 && parts[0] == 127
+        // Require exactly four numeric octets, each 0...255, first 127.
+        // (Do NOT compactMap: that silently drops non-numeric labels and would
+        // accept a host like "127.0.0.1.attacker.example" as loopback.)
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        let octets = parts.compactMap { Int($0) }
+        guard octets.count == 4, octets.allSatisfy({ $0 >= 0 && $0 <= 255 }) else { return false }
+        return octets[0] == 127
     }
 }
