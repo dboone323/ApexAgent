@@ -74,6 +74,89 @@ struct SystemToolsTests {
         }
     }
 
+    @Test func shortcutTextInputUsesPrivateFileAndCleansUpAfterExit() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: root) }
+
+        let executable = root.appendingPathComponent("fixture")
+        let script = """
+        #!/bin/sh
+        test "$1" = run || exit 91
+        if test "$2" = 'No input'; then
+          test "$#" = 2 || exit 92
+          printf 'no input'
+          exit
+        fi
+        test "$#" = 4 && test "$3" = --input-path || exit 93
+        test "$(/usr/bin/stat -f %Lp "$4")" = 600 || exit 94
+        test "$(/usr/bin/stat -f %Lp "${4%/*}")" = 700 || exit 95
+        case "$2" in
+          'Name with spaces') /bin/cat "$4" ;;
+          Failure) test ! -s "$4" || exit 97; exit 7 ;;
+          Timeout) trap 'exit 0' TERM; while :; do :; done ;;
+          *) exit 96 ;;
+        esac
+        """
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let input = "synthetic text; $literal\n雪"
+        let result = try await AppleShortcutsTool.runShortcut(
+            name: "Name with spaces", input: input, executableURL: executable, temporaryRoot: root
+        )
+        #expect(result == input)
+        #expect(try manager.contentsOfDirectory(atPath: root.path) == ["fixture"])
+
+        let noInput = try await AppleShortcutsTool.runShortcut(
+            name: "No input", input: nil, executableURL: executable, temporaryRoot: root
+        )
+        #expect(noInput == "no input")
+
+        await #expect(throws: AppleShortcutsTool.RunError.failed(7)) {
+            try await AppleShortcutsTool.runShortcut(
+                name: "Failure", input: "", executableURL: executable, temporaryRoot: root
+            )
+        }
+        #expect(try manager.contentsOfDirectory(atPath: root.path) == ["fixture"])
+
+        await #expect(throws: AppleShortcutsTool.RunError.timedOut) {
+            try await AppleShortcutsTool.runShortcut(
+                name: "Timeout", input: input, executableURL: executable, temporaryRoot: root, timeoutSeconds: 0.5
+            )
+        }
+        #expect(try manager.contentsOfDirectory(atPath: root.path) == ["fixture"])
+
+        await #expect(throws: AppleShortcutsTool.RunError.failed(-1)) {
+            try await AppleShortcutsTool.runShortcut(
+                name: "Missing", input: input, executableURL: root.appendingPathComponent("missing"), temporaryRoot: root
+            )
+        }
+        #expect(try manager.contentsOfDirectory(atPath: root.path) == ["fixture"])
+    }
+
+    @Test func shortcutRepeatIdentityDistinguishesRedactedInputs() throws {
+        let detector = RepeatDetector()
+        let inputs = (0..<5).map { "private fixture input \($0)" }
+        let calls = inputs.map { AppleShortcutsTool.callMetadata(action: "run", shortcutName: "Fixture", input: $0) }
+        #expect(Set(calls.map(\.diagnostics)).count == 1)
+        for (input, call) in zip(inputs, calls) {
+            #expect(!call.diagnostics.contains(input))
+            #expect(!call.repeatArguments.contains(input))
+            let key = try #require(RepeatCallKey.make(tool: "run_shortcut", arguments: call.repeatArguments))
+            #expect(detector.record(thread: "fixture", key: key).count == 1)
+        }
+        let repeatCall = AppleShortcutsTool.callMetadata(action: "run", shortcutName: "Fixture", input: inputs[0])
+        let key = try #require(RepeatCallKey.make(tool: "run_shortcut", arguments: repeatCall.repeatArguments))
+        for count in 2...5 {
+            #expect(detector.record(thread: "fixture", key: key).count == count)
+        }
+        let noInput = AppleShortcutsTool.callMetadata(action: "run", shortcutName: "Fixture", input: nil)
+        let emptyInput = AppleShortcutsTool.callMetadata(action: "run", shortcutName: "Fixture", input: "")
+        #expect(noInput.repeatArguments != emptyInput.repeatArguments)
+    }
+
     @Test("OSLogQueryTool retrieves process log entries")
     func testOSLogQueryTool() async throws {
         let orchestrator = AgentOrchestrator()
