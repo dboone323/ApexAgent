@@ -364,15 +364,27 @@ public actor GateQueueWorker {
                           (try? GateJobSpec.fromJSONData(data)) != nil else { continue }
 
                     let metadataURL = item.deletingPathExtension().appendingPathExtension("claim.json")
+                    let sidecarExists = FileManager.default.fileExists(atPath: metadataURL.path)
                     let metadata = ClaimMetadata.load(from: metadataURL)
-                    let verdict = ClaimClassifier.classify(
-                        metadata: metadata,
-                        localHost: ProcessInfo.processInfo.hostName,
-                        now: Date(),
-                        heartbeatTimeout: claimHeartbeatTimeout,
-                        maxClaimLifetime: maxClaimLifetime,
-                        isProcessAlive: { ProcessLiveness.isAlive(pid: $0) }
-                    )
+                    let verdict: ClaimVerdict
+                    if sidecarExists && metadata == nil {
+                        // A sidecar that exists but cannot be parsed is ambiguous,
+                        // not a legacy claim: never rename it automatically.
+                        verdict = ClaimVerdict(
+                            classification: .unknownMetadata,
+                            shouldRecover: false,
+                            detail: "claim metadata is present but unreadable or invalid"
+                        )
+                    } else {
+                        verdict = ClaimClassifier.classify(
+                            metadata: metadata,
+                            localHost: ProcessInfo.processInfo.hostName,
+                            now: Date(),
+                            heartbeatTimeout: claimHeartbeatTimeout,
+                            maxClaimLifetime: maxClaimLifetime,
+                            isProcessAlive: { ProcessLiveness.isAlive(pid: $0) }
+                        )
+                    }
                     // Only an affirmative abandonment may move the claim. A live
                     // owner, a foreign host, or ambiguous metadata is left untouched.
                     guard verdict.shouldRecover else { continue }
@@ -514,6 +526,13 @@ public actor GateQueueWorker {
         let inProgressURL = queueDir.appendingPathComponent("\(filename).in-progress.json")
         let metadataURL = inProgressURL.deletingPathExtension().appendingPathExtension("claim.json")
 
+        // Existing ownership evidence is never replaced or deleted. If a sidecar is
+        // already present, leave the pending job untouched rather than clobbering
+        // another attempt's metadata.
+        if FileManager.default.fileExists(atPath: metadataURL.path) {
+            return nil
+        }
+
         guard let lease = reserve(sourceURL), stillOwns(sourceURL, handle: lease) else { return nil }
 
         // Claim the inode first, then publish ownership metadata. A metadata write
@@ -537,7 +556,8 @@ public actor GateQueueWorker {
             try metadata.writeNew(to: metadataURL)
         } catch {
             if renamex_np(inProgressURL.path, sourceURL.path, UInt32(RENAME_EXCL)) == 0 {
-                try? FileManager.default.removeItem(at: metadataURL)
+                // Deliberately do not remove metadataURL: it may be pre-existing
+                // ownership evidence this worker did not create.
                 try? lease.close()
             }
             return nil
@@ -575,8 +595,11 @@ public actor GateQueueWorker {
         }
         // A failed slot acquisition leaves the claim with this worker for retry.
         try await lock.acquire(owner: ownerTag, maxWaitTime: lockWaitTimeout)
-        defer { claims[inProgressURL] = nil }
         guard stillOwns(inProgressURL, handle: lease) else {
+            // The claim is no longer ours; drop only our stale lease entry.
+            if let current = claims[inProgressURL], current === lease {
+                claims[inProgressURL] = nil
+            }
             lock.release()
             throw CocoaError(.fileReadNoSuchFile)
         }
@@ -599,11 +622,20 @@ public actor GateQueueWorker {
                                     detail: "cannot refresh claim metadata before execution: \(error.localizedDescription)")
         }
 
+        // From here the claim is owned by this execution. If metadata promotion
+        // failed above, the inode lease is deliberately retained so recovery cannot
+        // move a claim this worker still owns.
+        defer {
+            if let current = claims[inProgressURL], current === lease {
+                claims[inProgressURL] = nil
+            }
+        }
+
         // Heartbeat the claim for as long as this job runs so a live owner is never
         // mistaken for a dead one. The inode lease remains the hard ownership token.
         let heartbeatURL = claimMetadataURL
         let heartbeatNanos = UInt64(max(0.5, claimHeartbeatInterval) * 1_000_000_000)
-        let heartbeatTask = Task {
+        let heartbeatTask = Task.detached {
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: heartbeatNanos) } catch { break }
                 guard let current = ClaimMetadata.load(from: heartbeatURL) else { break }

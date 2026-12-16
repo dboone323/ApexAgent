@@ -804,4 +804,97 @@ extension GateQueueWorkerTests {
         } catch GateLockError.timedOut { }
         #expect(try String(contentsOf: marker, encoding: .utf8) == "preserve")
     }
+
+    // MARK: - Codex review fixes (#344 follow-up)
+
+    @Test("Malformed claim metadata is ambiguous and is not recovered")
+    func malformedClaimMetadataIsNotRecovered() async throws {
+        let project = try createTempDirectory(prefix: "malformed-meta")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let lock = GateSlotLock(lockDirectoryURL: project.appendingPathComponent("slot"))
+        let worker = GateQueueWorker(registeredProjects: [project], lock: lock)
+        let now = Date()
+        let metadata = makeMetadata(
+            pid: getpid(),
+            state: .running,
+            startedAt: now.addingTimeInterval(-10),
+            heartbeatAt: now
+        )
+        let claim = try installClaim(in: project, jobID: "malformed-job", jobName: "malformed job", metadata: metadata)
+        let metadataURL = claim.deletingPathExtension().appendingPathExtension("claim.json")
+        try Data("not json".utf8).write(to: metadataURL, options: .atomic)
+
+        let recovered = await worker.recoverStaleInProgressJobs()
+
+        #expect(recovered.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: claim.path))
+        #expect(try String(contentsOf: metadataURL, encoding: .utf8) == "not json")
+    }
+
+    @Test("Failed metadata promotion retains the claim lease until the owner is gone")
+    func failedMetadataPromotionRetainsClaimLease() async throws {
+        let project = try createTempDirectory(prefix: "promotion-lease")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let slot = project.appendingPathComponent("slot")
+        let lock = GateSlotLock(lockDirectoryURL: slot)
+        let worker = GateQueueWorker(registeredProjects: [project], lock: lock)
+        let other = GateQueueWorker(registeredProjects: [project], lock: GateSlotLock(lockDirectoryURL: slot))
+        let spec = GateJobSpec(
+            id: "promote",
+            jobName: "promote job",
+            targetProject: project.path,
+            gateCommand: ["/usr/bin/touch", project.appendingPathComponent("ran").path]
+        )
+        try spec.submit()
+        let pending = try #require(await worker.findPendingJobs().first)
+        let claim = try #require(await worker.claim(pendingItem: pending))
+        let metadataURL = claim.deletingPathExtension().appendingPathExtension("claim.json")
+
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: metadataURL.path)
+        defer {
+            try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: metadataURL.path)
+        }
+
+        do {
+            _ = try await worker.executeJob(spec: spec, inProgressURL: claim, lockWaitTimeout: 5)
+            Issue.record("Execution started without writable claim metadata")
+        } catch let error as GateEvidenceError {
+            #expect(error.stage == "claim-metadata")
+        }
+
+        // The inode lease must still be held by this worker: recovery must not move it.
+        #expect(await other.recoverStaleInProgressJobs().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: claim.path))
+        #expect(!FileManager.default.fileExists(atPath: project.appendingPathComponent("ran").path))
+
+        // The retained lease is the only thing blocking recovery: the slot itself
+        // was released, but this worker still owns the claim inode.
+    }
+
+    @Test("An existing sidecar is never deleted or overwritten by a claim attempt")
+    func existingSidecarIsNotDeletedByClaim() async throws {
+        let project = try createTempDirectory(prefix: "existing-sidecar")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let lock = GateSlotLock(lockDirectoryURL: project.appendingPathComponent("slot"))
+        let worker = GateQueueWorker(registeredProjects: [project], lock: lock)
+        let spec = GateJobSpec(
+            id: "sidecar",
+            jobName: "sidecar job",
+            targetProject: project.path,
+            gateCommand: ["/bin/date"]
+        )
+        try spec.submit()
+        let pending = try #require(await worker.findPendingJobs().first)
+        let pendingURL = pending.fileURL
+        // Mirror the in-progress/sidecar names claim() uses exactly.
+        let inProgressURL = pendingURL.deletingPathExtension().appendingPathExtension("in-progress.json")
+        let sidecar = inProgressURL.deletingPathExtension().appendingPathExtension("claim.json")
+        try Data("preexisting evidence".utf8).write(to: sidecar, options: .atomic)
+
+        let claimed = await worker.claim(pendingItem: pending)
+
+        #expect(claimed == nil)
+        #expect(FileManager.default.fileExists(atPath: pendingURL.path))
+        #expect(try String(contentsOf: sidecar, encoding: .utf8) == "preexisting evidence")
+    }
 }
