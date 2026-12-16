@@ -8,6 +8,27 @@ public struct StaleJobRecovery: Sendable, Equatable {
     public let recoveredFileURL: URL
     public let jobName: String
     public let reportURL: URL
+    /// Affirmative classification behind the recovery (see `ClaimClassification`).
+    public let classification: ClaimClassification
+    public let classificationDetail: String
+
+    public init(
+        projectPath: String,
+        originalFileURL: URL,
+        recoveredFileURL: URL,
+        jobName: String,
+        reportURL: URL,
+        classification: ClaimClassification,
+        classificationDetail: String
+    ) {
+        self.projectPath = projectPath
+        self.originalFileURL = originalFileURL
+        self.recoveredFileURL = recoveredFileURL
+        self.jobName = jobName
+        self.reportURL = reportURL
+        self.classification = classification
+        self.classificationDetail = classificationDetail
+    }
 }
 
 /// A gate command may have exited successfully even when its receipt was lost.
@@ -23,14 +44,264 @@ public struct GateEvidenceError: LocalizedError, Sendable {
     }
 }
 
+// MARK: - Claim metadata & affirmative recovery classification
+
+/// Ownership metadata recorded beside an in-progress claim.
+///
+/// The in-progress file remains the hard lease: the owner holds an exclusive flock on
+/// that inode for as long as it owns the claim. This sidecar records *who* holds it and
+/// *how recently* it has been heard from, so recovery can affirmatively classify an
+/// abandoned claim instead of inferring death from the absence of a lock.
+public struct ClaimMetadata: Codable, Sendable, Equatable {
+    public static let currentSchemaVersion = 1
+
+    public let schemaVersion: Int
+    public let host: String
+    public let pid: Int32
+    public let state: ClaimState
+    public let jobID: String
+    public let jobName: String
+    /// When the claim was created (UTC).
+    public let startedAt: Date
+    /// Last liveness confirmation (UTC). A running claim advances this while executing.
+    public let heartbeatAt: Date
+
+    public init(
+        schemaVersion: Int = ClaimMetadata.currentSchemaVersion,
+        host: String,
+        pid: Int32,
+        state: ClaimState,
+        jobID: String,
+        jobName: String,
+        startedAt: Date,
+        heartbeatAt: Date
+    ) {
+        self.schemaVersion = schemaVersion
+        self.host = host
+        self.pid = pid
+        self.state = state
+        self.jobID = jobID
+        self.jobName = jobName
+        self.startedAt = startedAt
+        self.heartbeatAt = heartbeatAt
+    }
+
+    /// Copy with a different state/heartbeat, used to promote a claim to running.
+    public func with(state: ClaimState? = nil, heartbeatAt: Date) -> ClaimMetadata {
+        ClaimMetadata(
+            host: host,
+            pid: pid,
+            state: state ?? self.state,
+            jobID: jobID,
+            jobName: jobName,
+            startedAt: startedAt,
+            heartbeatAt: heartbeatAt
+        )
+    }
+
+    public func ageSeconds(at date: Date) -> Double {
+        max(0, date.timeIntervalSince(startedAt))
+    }
+
+    public func heartbeatAgeSeconds(at date: Date) -> Double {
+        max(0, date.timeIntervalSince(heartbeatAt))
+    }
+
+    public func write(to url: URL) throws {
+        try Self.jsonEncoder.encode(self).write(to: url, options: .atomic)
+    }
+
+    public static func load(from url: URL) -> ClaimMetadata? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? jsonDecoder.decode(ClaimMetadata.self, from: data)
+    }
+
+    /// Writes a brand-new sidecar without ever replacing an existing one, so a claim
+    /// can never be silently re-owned by a second worker.
+    public func writeNew(to url: URL) throws {
+        let temporary = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        try Self.jsonEncoder.encode(self).write(to: temporary, options: .atomic)
+        guard renamex_np(temporary.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EEXIST)
+        }
+    }
+
+    public static var jsonEncoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    public static var jsonDecoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}
+
+/// Phase of a claim's lifecycle as recorded in its sidecar.
+public enum ClaimState: String, Codable, Sendable, Equatable {
+    /// Claimed but not yet executing; no heartbeat is required because the inode
+    /// lease, not the sidecar, protects a never-started job.
+    case claimed
+    /// Executing (or waiting for the gate slot while holding the claim lease);
+    /// the owner advances `heartbeatAt` while it runs.
+    case running
+}
+
+/// Affirmative classification of why a claim can be recovered.
+public enum ClaimClassification: String, Sendable, Equatable {
+    /// The recorded owner is alive and heartbeating within its limits: keep it.
+    case liveOwner
+    /// The recorded PID is not running: the owner is gone.
+    case deadProcess
+    /// The owner stopped heartbeating long enough to be gone.
+    case staleHeartbeat
+    /// The claim has been open longer than the maximum lifetime.
+    case expiredClaim
+    /// Never started; its inode lease is free, so no execution can be protected.
+    case claimedLeaseReleased
+    /// Metadata belongs to another machine; cannot affirm ownership locally.
+    case foreignHost
+    /// Missing, corrupt, or unsupported metadata: ambiguous, keep for inspection.
+    case unknownMetadata
+    /// Legacy claim with no sidecar; the free inode lease and slot are the only evidence.
+    case leaseFreeNoMetadata
+}
+
+public struct ClaimVerdict: Sendable, Equatable {
+    public let classification: ClaimClassification
+    public let shouldRecover: Bool
+    public let detail: String
+}
+
+/// Pure classification decisions, kept separate from the filesystem so they can be
+/// reasoned about and tested without queues or clocks.
+public enum ClaimClassifier {
+    public static func classify(
+        metadata: ClaimMetadata?,
+        localHost: String,
+        now: Date,
+        heartbeatTimeout: TimeInterval,
+        maxClaimLifetime: TimeInterval,
+        isProcessAlive: (Int32) -> Bool
+    ) -> ClaimVerdict {
+        guard let metadata else {
+            return ClaimVerdict(
+                classification: .leaseFreeNoMetadata,
+                shouldRecover: true,
+                detail: "no claim metadata; inode lease and gate slot are free"
+            )
+        }
+        guard metadata.schemaVersion == ClaimMetadata.currentSchemaVersion else {
+            return ClaimVerdict(
+                classification: .unknownMetadata,
+                shouldRecover: false,
+                detail: "unsupported claim schema \(metadata.schemaVersion)"
+            )
+        }
+        guard metadata.host == localHost else {
+            return ClaimVerdict(
+                classification: .foreignHost,
+                shouldRecover: false,
+                detail: "claim belongs to host '\(metadata.host)'"
+            )
+        }
+        guard isProcessAlive(metadata.pid) else {
+            return ClaimVerdict(
+                classification: .deadProcess,
+                shouldRecover: true,
+                detail: "owner pid \(metadata.pid) is not running"
+            )
+        }
+        switch metadata.state {
+        case .claimed:
+            // Never started: there is no execution to protect, and the inode lease
+            // is free, so the claim can be preserved as stale-recovered for review.
+            return ClaimVerdict(
+                classification: .claimedLeaseReleased,
+                shouldRecover: true,
+                detail: "claim was never started and its inode lease is free"
+            )
+        case .running:
+            let heartbeatAge = metadata.heartbeatAgeSeconds(at: now)
+            let claimAge = metadata.ageSeconds(at: now)
+            if heartbeatAge > heartbeatTimeout {
+                return ClaimVerdict(
+                    classification: .staleHeartbeat,
+                    shouldRecover: true,
+                    detail: "heartbeat is \(Int(heartbeatAge))s old (limit \(Int(heartbeatTimeout))s)"
+                )
+            }
+            if claimAge > maxClaimLifetime {
+                return ClaimVerdict(
+                    classification: .expiredClaim,
+                    shouldRecover: true,
+                    detail: "claim has been open \(Int(claimAge))s (limit \(Int(maxClaimLifetime))s)"
+                )
+            }
+            return ClaimVerdict(
+                classification: .liveOwner,
+                shouldRecover: false,
+                detail: "owner pid \(metadata.pid) is alive and last heartbeated \(Int(heartbeatAge))s ago"
+            )
+        }
+    }
+}
+
+/// PID liveness used by the classifier. `ESRCH` is definitively dead; any other
+/// failure (e.g. `EPERM` on another user's process) means the PID exists, which is
+/// treated as alive so recovery fails closed instead of guessing.
+enum ProcessLiveness {
+    static func isAlive(pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        if kill(pid, 0) == 0 { return true }
+        return errno != ESRCH
+    }
+}
+
+/// Moves a claim sidecar beside a recovered job. The recovered job is the durable
+/// artifact; a sidecar that cannot be moved must not roll back recovery.
+private func moveClaimMetadata(_ url: URL, to destination: URL) {
+    try? FileManager.default.removeItem(at: destination)
+    guard renamex_np(url.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+        return
+    }
+}
+
 /// Actor managing the Gate Queue lifecycle, strict machine-wide serialization,
 /// log streaming, sentinel emission, and report generation.
 public actor GateQueueWorker {
     public private(set) var registeredProjects: [URL]
     public let lock: GateSlotLock
     public let analyzer: GateLogAnalyzer
+    /// How often a running claim refreshes its heartbeat sidecar.
+    public let claimHeartbeatInterval: TimeInterval
+    /// Silence after which a running claim's heartbeat is considered stale.
+    public let claimHeartbeatTimeout: TimeInterval
+    /// Maximum age of a claim before it is expired regardless of heartbeats.
+    public let maxClaimLifetime: TimeInterval
     // The kernel releases a claim on process exit, even if the worker is interrupted.
     private var claims: [URL: FileHandle] = [:]
+
+    public init(
+        registeredProjects: [URL] = [],
+        lock: GateSlotLock = GateSlotLock(),
+        analyzer: GateLogAnalyzer = GateLogAnalyzer(),
+        claimHeartbeatInterval: TimeInterval = 2,
+        claimHeartbeatTimeout: TimeInterval = 60,
+        maxClaimLifetime: TimeInterval = 12 * 3600
+    ) {
+        self.registeredProjects = registeredProjects
+        self.lock = lock
+        self.analyzer = analyzer
+        self.claimHeartbeatInterval = claimHeartbeatInterval
+        self.claimHeartbeatTimeout = claimHeartbeatTimeout
+        self.maxClaimLifetime = maxClaimLifetime
+    }
 
     private func reserve(_ url: URL) -> FileHandle? {
         let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_EXLOCK | O_CLOEXEC | O_NOFOLLOW)
@@ -46,16 +317,6 @@ public actor GateQueueWorker {
         var current = stat()
         return fstat(handle.fileDescriptor, &held) == 0 && lstat(url.path, &current) == 0
             && held.st_dev == current.st_dev && held.st_ino == current.st_ino
-    }
-
-    public init(
-        registeredProjects: [URL] = [],
-        lock: GateSlotLock = GateSlotLock(),
-        analyzer: GateLogAnalyzer = GateLogAnalyzer()
-    ) {
-        self.registeredProjects = registeredProjects
-        self.lock = lock
-        self.analyzer = analyzer
     }
 
     /// Registers a project directory for queue polling.
@@ -101,15 +362,43 @@ public actor GateQueueWorker {
                     guard !lock.isLocked, stillOwns(item, handle: lease),
                           let data = try? Data(contentsOf: item),
                           (try? GateJobSpec.fromJSONData(data)) != nil else { continue }
-                    let baseName = String(name.dropLast(suffix.count))
 
+                    let metadataURL = item.deletingPathExtension().appendingPathExtension("claim.json")
+                    let metadata = ClaimMetadata.load(from: metadataURL)
+                    let verdict = ClaimClassifier.classify(
+                        metadata: metadata,
+                        localHost: ProcessInfo.processInfo.hostName,
+                        now: Date(),
+                        heartbeatTimeout: claimHeartbeatTimeout,
+                        maxClaimLifetime: maxClaimLifetime,
+                        isProcessAlive: { ProcessLiveness.isAlive(pid: $0) }
+                    )
+                    // Only an affirmative abandonment may move the claim. A live
+                    // owner, a foreign host, or ambiguous metadata is left untouched.
+                    guard verdict.shouldRecover else { continue }
+
+                    let baseName = String(name.dropLast(suffix.count))
                     let recoveredURL = queueDir.appendingPathComponent("\(baseName).stale-recovered.json")
+                    let recoveredMetadataURL = recoveredURL.deletingPathExtension()
+                        .appendingPathExtension("claim.json")
                     let reportURL = queueDir.appendingPathComponent("\(baseName)-stale-recovery.md")
 
-                    // Write recovery notification report
                     let formatter = ISO8601DateFormatter()
                     formatter.formatOptions = [.withInternetDateTime]
                     let nowStr = formatter.string(from: Date())
+                    let ownerLines: String
+                    if let metadata {
+                        ownerLines = """
+                        - **Owner Host:** `\(metadata.host)`
+                        - **Owner PID:** `\(metadata.pid)`
+                        - **Claim Started:** \(formatter.string(from: metadata.startedAt))
+                        - **Last Heartbeat:** \(formatter.string(from: metadata.heartbeatAt))
+                        - **Claim Age:** \(Int(metadata.ageSeconds(at: Date())))s
+                        - **Heartbeat Age:** \(Int(metadata.heartbeatAgeSeconds(at: Date())))s
+                        """
+                    } else {
+                        ownerLines = "- **Owner Metadata:** none (legacy claim)"
+                    }
 
                     let reportContent = """
                     # Stale In-Progress Gate Job Recovery
@@ -118,15 +407,24 @@ public actor GateQueueWorker {
                     - **Stale Job File:** `\(name)`
                     - **Recovered File:** `\(recoveredURL.lastPathComponent)`
                     - **Detected At:** \(nowStr)
+                    - **Classification:** `\(verdict.classification.rawValue)`
+                    - **Classification Detail:** \(verdict.detail)
+
+                    ## Owner Evidence
+                    \(ownerLines)
 
                     ## Status
-                    This job was found in an `in-progress` state during worker startup, indicating that a previous worker process or machine crashed or was interrupted while processing this job.
+                    This job was found in an `in-progress` state during worker startup and was affirmatively classified as `\(verdict.classification.rawValue)`: \(verdict.detail)
 
                     Per Worker Semantics, this job has been preserved as `\(recoveredURL.lastPathComponent)` and will **not** be silently re-run or dropped. Manual inspection or resubmission is required.
                     """
 
                     guard stillOwns(item, handle: lease),
                           renamex_np(item.path, recoveredURL.path, UInt32(RENAME_EXCL)) == 0 else { continue }
+                    // Keep the owner evidence beside the recovered job when possible.
+                    if let metadata {
+                        moveClaimMetadata(metadataURL, to: recoveredMetadataURL)
+                    }
                     do {
                         try reportContent.write(to: reportURL, atomically: true, encoding: .utf8)
                     } catch {
@@ -139,7 +437,9 @@ public actor GateQueueWorker {
                         originalFileURL: item,
                         recoveredFileURL: recoveredURL,
                         jobName: baseName,
-                        reportURL: reportURL
+                        reportURL: reportURL,
+                        classification: verdict.classification,
+                        classificationDetail: verdict.detail
                     ))
                 }
             }
@@ -212,9 +512,36 @@ public actor GateQueueWorker {
         let queueDir = sourceURL.deletingLastPathComponent()
         let filename = sourceURL.deletingPathExtension().lastPathComponent
         let inProgressURL = queueDir.appendingPathComponent("\(filename).in-progress.json")
+        let metadataURL = inProgressURL.deletingPathExtension().appendingPathExtension("claim.json")
 
-        guard let lease = reserve(sourceURL), stillOwns(sourceURL, handle: lease),
-              renamex_np(sourceURL.path, inProgressURL.path, UInt32(RENAME_EXCL)) == 0 else { return nil }
+        guard let lease = reserve(sourceURL), stillOwns(sourceURL, handle: lease) else { return nil }
+
+        // Claim the inode first, then publish ownership metadata. A metadata write
+        // failure rolls the claim back to pending instead of leaving an orphan that
+        // no classifier can affirm and no worker can safely re-run.
+        let now = Date()
+        let metadata = ClaimMetadata(
+            host: ProcessInfo.processInfo.hostName,
+            pid: getpid(),
+            state: .claimed,
+            jobID: pendingItem.spec.id,
+            jobName: pendingItem.spec.jobName,
+            startedAt: now,
+            heartbeatAt: now
+        )
+
+        guard renamex_np(sourceURL.path, inProgressURL.path, UInt32(RENAME_EXCL)) == 0 else {
+            return nil
+        }
+        do {
+            try metadata.writeNew(to: metadataURL)
+        } catch {
+            if renamex_np(inProgressURL.path, sourceURL.path, UInt32(RENAME_EXCL)) == 0 {
+                try? FileManager.default.removeItem(at: metadataURL)
+                try? lease.close()
+            }
+            return nil
+        }
         claims[inProgressURL] = lease
         return inProgressURL
     }
@@ -255,6 +582,35 @@ public actor GateQueueWorker {
         }
 
         defer { lock.release() }
+
+        // Publish the running state before any work starts. A metadata write failure
+        // must never fall through to execution: the claim stays intact, the slot is
+        // released, and ownership cannot transfer silently.
+        let claimMetadataURL = inProgressURL.deletingPathExtension().appendingPathExtension("claim.json")
+        guard let existingMetadata = ClaimMetadata.load(from: claimMetadataURL) else {
+            throw GateEvidenceError(jobID: spec.id, processExitCode: nil, stage: "claim-metadata",
+                                    detail: "claim metadata is missing; refusing to execute")
+        }
+        let promotedMetadata = existingMetadata.with(state: .running, heartbeatAt: Date())
+        do {
+            try promotedMetadata.write(to: claimMetadataURL)
+        } catch {
+            throw GateEvidenceError(jobID: spec.id, processExitCode: nil, stage: "claim-metadata",
+                                    detail: "cannot refresh claim metadata before execution: \(error.localizedDescription)")
+        }
+
+        // Heartbeat the claim for as long as this job runs so a live owner is never
+        // mistaken for a dead one. The inode lease remains the hard ownership token.
+        let heartbeatURL = claimMetadataURL
+        let heartbeatNanos = UInt64(max(0.5, claimHeartbeatInterval) * 1_000_000_000)
+        let heartbeatTask = Task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: heartbeatNanos) } catch { break }
+                guard let current = ClaimMetadata.load(from: heartbeatURL) else { break }
+                try? current.with(heartbeatAt: Date()).write(to: heartbeatURL)
+            }
+        }
+        defer { heartbeatTask.cancel() }
 
         var status: Int32?
         func evidence<T>(_ stage: String, _ operation: () throws -> T) throws -> T {
