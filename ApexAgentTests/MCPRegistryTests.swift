@@ -377,4 +377,83 @@ struct MCPRegistryTests {
         #expect(report.publisherTrust.isTrusted == true)
         #expect(report.isSafeToInstall == true)
     }
+
+    // MARK: - 9. Xcode MCP Plugin Handoff Honesty (#339 / #243)
+
+    @Test func testXcodeMCPPluginOnlyExposesWiredCapabilities() async throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let pluginDir = repoRoot.appendingPathComponent("ApexAgentXcodePlugin", isDirectory: true)
+        let manifestURL = pluginDir.appendingPathComponent("plugin.json")
+        let manifestData = try Data(contentsOf: manifestURL)
+        let manifestJSON = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any]
+        let skills = try #require(manifestJSON?["skills"] as? [[String: Any]])
+        let skillNames = skills.compactMap { $0["name"] as? String }
+        #expect(skillNames == ["index-notes"])
+        #expect(!skillNames.contains("run-agent-task"))
+        #expect(!skillNames.contains("ask-apex-agent"))
+
+        let scratchDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-xcode-plugin-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratchDir) }
+
+        let mainSwift = pluginDir
+            .appendingPathComponent("Sources/ApexAgentMCPServer/main.swift")
+        let binaryURL = scratchDir.appendingPathComponent("ApexAgentMCPServer")
+
+        let compileResult = try await runSubprocess(
+            executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+            arguments: ["swiftc", mainSwift.path, "-o", binaryURL.path],
+        )
+        #expect(
+            compileResult.terminationStatus == 0,
+            "Failed to compile ApexAgentMCPServer: \(String(decoding: compileResult.stdout + compileResult.stderr, as: UTF8.self))",
+        )
+
+        let verifyScript = pluginDir.appendingPathComponent("Tools/verify_stdio.py")
+        let verifyResult = try await runSubprocess(
+            executable: URL(fileURLWithPath: "/usr/bin/python3"),
+            arguments: [verifyScript.path, binaryURL.path],
+        )
+        #expect(
+            verifyResult.terminationStatus == 0,
+            "verify_stdio.py failed: \(String(decoding: verifyResult.stdout + verifyResult.stderr, as: UTF8.self))",
+        )
+
+        for (flag, arg) in [("--ask", "status?"), ("--task", "do work")] {
+            let cliResult = try await runSubprocess(executable: binaryURL, arguments: [flag, arg])
+            #expect(cliResult.terminationStatus == 78)
+            #expect(String(decoding: cliResult.stdout, as: UTF8.self).isEmpty)
+            #expect(String(decoding: cliResult.stderr, as: UTF8.self).contains("NOT executed"))
+        }
+    }
+}
+
+private struct SubprocessResult: Sendable {
+    let terminationStatus: Int32
+    let stdout: Data
+    let stderr: Data
+}
+
+private func runSubprocess(executable: URL, arguments: [String]) async throws -> SubprocessResult {
+    try await Task.detached(priority: .utility) {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        let out = Pipe()
+        let err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        try process.run()
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        let errData = err.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return SubprocessResult(
+            terminationStatus: process.terminationStatus,
+            stdout: outData,
+            stderr: errData,
+        )
+    }.value
 }
