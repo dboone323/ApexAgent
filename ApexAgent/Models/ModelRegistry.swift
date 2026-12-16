@@ -382,9 +382,14 @@ public struct ModelRegistry: Sendable {
         }
     }
 
-    /// Returns the configured Ollama host URL.
+    /// Returns the configured Ollama host URL, rewriting non-loopback or invalid
+    /// values to the loopback default so the local API is never exposed off-box.
     public static func ollamaHost() -> String {
-        UserDefaults.standard.string(forKey: ollamaHostKey) ?? "http://localhost:11434"
+        let configured = UserDefaults.standard.string(forKey: ollamaHostKey) ?? OllamaEndpoint.defaultEndpoint
+        guard (try? OllamaEndpoint(string: configured)) != nil else {
+            return OllamaEndpoint.defaultEndpoint
+        }
+        return configured
     }
 
     /// Sets the Ollama host URL.

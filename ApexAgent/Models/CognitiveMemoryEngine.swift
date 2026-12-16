@@ -458,10 +458,8 @@ public final class CognitiveMemoryEngine {
         model: String = "nomic-embed-text:latest",
         hostURL: String? = nil
     ) async -> [Double] {
-        let resolvedHost = hostURL ?? UserDefaults.standard.string(forKey: "apex.ollamaHostURL") ?? "http://localhost:11434"
-        guard let baseURL = URL(string: resolvedHost) else {
-            return Self.deterministicHashEmbedding(for: text)
-        }
+        let resolvedHost = hostURL ?? UserDefaults.standard.string(forKey: "apex.ollamaHostURL") ?? OllamaEndpoint.defaultEndpoint
+        let baseURL = (try? OllamaEndpoint(string: resolvedHost))?.url ?? OllamaEndpoint.defaultEndpointValue.url
         let endpoint = baseURL.appendingPathComponent("api/embed")
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"

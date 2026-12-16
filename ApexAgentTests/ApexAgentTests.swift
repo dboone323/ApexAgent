@@ -1063,3 +1063,76 @@ import AppKit
         #expect(orchestrator.modelPreference(for: .planner) == "autoPicker")
     }
 }
+
+
+// MARK: - Ollama endpoint loopback validation (#336)
+
+@Suite("Ollama endpoint loopback validation")
+struct OllamaEndpointTests {
+
+    private func makeDefaults(_ value: String?) -> UserDefaults {
+        let name = "OllamaEndpointTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        if let value {
+            defaults.set(value, forKey: OllamaEndpoint.userDefaultsKey)
+        }
+        return defaults
+    }
+
+    @Test("Loopback endpoints are accepted")
+    func loopbackAccepted() throws {
+        for urlString in [
+            "http://127.0.0.1:11434",
+            "http://localhost:11434",
+            "http://[::1]:11434",
+            "http://localhost",
+            "http://127.0.0.2:11434",
+        ] {
+            let endpoint = try OllamaEndpoint(string: urlString)
+            #expect(endpoint.isLoopback, "\(urlString) should be loopback")
+        }
+    }
+
+    @Test("Non-loopback endpoints are rejected")
+    func nonLoopbackRejected() {
+        for urlString in [
+            "http://0.0.0.0:11434",
+            "http://192.168.1.10:11434",
+            "http://10.0.0.5:11434",
+            "http://172.16.0.1:11434",
+            "http://8.8.8.8:11434",
+            "http://169.254.169.254:11434",
+            "http://ollama.local:11434",
+        ] {
+            #expect(throws: OllamaEndpointError.self) {
+                try OllamaEndpoint(string: urlString)
+            }
+        }
+    }
+
+    @Test("The resolver refuses non-loopback and accepts loopback")
+    func resolverRefusesNonLoopback() throws {
+        let loopDefaults = makeDefaults("http://127.0.0.1:11434")
+        let loop = try OllamaEndpoint.resolvedFromUserDefaults(defaults: loopDefaults)
+        #expect(loop.isLoopback)
+
+        let badDefaults = makeDefaults("http://192.168.1.10:11434")
+        #expect(throws: OllamaEndpointError.self) {
+            try OllamaEndpoint.resolvedFromUserDefaults(defaults: badDefaults)
+        }
+    }
+
+    @Test("The safe resolver rewrites non-loopback to the loopback default")
+    func safeResolverRewritesNonLoopback() {
+        let badDefaults = makeDefaults("http://0.0.0.0:11434")
+        let endpoint = OllamaEndpoint.resolvedOrDefault(defaults: badDefaults)
+        #expect(endpoint.isLoopback)
+        #expect(endpoint.url.host() == "localhost")
+    }
+
+    @Test("The default endpoint is loopback")
+    func defaultIsLoopback() throws {
+        let endpoint = try OllamaEndpoint(string: OllamaEndpoint.defaultEndpoint)
+        #expect(endpoint.isLoopback)
+    }
+}
