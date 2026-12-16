@@ -399,23 +399,58 @@ struct MCPRegistryTests {
         try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchDir) }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        process.arguments = [
-            "swift", "test",
-            "--package-path", pluginDir.path,
-            "--scratch-path", scratchDir.path
-        ]
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-        try process.run()
-        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        let mainSwift = pluginDir
+            .appendingPathComponent("Sources/ApexAgentMCPServer/main.swift")
+        let binaryURL = scratchDir.appendingPathComponent("ApexAgentMCPServer")
 
-        let combined = String(decoding: outData + errData, as: UTF8.self)
-        #expect(process.terminationStatus == 0, "ApexAgentXcodePlugin swift test failed:\n\(combined)")
+        let compile = Process()
+        compile.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        compile.arguments = ["swiftc", mainSwift.path, "-o", binaryURL.path]
+        let compileOut = Pipe()
+        let compileErr = Pipe()
+        compile.standardOutput = compileOut
+        compile.standardError = compileErr
+        try compile.run()
+        let compileOutData = compileOut.fileHandleForReading.readDataToEndOfFile()
+        let compileErrData = compileErr.fileHandleForReading.readDataToEndOfFile()
+        compile.waitUntilExit()
+        #expect(
+            compile.terminationStatus == 0,
+            "Failed to compile ApexAgentMCPServer: \(String(decoding: compileOutData + compileErrData, as: UTF8.self))"
+        )
+
+        let verifyScript = pluginDir.appendingPathComponent("Tools/verify_stdio.py")
+        let verify = Process()
+        verify.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        verify.arguments = [verifyScript.path, binaryURL.path]
+        let verifyOut = Pipe()
+        let verifyErr = Pipe()
+        verify.standardOutput = verifyOut
+        verify.standardError = verifyErr
+        try verify.run()
+        let verifyOutData = verifyOut.fileHandleForReading.readDataToEndOfFile()
+        let verifyErrData = verifyErr.fileHandleForReading.readDataToEndOfFile()
+        verify.waitUntilExit()
+        #expect(
+            verify.terminationStatus == 0,
+            "verify_stdio.py failed: \(String(decoding: verifyOutData + verifyErrData, as: UTF8.self))"
+        )
+
+        for (flag, arg) in [("--ask", "status?"), ("--task", "do work")] {
+            let cli = Process()
+            cli.executableURL = binaryURL
+            cli.arguments = [flag, arg]
+            let cliOut = Pipe()
+            let cliErr = Pipe()
+            cli.standardOutput = cliOut
+            cli.standardError = cliErr
+            try cli.run()
+            let cliOutData = cliOut.fileHandleForReading.readDataToEndOfFile()
+            let cliErrData = cliErr.fileHandleForReading.readDataToEndOfFile()
+            cli.waitUntilExit()
+            #expect(cli.terminationStatus == 78)
+            #expect(String(decoding: cliOutData, as: UTF8.self).isEmpty)
+            #expect(String(decoding: cliErrData, as: UTF8.self).contains("NOT executed"))
+        }
     }
 }
