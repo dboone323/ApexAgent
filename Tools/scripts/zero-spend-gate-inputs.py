@@ -89,8 +89,35 @@ def profile(path, owner_home):
     print(f"Loaded ordinary loopback profile; denied {len(listeners)} existing TCP listeners.")
 
 
+# Inspect generated launch metadata only. Never resolve the values or look up
+# credentials from the host. This check complements the scrubbed parent env.
+PAID_PROVIDER_KEYS = {
+    "ANTHROPIC_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+    "GROQ_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "XAI_API_KEY", "ZAI_API_KEY",
+    "BRAVE_SEARCH_API_KEY", "TAVILY_API_KEY",
+}
+
+
+def validate_plan_environment(node):
+    if isinstance(node, list):
+        for entry in node:
+            validate_plan_environment(entry)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key in {"EnvironmentVariables", "TestingEnvironmentVariables"}:
+                if not isinstance(value, dict):
+                    raise ValueError("invalid test-plan environment")
+                if any(value.get(name, "") != "" for name in PAID_PROVIDER_KEYS):
+                    raise ValueError("disallowed provider environment entry in test plan")
+                if value.get(APP_ENV, "appleOnDevice") != "appleOnDevice":
+                    raise ValueError("disallowed provider environment entry in test plan")
+            else:
+                validate_plan_environment(value)
+
+
 def private_plan(source, dest, home):
     data = plistlib.loads(source.read_bytes())
+    validate_plan_environment(data)
     configs = [c for c in data["TestConfigurations"] if c.get("IsEnabled", True)]
     if len(configs) != 1:
         raise ValueError("unexpected canonical test configuration count")
@@ -216,6 +243,8 @@ def main():
         cache_check(*map(Path, args[:3]), args[3])
     elif mode == "profile":
         profile(*map(Path, args))
+    elif mode == "validate-plan":
+        validate_plan_environment(plistlib.loads(Path(args[0]).read_bytes()))
     elif mode == "public-plan":
         private_plan(*map(Path, args))
     elif mode == "run":
