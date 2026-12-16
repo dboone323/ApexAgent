@@ -5,8 +5,9 @@
 # Scope:
 #   * Compiler/build diagnostics (source-anchored or tool-anchored warnings/errors).
 #   * App Intents runtime connection diagnostics (com.apple.linkd.autoShortcut).
-#   Timestamped xctest-host log lines that are neither of the above are runtime noise
-#   and are counted but not treated as build/App Intents diagnostics.
+#   Timestamped xctest-host log lines and [PROBE] test-host stdout lines that are
+#   neither of the above are runtime noise and are counted but not treated as
+#   build/App Intents diagnostics.
 #
 # Usage:
 #   zero-warning-gate.sh --log <path> [--exclusions <tsv>]
@@ -77,8 +78,8 @@ matched="$work/matched.txt"
 # Every line carrying a diagnostic keyword.
 grep -nE '(warning|error): ' "$LOG" > "$all" 2>/dev/null || true
 
-# Timestamped xctest-host lines are runtime logs, not compiler diagnostics.
-runtime_prefix='^[0-9]+:[0-9]{4}-[0-9]{2}-[0-9]{2} .*xctest\['
+# Timestamped xctest-host lines and [PROBE] test-process stdout lines are runtime logs, not compiler diagnostics.
+runtime_prefix='^[0-9]+:([0-9]{4}-[0-9]{2}-[0-9]{2} .*xctest\[|\[PROBE\] )'
 # App Intents runtime connection to the LinkD autoShortcut service.
 appintents_pattern='com\.apple\.linkd\.autoShortcut'
 

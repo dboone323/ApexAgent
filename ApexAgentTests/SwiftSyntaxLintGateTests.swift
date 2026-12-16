@@ -222,4 +222,37 @@ struct SwiftSyntaxLintGateTests {
         #expect(missingExclusions.status == 2, "trailing --exclusions did not exit 2")
         #expect(missingExclusions.output.contains("usage"), "missing --exclusions did not print usage")
     }
+
+    @Test("Zero-warning gate classifies [PROBE] runtime stdout lines as runtime noise rather than compiler errors")
+    func zeroWarningGateTreatsProbeStdoutAsRuntimeNoise() throws {
+        let root = repoRootURL()
+        let realExclusions = try String(contentsOf: root.appendingPathComponent("Tools/zero-warning-exclusions.tsv"), encoding: .utf8)
+
+        let probeLog = """
+        Build complete!
+        [PROBE] Ollama probe failed with error: Error Domain=OllamaAgentEngine Code=404 "Ollama returned HTTP 404" UserInfo={NSLocalizedDescription=Ollama returned HTTP 404}; skipping probe.
+        [PROBE] Ollama stream warning: retrying after transient timeout.
+        """
+        let probeResult = try runZeroWarningGate(logText: probeLog, exclusionsText: realExclusions)
+        #expect(probeResult.status == 0, "[PROBE] runtime lines were falsely rejected: \(probeResult.output)")
+        #expect(probeResult.output.contains("RESULT: PASS"))
+        #expect(probeResult.output.contains("out-of-scope runtime log lines: 2"))
+        #expect(!probeResult.output.contains("UNEXCLUDED COMPILER ERROR"))
+    }
+
+    @Test("Zero-warning gate still rejects source-anchored compiler diagnostics that mention [PROBE]")
+    func zeroWarningGateRejectsCompilerDiagnosticMentioningProbe() throws {
+        let root = repoRootURL()
+        let realExclusions = try String(contentsOf: root.appendingPathComponent("Tools/zero-warning-exclusions.tsv"), encoding: .utf8)
+
+        let compilerError = "/repo/ApexAgentTests/ChatProbeTests.swift:147:19: error: [PROBE] unexpected failure\n"
+        let errorResult = try runZeroWarningGate(logText: compilerError, exclusionsText: realExclusions)
+        #expect(errorResult.status != 0, "source-anchored compiler error mentioning [PROBE] was not rejected")
+        #expect(errorResult.output.contains("UNEXCLUDED COMPILER ERROR"))
+
+        let compilerWarning = "/repo/ApexAgentTests/ChatProbeTests.swift:147:19: warning: [PROBE] unused result\n"
+        let warningResult = try runZeroWarningGate(logText: compilerWarning, exclusionsText: realExclusions)
+        #expect(warningResult.status != 0, "source-anchored compiler warning mentioning [PROBE] was not rejected")
+        #expect(warningResult.output.contains("UNEXCLUDED COMPILER DIAGNOSTIC"))
+    }
 }
