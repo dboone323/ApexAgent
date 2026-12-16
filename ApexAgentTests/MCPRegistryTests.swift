@@ -377,4 +377,45 @@ struct MCPRegistryTests {
         #expect(report.publisherTrust.isTrusted == true)
         #expect(report.isSafeToInstall == true)
     }
+
+    // MARK: - 9. Xcode MCP Plugin Handoff Honesty (#339 / #243)
+
+    @Test func testXcodeMCPPluginOnlyExposesWiredCapabilities() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let pluginDir = repoRoot.appendingPathComponent("ApexAgentXcodePlugin", isDirectory: true)
+        let manifestURL = pluginDir.appendingPathComponent("plugin.json")
+        let manifestData = try Data(contentsOf: manifestURL)
+        let manifestJSON = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any]
+        let skills = try #require(manifestJSON?["skills"] as? [[String: Any]])
+        let skillNames = skills.compactMap { $0["name"] as? String }
+        #expect(skillNames == ["index-notes"])
+        #expect(!skillNames.contains("run-agent-task"))
+        #expect(!skillNames.contains("ask-apex-agent"))
+
+        let scratchDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("apex-xcode-plugin-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratchDir) }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = [
+            "swift", "test",
+            "--package-path", pluginDir.path,
+            "--scratch-path", scratchDir.path
+        ]
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+        try process.run()
+        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+
+        let combined = String(decoding: outData + errData, as: UTF8.self)
+        #expect(process.terminationStatus == 0, "ApexAgentXcodePlugin swift test failed:\n\(combined)")
+    }
 }
