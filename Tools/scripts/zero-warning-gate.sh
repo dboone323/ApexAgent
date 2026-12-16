@@ -83,7 +83,8 @@ process_line() {
     is_error=1
   fi
 
-  while IFS='|' read -r pattern scope reason ref required; do
+  while IFS='|' read -r pattern scope reason ref required || [ -n "${pattern:-}" ]; do
+    [ "$pattern" = "pattern" ] && [ "$scope" = "scope" ] && continue
     [ -z "${pattern:-}" ] && continue
     case "$pattern" in \#*) continue ;; esac
     if [[ "$full" =~ $pattern ]]; then
@@ -130,7 +131,8 @@ while IFS= read -r line; do
 done < "$appintents"
 
 # Required exclusions must actually match, or the allowlist is stale.
-while IFS='|' read -r pattern scope reason ref required; do
+while IFS='|' read -r pattern scope reason ref required || [ -n "${pattern:-}" ]; do
+  [ "$pattern" = "pattern" ] && [ "$scope" = "scope" ] && continue
   [ -z "${pattern:-}" ] && continue
   case "$pattern" in \#*) continue ;; esac
   [ "${required:-0}" = "1" ] || continue

@@ -153,7 +153,7 @@ struct SwiftSyntaxLintGateTests {
         let result = try runZeroWarningGate(logText: log, exclusionsText: exclusions)
         let reportedEmptyReason = result.output.contains("EMPTY REASON")
         #expect(result.status != 0)
-        #expect(reportedEmptyReason, "the gate did not report an empty reason")
+        #expect(reportedEmptyReason, "the gate did not report an empty reason; output=\(result.output)")
     }
 
     @Test("Zero-warning gate rejects a required exclusion that no longer matches")
