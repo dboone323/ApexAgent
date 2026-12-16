@@ -73,8 +73,10 @@ struct ChatProbeTests {
         let installedModels = (try? JSONDecoder().decode(TagsResponse.self, from: tagsData))?.models.map(\.name) ?? []
         // /api/tags exposes names only, not capabilities; an embedding-only model
         // (e.g. nomic-embed-text) or one without tool support would fail /api/chat.
-        // Filter to a model that advertises both chat and tools before picking.
-        func supportsChatAndTools(_ name: String) async -> Bool {
+        // Ollama advertises "completion" (not "chat") for chat models, so require
+        // completion+tools before picking — otherwise every model is rejected and
+        // the probe silently skips.
+        func supportsCompletionAndTools(_ name: String) async -> Bool {
             var showReq = URLRequest(url: URL(string: "\(base)/api/show")!)
             showReq.httpMethod = "POST"
             showReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -82,15 +84,15 @@ struct ChatProbeTests {
             guard let (data, _) = try? await URLSession.shared.data(for: showReq),
                   let show = try? JSONDecoder().decode(ShowResponse.self, from: data),
                   let caps = show.capabilities else { return false }
-            return caps.contains("chat") && caps.contains("tools")
+            return caps.contains("completion") && caps.contains("tools")
         }
         var installedModel: String?
-        for name in installedModels where await supportsChatAndTools(name) {
+        for name in installedModels where await supportsCompletionAndTools(name) {
             installedModel = name
             break
         }
         guard let chosenModel = installedModel else {
-            print("[PROBE] no installed model supports chat+tools; skipping live chat test.")
+            print("[PROBE] no installed model supports completion+tools; skipping live chat test.")
             return
         }
         print("[PROBE] using model \(chosenModel)")

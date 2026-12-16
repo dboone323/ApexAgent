@@ -434,7 +434,15 @@ struct OllamaEndpoint: Sendable, Equatable {
         // accept a host like "127.0.0.1.attacker.example" as loopback.)
         let parts = h.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 4 else { return false }
-        let octets = parts.compactMap { Int($0) }
+        // Digits only, no leading zeros (except the single octet "0"):
+        // inet_aton reads "0127" as octal 87, so a leading zero would validate
+        // as 127 yet resolve to 87.0.0.1 — a non-loopback bypass.
+        let octets = parts.compactMap { octet -> Int? in
+            guard !octet.isEmpty,
+                  octet.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+                  !(octet.count > 1 && octet.hasPrefix("0")) else { return nil }
+            return Int(octet)
+        }
         guard octets.count == 4, octets.allSatisfy({ $0 >= 0 && $0 <= 255 }) else { return false }
         return octets[0] == 127
     }

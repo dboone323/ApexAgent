@@ -1150,5 +1150,16 @@ struct OllamaEndpointTests {
         #expect(throws: OllamaEndpointError.self) {
             try OllamaEndpoint(string: "http://127.0.0.256:11434")
         }
+        // Leading-zero octets: inet_aton reads them as octal (0127 -> 87), so the
+        // validator must reject any leading zero except the single octet "0".
+        #expect(throws: OllamaEndpointError.self) {
+            try OllamaEndpoint(string: "http://0127.0.0.1:11434")
+        }
+        #expect(throws: OllamaEndpointError.self) {
+            try OllamaEndpoint(string: "http://127.00.0.1:11434")
+        }
+        #expect(throws: OllamaEndpointError.self) {
+            try OllamaEndpoint(string: "http://+127.0.0.1:11434")
+        }
     }
 }
