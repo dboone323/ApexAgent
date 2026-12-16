@@ -12,7 +12,7 @@ import SwiftData
 import SharedModels
 import AppKit
 
-@Suite("Agent Profile Tests")
+@Suite("Agent Profile Tests", .serialized)
 struct AgentProfileTests {
 
     @MainActor

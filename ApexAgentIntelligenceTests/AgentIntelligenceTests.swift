@@ -37,7 +37,7 @@ func withBound<T: Sendable>(
     }
 }
 
-@Suite("Agent Intelligence", .tags(.foundationModels))
+@Suite("Agent Intelligence", .tags(.foundationModels), .serialized)
 struct AgentIntelligenceTests {
 
     /// Verifies ConveneMeetingTool either produces a valid debate transcript
