@@ -104,6 +104,7 @@ cached_plan() {
     sdk="$(/usr/bin/xcrun --sdk macosx --show-sdk-version)"
     local path="$warm/Build/Products/ApexAgent_${plan}_macosx${sdk}-arm64.xctestrun"
     test -s "$path"
+    "${clean[@]}" "${inputs[@]}" validate-plan "$path" || return
     printf '%s\n' "$path"
 }
 signed_local() {
