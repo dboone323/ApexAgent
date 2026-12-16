@@ -56,6 +56,7 @@ compiler="$work/compiler.txt"
 appintents="$work/appintents.txt"
 runtime_other="$work/runtime_other.txt"
 matched="$work/matched.txt"
+: > "$matched"
 
 # Every line carrying a diagnostic keyword.
 grep -nE '(warning|error): ' "$LOG" > "$all" 2>/dev/null || true
