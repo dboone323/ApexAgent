@@ -130,16 +130,17 @@ struct SwiftSyntaxLintGateTests {
         Build complete!
         """
         let cleanResult = try runZeroWarningGate(logText: clean, exclusionsText: realExclusions)
-        #expect(cleanResult.status == 0, "clean log was rejected: \(cleanResult.output)")
+        #expect(cleanResult.status == 0, "clean log was rejected")
         #expect(cleanResult.output.contains("RESULT: PASS"))
 
         let newWarning = """
         /repo/ApexAgent/Foo.swift:42:9: warning: unconditionally forced unwrap 'value' [force_unwrap]
         """
         let newResult = try runZeroWarningGate(logText: newWarning, exclusionsText: realExclusions)
+        let rejectedNewWarning = newResult.output.contains("UNEXCLUDED COMPILER DIAGNOSTIC")
+            && newResult.output.contains("force_unwrap")
         #expect(newResult.status != 0, "a new warning was not rejected")
-        #expect(newResult.output.contains("UNEXCLUDED COMPILER WARNING"))
-        #expect(newResult.output.contains("force_unwrap"))
+        #expect(rejectedNewWarning, "the new warning was not reported as unexcluded")
     }
 
     @Test("Zero-warning gate rejects an exclusion with an empty written reason")
@@ -150,8 +151,9 @@ struct SwiftSyntaxLintGateTests {
         """
         let log = "/repo/ApexAgent/Foo.swift:1:1: warning: unused variable 'x' [-Wunused-variable]\n"
         let result = try runZeroWarningGate(logText: log, exclusionsText: exclusions)
+        let reportedEmptyReason = result.output.contains("EMPTY REASON")
         #expect(result.status != 0)
-        #expect(result.output.contains("EMPTY REASON"))
+        #expect(reportedEmptyReason, "the gate did not report an empty reason")
     }
 
     @Test("Zero-warning gate rejects a required exclusion that no longer matches")
@@ -162,7 +164,8 @@ struct SwiftSyntaxLintGateTests {
         """
         let log = "Build complete!\n"
         let result = try runZeroWarningGate(logText: log, exclusionsText: exclusions)
+        let reportedStaleExclusion = result.output.contains("STALE REQUIRED EXCLUSION")
         #expect(result.status != 0)
-        #expect(result.output.contains("STALE REQUIRED EXCLUSION"))
+        #expect(reportedStaleExclusion, "the gate did not report a stale required exclusion")
     }
 }
