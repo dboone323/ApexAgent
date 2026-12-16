@@ -41,6 +41,26 @@ class HostIsolationProfileTests(unittest.TestCase):
             self.assertIn("(deny network*)", profile_text)
             self.assertIn('(allow network-outbound (remote ip "localhost:*"))', profile_text)
 
+            # Positive control: the same profile must allow unprotected operations,
+            # proving the sandbox starts and the denials below are real credential
+            # restrictions — not a sandbox-launch/profile error that would make
+            # the negative probes pass vacuously.
+            control_file = owner_home / "unprotected.txt"
+            control_file.write_text("unprotected-content")
+            control_read = subprocess.run(
+                ["/usr/bin/sandbox-exec", "-f", str(sb_path), "/bin/cat", str(control_file)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(control_read.returncode, 0, "sandbox must start and allow unprotected reads")
+            self.assertIn("unprotected-content", control_read.stdout)
+            control_write = owner_home / "unprotected-new.txt"
+            write_control = subprocess.run(
+                ["/usr/bin/sandbox-exec", "-f", str(sb_path), "/usr/bin/touch", str(control_write)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(write_control.returncode, 0, "sandbox must start and allow unprotected writes")
+            self.assertTrue(control_write.exists())
+
             read_attempt = subprocess.run(
                 ["/usr/bin/sandbox-exec", "-f", str(sb_path), "/bin/cat", str(secret_file)],
                 capture_output=True, text=True, check=False,
