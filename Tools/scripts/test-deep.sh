@@ -11,6 +11,17 @@ cd "$(dirname "$0")/../.." || exit 99
 mkdir -p build runs
 rm -rf build/ApexAgent-UnitTests.xcresult
 LOG="runs/test-deep.xcodebuild.log"
+DONE="${LOG}.done"
+
+finish() {
+  local status=$?
+  printf '%s %s\n' "$status" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DONE"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+rm -f "$DONE"
 : > "$LOG"
 
 python3 -B Tools/scripts/coverage_receipt.py begin build/ApexAgent-UnitTests.xcresult

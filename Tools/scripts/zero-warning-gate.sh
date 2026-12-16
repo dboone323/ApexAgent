@@ -66,9 +66,12 @@ runtime_prefix='^[0-9]+:[0-9]{4}-[0-9]{2}-[0-9]{2} .*xctest\['
 # App Intents runtime connection to the LinkD autoShortcut service.
 appintents_pattern='com\.apple\.linkd\.autoShortcut'
 
-grep -vE "$runtime_prefix" "$all" | grep -v "$appintents_pattern" > "$compiler" 2>/dev/null || true
-grep -nE "$appintents_pattern" "$LOG" > "$appintents" 2>/dev/null || true
-grep -E "$runtime_prefix" "$all" | grep -v "$appintents_pattern" > "$runtime_other" 2>/dev/null || true
+# Only runtime xctest-host lines carrying the service are App Intents runtime
+# diagnostics. A source-anchored compiler warning that merely mentions the
+# service stays in the compiler scope and must be excluded on its own terms.
+grep -vE "$runtime_prefix" "$all" > "$compiler" 2>/dev/null || true
+grep -E "$runtime_prefix" "$all" | grep -E "$appintents_pattern" > "$appintents" 2>/dev/null || true
+grep -E "$runtime_prefix" "$all" | grep -vE "$appintents_pattern" > "$runtime_other" 2>/dev/null || true
 
 total=0
 excluded=0
@@ -88,6 +91,14 @@ process_line() {
     [ -z "${pattern:-}" ] && continue
     case "$pattern" in \#*) continue ;; esac
     if [[ "$full" =~ $pattern ]]; then
+      case "$scope" in
+        *runtime*|*appintent*|*connection*)
+          [ "$kind" = "appintents" ] || continue
+          ;;
+        *compiler*|*build*)
+          [ "$kind" = "compiler" ] || continue
+          ;;
+      esac
       matched_pattern="$pattern"
       matched_reason="$reason"
       matched_ref="$ref"
@@ -136,7 +147,7 @@ while IFS='|' read -r pattern scope reason ref required || [ -n "${pattern:-}" ]
   [ -z "${pattern:-}" ] && continue
   case "$pattern" in \#*) continue ;; esac
   [ "${required:-0}" = "1" ] || continue
-  if ! awk -F'\t' -v p="$pattern" '$1 == p && $2 == 1 { found = 1 } END { exit !found }' "$matched"; then
+  if ! ZW_PATTERN="$pattern" awk -F'\t' '$1 == ENVIRON["ZW_PATTERN"] && $2 == 1 { found = 1 } END { exit !found }' "$matched"; then
     unexcluded=$((unexcluded + 1))
     printf 'STALE REQUIRED EXCLUSION (no matching diagnostic): %s\n' "$pattern" >&2
   fi

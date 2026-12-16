@@ -153,7 +153,7 @@ struct SwiftSyntaxLintGateTests {
         let result = try runZeroWarningGate(logText: log, exclusionsText: exclusions)
         let reportedEmptyReason = result.output.contains("EMPTY REASON")
         #expect(result.status != 0)
-        #expect(reportedEmptyReason, "the gate did not report an empty reason; output=\(result.output)")
+        #expect(reportedEmptyReason, "the gate did not report an empty reason")
     }
 
     @Test("Zero-warning gate rejects a required exclusion that no longer matches")
@@ -167,5 +167,30 @@ struct SwiftSyntaxLintGateTests {
         let reportedStaleExclusion = result.output.contains("STALE REQUIRED EXCLUSION")
         #expect(result.status != 0)
         #expect(reportedStaleExclusion, "the gate did not report a stale required exclusion")
+    }
+
+    @Test("Zero-warning gate rejects a source-anchored warning that mentions the LinkD service")
+    func zeroWarningGateRejectsSourceAnchoredServiceWarning() throws {
+        let root = repoRootURL()
+        let realExclusions = try String(contentsOf: root.appendingPathComponent("Tools/zero-warning-exclusions.tsv"), encoding: .utf8)
+        let log = "/repo/ApexAgent/Foo.swift:1:1: warning: 'com.apple.linkd.autoShortcut' is deprecated\n"
+        let result = try runZeroWarningGate(logText: log, exclusionsText: realExclusions)
+        let rejectedServiceWarning = result.output.contains("UNEXCLUDED COMPILER DIAGNOSTIC")
+            && result.output.contains("com.apple.linkd.autoShortcut")
+        #expect(result.status != 0, "a source-anchored service warning was not rejected")
+        #expect(rejectedServiceWarning, "the service warning was not reported as an unexcluded compiler diagnostic")
+    }
+
+    @Test("Zero-warning gate preserves regex backslashes in required-exclusion matching")
+    func zeroWarningGatePreservesEscapedRequiredPattern() throws {
+        let exclusions = """
+        pattern|scope|reason|ref|required
+        Foo\\.bar|build|Reason.|#338|1
+        """
+        let log = "/repo/ApexAgent/Foo.swift:1:1: warning: use Foo.bar instead [-Wunused-variable]\n"
+        let result = try runZeroWarningGate(logText: log, exclusionsText: exclusions)
+        let acceptedEscapedRequired = !result.output.contains("STALE REQUIRED EXCLUSION")
+        #expect(result.status == 0, "a valid escaped required exclusion was rejected")
+        #expect(acceptedEscapedRequired, "the gate falsely reported a stale required exclusion")
     }
 }
