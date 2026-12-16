@@ -89,4 +89,137 @@ struct SwiftSyntaxLintGateTests {
         #expect(report.issues.isEmpty)
         #expect(report.formatSummary().hasPrefix("PASS:"))
     }
+
+    // MARK: - Zero-warning gate (#338)
+
+    private func runZeroWarningGateScript(_ arguments: [String]) throws -> (status: Int32, output: String) {
+        let script = repoRootURL().appendingPathComponent("Tools/scripts/zero-warning-gate.sh")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script.path] + arguments
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+        try process.run()
+        process.waitUntilExit()
+        let out = String(data: stdout.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let err = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return (process.terminationStatus, out + "\n" + err)
+    }
+
+    private func runZeroWarningGate(logText: String, exclusionsText: String) throws -> (status: Int32, output: String) {
+        let root = repoRootURL()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zero-warning-gate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("gate.log")
+        let exclusionsURL = dir.appendingPathComponent("exclusions.tsv")
+        try logText.write(to: logURL, atomically: true, encoding: .utf8)
+        try exclusionsText.write(to: exclusionsURL, atomically: true, encoding: .utf8)
+
+        return try runZeroWarningGateScript(["--log", logURL.path, "--exclusions", exclusionsURL.path])
+    }
+
+    @Test("Zero-warning gate passes a clean log and rejects a new warning with no exclusion")
+    func zeroWarningGatePassesCleanAndRejectsNewWarning() throws {
+        let root = repoRootURL()
+        let realExclusions = try String(contentsOf: root.appendingPathComponent("Tools/zero-warning-exclusions.tsv"), encoding: .utf8)
+
+        let clean = """
+        Build target ApexAgent
+        CompileSwift normal arm64 /repo/ApexAgent/Foo.swift
+        Build complete!
+        """
+        let cleanResult = try runZeroWarningGate(logText: clean, exclusionsText: realExclusions)
+        #expect(cleanResult.status == 0, "clean log was rejected")
+        #expect(cleanResult.output.contains("RESULT: PASS"))
+
+        let newWarning = """
+        /repo/ApexAgent/Foo.swift:42:9: warning: unconditionally forced unwrap 'value' [force_unwrap]
+        """
+        let newResult = try runZeroWarningGate(logText: newWarning, exclusionsText: realExclusions)
+        let rejectedNewWarning = newResult.output.contains("UNEXCLUDED COMPILER DIAGNOSTIC")
+            && newResult.output.contains("force_unwrap")
+        #expect(newResult.status != 0, "a new warning was not rejected")
+        #expect(rejectedNewWarning, "the new warning was not reported as unexcluded")
+    }
+
+    @Test("Zero-warning gate rejects an exclusion with an empty written reason")
+    func zeroWarningGateRejectsEmptyReason() throws {
+        let exclusions = """
+        pattern|scope|reason|ref|required
+        (unused variable)|build||#338|1
+        """
+        let log = "/repo/ApexAgent/Foo.swift:1:1: warning: unused variable 'x' [-Wunused-variable]\n"
+        let result = try runZeroWarningGate(logText: log, exclusionsText: exclusions)
+        let reportedEmptyReason = result.output.contains("EMPTY REASON")
+        #expect(result.status != 0)
+        #expect(reportedEmptyReason, "the gate did not report an empty reason")
+    }
+
+    @Test("Zero-warning gate rejects a required exclusion that no longer matches")
+    func zeroWarningGateRejectsStaleRequiredExclusion() throws {
+        let exclusions = """
+        pattern|scope|reason|ref|required
+        (never appears)|build|Reason.|#338|1
+        """
+        let log = "Build complete!\n"
+        let result = try runZeroWarningGate(logText: log, exclusionsText: exclusions)
+        let reportedStaleExclusion = result.output.contains("STALE REQUIRED EXCLUSION")
+        #expect(result.status != 0)
+        #expect(reportedStaleExclusion, "the gate did not report a stale required exclusion")
+    }
+
+    @Test("Zero-warning gate rejects a source-anchored warning that mentions the LinkD service")
+    func zeroWarningGateRejectsSourceAnchoredServiceWarning() throws {
+        let root = repoRootURL()
+        let realExclusions = try String(contentsOf: root.appendingPathComponent("Tools/zero-warning-exclusions.tsv"), encoding: .utf8)
+        let log = "/repo/ApexAgent/Foo.swift:1:1: warning: 'com.apple.linkd.autoShortcut' is deprecated\n"
+        let result = try runZeroWarningGate(logText: log, exclusionsText: realExclusions)
+        let rejectedServiceWarning = result.output.contains("UNEXCLUDED COMPILER DIAGNOSTIC")
+            && result.output.contains("com.apple.linkd.autoShortcut")
+        #expect(result.status != 0, "a source-anchored service warning was not rejected")
+        #expect(rejectedServiceWarning, "the service warning was not reported as an unexcluded compiler diagnostic")
+    }
+
+    @Test("Zero-warning gate preserves regex backslashes in required-exclusion matching")
+    func zeroWarningGatePreservesEscapedRequiredPattern() throws {
+        let exclusions = """
+        pattern|scope|reason|ref|required
+        Foo\\.bar|build|Reason.|#338|1
+        """
+        let log = "/repo/ApexAgent/Foo.swift:1:1: warning: use Foo.bar instead [-Wunused-variable]\n"
+        let result = try runZeroWarningGate(logText: log, exclusionsText: exclusions)
+        let acceptedEscapedRequired = !result.output.contains("STALE REQUIRED EXCLUSION")
+        #expect(result.status == 0, "a valid escaped required exclusion was rejected")
+        #expect(acceptedEscapedRequired, "the gate falsely reported a stale required exclusion")
+    }
+
+    @Test("Zero-warning gate rejects a compiler error even when a build exclusion matches")
+    func zeroWarningGateRejectsCompilerErrorDespiteBuildExclusion() throws {
+        let exclusions = """
+        pattern|scope|reason|ref|required
+        Foo\\.bar|build|Reason.|#338|0
+        """
+        let log = "/repo/ApexAgent/Foo.swift:1:1: error: use Foo.bar instead [-Werror]\n"
+        let result = try runZeroWarningGate(logText: log, exclusionsText: exclusions)
+        let rejectedError = result.output.contains("UNEXCLUDED COMPILER ERROR")
+            && result.output.contains("Foo.bar")
+        #expect(result.status != 0, "a compiler error matching a build exclusion was not rejected")
+        #expect(rejectedError, "the compiler error was not reported as an unexcluded compiler error")
+    }
+
+    @Test("Zero-warning gate rejects missing option values with exit 2 and usage")
+    func zeroWarningGateRejectsMissingOptionValues() throws {
+        let missingLog = try runZeroWarningGateScript(["--log"])
+        #expect(missingLog.status == 2, "trailing --log did not exit 2")
+        #expect(missingLog.output.contains("usage"), "missing --log did not print usage")
+
+        let missingExclusions = try runZeroWarningGateScript(["--exclusions"])
+        #expect(missingExclusions.status == 2, "trailing --exclusions did not exit 2")
+        #expect(missingExclusions.output.contains("usage"), "missing --exclusions did not print usage")
+    }
 }
