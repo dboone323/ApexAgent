@@ -106,3 +106,46 @@ struct CIPipelineValidatorTests {
         #expect(failingReport.passRatePercent < 100.0)
     }
 }
+
+/// #285 — macOS editing priority inversion at `NSCondition waitUntilDate:`.
+///
+/// Root cause (investigated): the Hang Risk is a FRAMEWORK-level `-[NSCondition waitUntilDate:]`
+/// wait on the app's main (user-interactive) thread during the real page link check (network fetch
+/// of a missing target). There is NO first-party main-thread wait: a grep of the Swift sources finds
+/// zero `NSCondition` / `waitUntilDate` / `performWait` in first-party code, and the only first-party
+/// `DispatchSemaphore` waits are CLI verification subcommands (`--proactive-verify`,
+/// `--personal-context-verify`), not the edit path. The archived evidence (`ui.xcresult`, system log,
+/// `full.log`) stores the warning WITHOUT symbolicated stacks, so this guard rests on code inspection:
+/// it fails if a first-party version of the wait/block is reintroduced into the link-review path.
+/// It does NOT suppress the runtime Hang Risk checker (that still runs in the UI test via
+/// Performance Diagnostics). Note: `make test-deep` runs the UNIT plan; the UI test that observes the
+/// warning is separate (`make test-ui`, `ApexAgent-UITests` plan).
+@Suite("Batch 35b — #285 priority-inversion: no first-party main-thread block in the link-review path")
+struct PriorityInversionEditPathGuardTests {
+    private var repoRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    @Test("Link-review path contains no first-party main-thread blocking primitive")
+    func linkReviewPathHasNoFirstPartyMainThreadBlock() throws {
+        let files = [
+            "ApexAgent/UI/SpacesViews.swift",
+            "ApexAgent/UI/ContentView.swift",
+            "ApexAgent/Models/SpaceModels.swift",
+            "ApexAgent/ApexAgentApp.swift",
+            "ApexAgent/WritingToolsSupport.swift",
+        ]
+        // The exact primitives from the Hang Risk trigger + first-party main-thread blocking.
+        let forbidden = ["NSCondition", "waitUntilDate", "performWait", "DispatchQueue.main.sync"]
+        for rel in files {
+            let url = repoRoot.appendingPathComponent(rel)
+            let src = try String(contentsOf: url, encoding: .utf8)
+            for token in forbidden {
+                #expect(!src.contains(token),
+                        "\(rel) must not contain first-party main-thread block '\(token)' (#285)")
+            }
+        }
+    }
+}
