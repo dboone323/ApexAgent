@@ -67,6 +67,11 @@ class HostIsolationProfileTests(unittest.TestCase):
             )
             self.assertNotEqual(read_attempt.returncode, 0)
             self.assertNotIn("synthetic-ssh-key", read_attempt.stdout)
+            # The failure must be a sandbox denial, not a launch/profile error.
+            self.assertTrue(
+                any(s in (read_attempt.stderr or "").lower() for s in ("not permitted", "sandbox", "denied")),
+                f"read denial should be a sandbox denial, got stderr: {read_attempt.stderr!r}",
+            )
 
             write_attempt = subprocess.run(
                 [
