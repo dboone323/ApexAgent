@@ -89,7 +89,7 @@ struct MCPServerHonestyTests {
         #expect(process.terminationStatus == 0)
         let rawOutput = String(decoding: outData, as: UTF8.self)
         let responseLines = rawOutput.split(whereSeparator: \.isNewline).map(String.init)
-        #expect(responseLines.count == 4)
+        try #require(responseLines.count == 4)
 
         let responses = try responseLines.map { line -> [String: Any] in
             guard let json = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
