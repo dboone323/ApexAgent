@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import FoundationModels
 
@@ -75,33 +76,60 @@ struct AppleShortcutsTool: Tool {
         }
         let riskDesc: String? = action == .run ? "Running Apple Shortcut '\(arguments.shortcutName ?? "")'" : nil
 
-        return try await executeWithLogging(arguments: arguments, orchestrator: orchestrator, riskDescription: riskDesc) {
+        let loggedArguments = (action: arguments.action, shortcutName: arguments.shortcutName,
+                               hasInput: arguments.input != nil)
+        return try await executeWithLogging(arguments: loggedArguments, orchestrator: orchestrator, riskDescription: riskDesc) {
             if action == .list {
                 let inventory = try await AppleShortcutInventory.load()
                 return inventory.names.isEmpty ? "No shortcuts installed or shortcuts service is empty."
                     : inventory.names.joined(separator: "\n")
             }
-            var args = [action.rawValue]
-            if let name = arguments.shortcutName {
-                args.append(name)
-                if let input = arguments.input {
-                    args.append(contentsOf: ["--input-type", "text", "--input", input])
-                }
-            }
-            return try await Self.runCommand(executableURL: URL(fileURLWithPath: "/usr/bin/shortcuts"), arguments: args)
+            guard let name = arguments.shortcutName else { return "ERROR: shortcutName is required for 'run' action." }
+            return try await Self.runShortcut(name: name, input: arguments.input)
         }
     }
 
     enum RunError: LocalizedError, Equatable {
-        case timedOut, failed(Int32)
+        case timedOut, failed(Int32), inputUnavailable
 
         var errorDescription: String? {
             switch self {
+            case .inputUnavailable: "Apple Shortcut input could not be prepared."
             case .timedOut: "Apple Shortcut timed out."
             case .failed(-1): "Apple Shortcuts could not be launched."
             case .failed(let code): "Apple Shortcut failed (exit \(code))."
             }
         }
+    }
+
+    static func runShortcut(
+        name: String,
+        input: String?,
+        executableURL: URL = URL(fileURLWithPath: "/usr/bin/shortcuts"),
+        temporaryRoot: URL = FileManager.default.temporaryDirectory,
+        timeoutSeconds: TimeInterval = 60
+    ) async throws -> String {
+        let arguments = ["run", name]
+        guard let input else {
+            return try await runCommand(executableURL: executableURL, arguments: arguments, timeoutSeconds: timeoutSeconds)
+        }
+
+        let fileManager = FileManager.default
+        var template = temporaryRoot.appendingPathComponent("apex-shortcut.XXXXXX").path.utf8CString
+        guard let path = template.withUnsafeMutableBufferPointer({ buffer in
+            buffer.baseAddress.flatMap { mkdtemp($0) }.map { String(cString: $0) }
+        }) else { throw RunError.inputUnavailable }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        defer { try? fileManager.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("input.txt")
+        guard fileManager.createFile(atPath: file.path, contents: Data(input.utf8),
+                                     attributes: [.posixPermissions: 0o600]) else {
+            throw RunError.inputUnavailable
+        }
+        // The deadline runner waits for process exit before the temporary file is removed.
+        return try await runCommand(executableURL: executableURL,
+                                    arguments: arguments + ["--input-path", file.path],
+                                    timeoutSeconds: timeoutSeconds)
     }
 
     // Runtime supplies only the fixed system executable. Native contract tests
