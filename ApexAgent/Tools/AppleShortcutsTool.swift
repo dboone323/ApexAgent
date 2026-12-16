@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import FoundationModels
@@ -76,9 +77,13 @@ struct AppleShortcutsTool: Tool {
         }
         let riskDesc: String? = action == .run ? "Running Apple Shortcut '\(arguments.shortcutName ?? "")'" : nil
 
-        let loggedArguments = (action: arguments.action, shortcutName: arguments.shortcutName,
-                               hasInput: arguments.input != nil)
-        return try await executeWithLogging(arguments: loggedArguments, orchestrator: orchestrator, riskDescription: riskDesc) {
+        let metadata = Self.callMetadata(
+            action: arguments.action, shortcutName: arguments.shortcutName, input: arguments.input
+        )
+        return try await executeWithLogging(
+            arguments: metadata.diagnostics, orchestrator: orchestrator, riskDescription: riskDesc,
+            repeatArguments: metadata.repeatArguments
+        ) {
             if action == .list {
                 let inventory = try await AppleShortcutInventory.load()
                 return inventory.names.isEmpty ? "No shortcuts installed or shortcuts service is empty."
@@ -87,6 +92,14 @@ struct AppleShortcutsTool: Tool {
             guard let name = arguments.shortcutName else { return "ERROR: shortcutName is required for 'run' action." }
             return try await Self.runShortcut(name: name, input: arguments.input)
         }
+    }
+
+    static func callMetadata(action: String, shortcutName: String?, input: String?)
+        -> (diagnostics: String, repeatArguments: String) {
+        let diagnostics = String(describing: (action: action, shortcutName: shortcutName, hasInput: input != nil))
+        guard let input else { return (diagnostics, diagnostics) }
+        let digest = SHA256.hash(data: Data(input.utf8))
+        return (diagnostics, "\(diagnostics) \(digest)")
     }
 
     enum RunError: LocalizedError, Equatable {

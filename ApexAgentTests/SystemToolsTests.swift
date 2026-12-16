@@ -136,6 +136,27 @@ struct SystemToolsTests {
         #expect(try manager.contentsOfDirectory(atPath: root.path) == ["fixture"])
     }
 
+    @Test func shortcutRepeatIdentityDistinguishesRedactedInputs() throws {
+        let detector = RepeatDetector()
+        let inputs = (0..<5).map { "private fixture input \($0)" }
+        let calls = inputs.map { AppleShortcutsTool.callMetadata(action: "run", shortcutName: "Fixture", input: $0) }
+        #expect(Set(calls.map(\.diagnostics)).count == 1)
+        for (input, call) in zip(inputs, calls) {
+            #expect(!call.diagnostics.contains(input))
+            #expect(!call.repeatArguments.contains(input))
+            let key = try #require(RepeatCallKey.make(tool: "run_shortcut", arguments: call.repeatArguments))
+            #expect(detector.record(thread: "fixture", key: key).count == 1)
+        }
+        let repeatCall = AppleShortcutsTool.callMetadata(action: "run", shortcutName: "Fixture", input: inputs[0])
+        let key = try #require(RepeatCallKey.make(tool: "run_shortcut", arguments: repeatCall.repeatArguments))
+        for count in 2...5 {
+            #expect(detector.record(thread: "fixture", key: key).count == count)
+        }
+        let noInput = AppleShortcutsTool.callMetadata(action: "run", shortcutName: "Fixture", input: nil)
+        let emptyInput = AppleShortcutsTool.callMetadata(action: "run", shortcutName: "Fixture", input: "")
+        #expect(noInput.repeatArguments != emptyInput.repeatArguments)
+    }
+
     @Test("OSLogQueryTool retrieves process log entries")
     func testOSLogQueryTool() async throws {
         let orchestrator = AgentOrchestrator()

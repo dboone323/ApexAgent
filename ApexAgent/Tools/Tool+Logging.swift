@@ -59,6 +59,7 @@ extension Tool {
         workingDirectory: String? = nil,
         resultPublication: ToolResultPublication? = nil,
         browserAction: String? = nil,
+        repeatArguments: String? = nil,
         body: () async throws -> String
     ) async throws -> String {
         let toolName = self.name
@@ -73,7 +74,7 @@ extension Tool {
         Logger.tools.debug("Tool called: \(toolName, privacy: .public)")
 
         // Check for infinite tool loops with RepeatDetector
-        if let repeatWarning = await orchestrator.orchestrator.checkRepeat(tool: toolName, arguments: argsString) {
+        if let repeatWarning = await orchestrator.orchestrator.checkRepeat(tool: toolName, arguments: repeatArguments ?? argsString) {
             await orchestrator.orchestrator.logToolEnd(name: toolName, result: repeatWarning, status: .failed("Loop detected"))
             return repeatWarning
         }
