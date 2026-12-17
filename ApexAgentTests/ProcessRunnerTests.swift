@@ -202,3 +202,15 @@ func writeFileFiresAfterFileEditHookWithToolName() async throws {
     #expect(result.hasPrefix("✅"))
     #expect(try String(contentsOf: marker, encoding: .utf8) == "after_file_edit|write_file\n")
 }
+
+@Test
+func docsLifecycleHookExampleHasValidUUIDAndDecodes() throws {
+    let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let docs = try String(contentsOf: repoRoot.appendingPathComponent("docs/local-lifecycle-hooks.md"), encoding: .utf8)
+    let uuidString = "8F3A1C2E-4B5D-4E6F-8A9B-0C1D2E3F4A5B"
+    #expect(docs.contains("\"id\": \"\(uuidString)\""))
+    let uuid = try #require(UUID(uuidString: uuidString))
+    let json = #"{"version":1,"hooks":[{"id":"\#(uuid.uuidString)","event":"after_file_edit","scriptPath":"/bin/true","timeoutSeconds":1,"failurePolicy":"warn","enabled":true}]}"#
+    let config = try JSONDecoder().decode(LifecycleHookConfig.self, from: Data(json.utf8))
+    #expect(config.hooks.first?.id == uuid)
+}

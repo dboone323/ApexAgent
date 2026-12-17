@@ -18,7 +18,7 @@ The script receives exactly two argv values: the event name and the tool name. I
   "version": 1,
   "hooks": [
     {
-      "id": "notify-edit",
+      "id": "8F3A1C2E-4B5D-4E6F-8A9B-0C1D2E3F4A5B",
       "event": "after_file_edit",
       "scriptPath": "/Users/you/bin/notify-edit.sh",
       "timeoutSeconds": 5,

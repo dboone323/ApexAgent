@@ -170,7 +170,10 @@ extension Tool {
                 let hookOutcome = await LifecycleHookRunner.shared.fire(event: .afterTool, toolName: toolName)
                 if case .failed(let policy, _) = hookOutcome, policy == .failRun {
                     lifecycleOutcome = .failed
-                    return "ERROR: post-tool lifecycle hook failed for \(toolName)."
+                    result = "ERROR: post-tool lifecycle hook failed for \(toolName)."
+                } else if case .failed(let policy, let hookResults) = hookOutcome, policy == .warn {
+                    let detail = hookResults.map(\.stderr).joined(separator: "; ")
+                    AppLog.warning(.toolbox, "after_tool hook failed for \(toolName): \(detail.isEmpty ? "non-zero exit" : detail)")
                 }
             }
 
