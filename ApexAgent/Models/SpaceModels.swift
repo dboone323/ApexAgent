@@ -151,6 +151,12 @@ struct SpaceTeammateDefinition: Codable, Equatable, Sendable {
 }
 
 /// One owner-requested local review checkpoint. Not a model memory store.
+///
+/// Priority-inversion note (#285): the real page link check performs network fetches on a
+/// default-QoS thread; the app's main (user-interactive) thread can observe a framework-level
+/// blocking wait (the #285 Hang Risk pattern) while waiting for that fetch. There is deliberately
+/// NO first-party main-thread wait in this path. The guard test
+/// `PriorityInversionEditPathGuardTests` fails if a first-party block is reintroduced.
 struct SpaceTeammateLinkReview: Codable, Equatable, Sendable {
     enum Phase: String, Codable, Sendable { case queued, completed, inputChanged }
     let id: UUID
