@@ -245,6 +245,12 @@ struct GateQueueWorkerTests {
             try? FileManager.default.removeItem(at: projectDir)
         }
 
+        // Isolate from the machine-wide Mac gate lock: give this fixture a private lock directory.
+        let lockDir = try createTempDirectory(prefix: "apex-stale-lock").appendingPathComponent("gate.lock.d")
+        defer {
+            try? FileManager.default.removeItem(at: lockDir.deletingLastPathComponent())
+        }
+
         // Simulate a crashed worker leaving an in-progress file
         let staleFileURL = queueDir.appendingPathComponent("crashed-job.in-progress.json")
         let dummySpec = GateJobSpec(
@@ -254,13 +260,16 @@ struct GateQueueWorkerTests {
         )
         try (try dummySpec.toJSONData()).write(to: staleFileURL)
 
-        let worker = GateQueueWorker(registeredProjects: [projectDir])
+        let lock = GateSlotLock(lockDirectoryURL: lockDir, staleTimeout: 3600, pollInterval: 0.05)
+        let worker = GateQueueWorker(registeredProjects: [projectDir], lock: lock)
         let recoveries = await worker.recoverStaleInProgressJobs()
 
-        #expect(recoveries.count == 1)
-        #expect(recoveries[0].jobName == "crashed-job")
-        #expect(FileManager.default.fileExists(atPath: recoveries[0].recoveredFileURL.path))
-        #expect(FileManager.default.fileExists(atPath: recoveries[0].reportURL.path))
+        // Fatal requirement before indexing: a wrong count must fail the test, not trap on [0].
+        try #require(recoveries.count == 1)
+        let recovery = try #require(recoveries.first)
+        #expect(recovery.jobName == "crashed-job")
+        #expect(FileManager.default.fileExists(atPath: recovery.recoveredFileURL.path))
+        #expect(FileManager.default.fileExists(atPath: recovery.reportURL.path))
         #expect(!FileManager.default.fileExists(atPath: staleFileURL.path))
 
         // Ensure pending jobs count is zero (not silently re-queued)
