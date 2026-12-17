@@ -352,6 +352,60 @@ for line in sys.stdin:
         #expect(output.contains("Computed hash for: ApexAgentIssue88"))
     }
 
+    @Test @MainActor
+    func disabledMCPServerSkillsAreHiddenAndEnabledVisible() async throws {
+        let root = try makeTestSandboxDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let script = root.appendingPathComponent("probe_server.py")
+        try """
+        import json, sys
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n")
+            sys.stdout.flush()
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except Exception:
+                continue
+            method = msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": msg.get("id"), "result": {
+                    "protocolVersion": "2024-11-05", "capabilities": {},
+                    "serverInfo": {"name": "Probe", "version": "1"}}})
+            elif method == "tools/list":
+                send({"jsonrpc": "2.0", "id": msg.get("id"), "result": {"tools": [
+                    {"name": "mcp_enabled_probe", "description": "probe",
+                     "inputSchema": {"type": "object", "properties": {}}}
+                ]}})
+            elif method and msg.get("id") is not None:
+                send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+        """.write(to: script, atomically: true, encoding: .utf8)
+
+        let server = MCPServerConfig(
+            id: UUID(),
+            name: "Probe-\(UUID().uuidString.prefix(6))",
+            command: "/usr/bin/env",
+            arguments: ["python3", script.path]
+        )
+        MCPManager.shared.servers.append(server)
+        defer { MCPManager.shared.servers.removeAll(where: { $0.id == server.id }) }
+
+        let safeName = server.name.lowercased().replacingOccurrences(of: " ", with: "-")
+        let skillID = "mcp-\(safeName)-mcp_enabled_probe"
+
+        MCPManager.shared.setEnabled(false, id: server.id)
+        let disabled = await SkillCatalog.discoverMCPSkills()
+        #expect(!disabled.contains { $0.id == skillID })
+
+        MCPManager.shared.setEnabled(true, id: server.id)
+        let enabled = await SkillCatalog.discoverMCPSkills()
+        #expect(enabled.contains { $0.id == skillID })
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // Test 4: Kill-switch interaction (disabled skill stays disabled in new path)
     // ─────────────────────────────────────────────────────────────────────────

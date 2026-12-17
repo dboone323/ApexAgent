@@ -665,7 +665,7 @@ enum SkillCatalog {
     /// Discovers skills served over real local stdio MCP servers.
     public static func discoverMCPSkills() async -> [ProgressiveSkill] {
         var results: [ProgressiveSkill] = []
-        let servers = await MainActor.run { MCPManager.shared.servers }
+        let servers = await MainActor.run { MCPManager.shared.enabledServers }
         for server in servers {
             let client = await MainActor.run { MCPManager.shared.getClient(for: server) }
             do {
