@@ -277,6 +277,10 @@ struct FileWriteTool: Tool {
                 if !shouldAppend, verifiedContent == arguments.content {
                     edits.record(.succeeded, admittedIn: editGeneration)
                 }
+                let hookOutcome = await LifecycleHookRunner.shared.fire(event: .afterFileEdit, toolName: "write_file")
+                if case .failed(let policy, _) = hookOutcome, policy == .failRun {
+                    return "ERROR: post-edit lifecycle hook failed for write_file."
+                }
                 return "✅ Written \(arguments.content.count) characters to \(expandedPath) [Verified: \(arguments.content.count) chars on disk]"
             }
         }

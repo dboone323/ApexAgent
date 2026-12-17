@@ -52,3 +52,153 @@ struct ProcessRunnerTests {
         #expect(res.stdout.contains("done"))
     }
 }
+
+private struct HookFixture {
+    let dir: URL
+    let configURL: URL
+    let runner: LifecycleHookRunner
+
+    @discardableResult
+    func writeScript(_ name: String, contents: String) throws -> URL {
+        let url = dir.appendingPathComponent(name)
+        try contents.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url
+    }
+
+    func save(_ config: LifecycleHookConfig) throws {
+        try config.save(to: configURL)
+    }
+}
+
+private func makeFixture(hooks: [LifecycleHook]) throws -> HookFixture {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("lifecycle-hook-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let configURL = dir.appendingPathComponent("hooks.json")
+    return HookFixture(dir: dir, configURL: configURL, runner: LifecycleHookRunner(configURL: configURL))
+}
+
+@Test
+func afterToolScriptReceivesOnlyEventAndToolName() async throws {
+    let fixture = try makeFixture(hooks: [])
+    let marker = fixture.dir.appendingPathComponent("marker.txt")
+    let script = try fixture.writeScript("hook.sh", contents: """
+    #!/bin/sh
+    printf '%s|%s\\n' "$1" "$2" > "\(marker.path)"
+    """)
+
+    try fixture.save(LifecycleHookConfig(hooks: [
+        LifecycleHook(event: .afterTool, scriptPath: script.path, timeoutSeconds: 2, failurePolicy: .warn)
+    ]))
+
+    let outcome = await fixture.runner.fire(event: .afterTool, toolName: "shell_exec")
+    #expect(!outcome.isFailure)
+    #expect(try String(contentsOf: marker, encoding: .utf8) == "after_tool|shell_exec\n")
+}
+
+@Test
+func afterFileEditScriptReceivesOnlyEventAndToolName() async throws {
+    let fixture = try makeFixture(hooks: [])
+    let marker = fixture.dir.appendingPathComponent("marker.txt")
+    let script = try fixture.writeScript("hook.sh", contents: """
+    #!/bin/sh
+    printf '%s|%s\\n' "$1" "$2" > "\(marker.path)"
+    """)
+
+    try fixture.save(LifecycleHookConfig(hooks: [
+        LifecycleHook(event: .afterFileEdit, scriptPath: script.path, timeoutSeconds: 2, failurePolicy: .warn)
+    ]))
+
+    let outcome = await fixture.runner.fire(event: .afterFileEdit, toolName: "patch_file")
+    #expect(!outcome.isFailure)
+    #expect(try String(contentsOf: marker, encoding: .utf8) == "after_file_edit|patch_file\n")
+}
+
+@Test
+func timeoutIsReportedEvenWhenFailurePolicyIsWarn() async throws {
+    let fixture = try makeFixture(hooks: [])
+    let script = try fixture.writeScript("slow.sh", contents: """
+    #!/bin/sh
+    sleep 5
+    """)
+
+    try fixture.save(LifecycleHookConfig(hooks: [
+        LifecycleHook(event: .afterTool, scriptPath: script.path, timeoutSeconds: 0.2, failurePolicy: .warn)
+    ]))
+
+    let outcome = await fixture.runner.fire(event: .afterTool, toolName: "shell_exec")
+    #expect(outcome.isFailure)
+    #expect(outcome.failurePolicy == .warn)
+}
+
+@Test
+func nonZeroExitHonoursFailRunPolicy() async throws {
+    let fixture = try makeFixture(hooks: [])
+    let script = try fixture.writeScript("fail.sh", contents: """
+    #!/bin/sh
+    exit 7
+    """)
+
+    try fixture.save(LifecycleHookConfig(hooks: [
+        LifecycleHook(event: .afterTool, scriptPath: script.path, timeoutSeconds: 2, failurePolicy: .failRun)
+    ]))
+
+    let outcome = await fixture.runner.fire(event: .afterTool, toolName: "shell_exec")
+    #expect(outcome.isFailure)
+    #expect(outcome.failurePolicy == .failRun)
+}
+
+@Test
+func disabledHookIsNotInvoked() async throws {
+    let fixture = try makeFixture(hooks: [])
+    let marker = fixture.dir.appendingPathComponent("marker.txt")
+    let script = try fixture.writeScript("hook.sh", contents: """
+    #!/bin/sh
+    printf '%s|%s\\n' "$1" "$2" > "\(marker.path)"
+    """)
+
+    try fixture.save(LifecycleHookConfig(hooks: [
+        LifecycleHook(event: .afterTool, scriptPath: script.path, timeoutSeconds: 2, failurePolicy: .warn, enabled: false)
+    ]))
+
+    let outcome = await fixture.runner.fire(event: .afterTool, toolName: "shell_exec")
+    #expect(!outcome.isFailure)
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+}
+
+@Test
+func missingScriptIsAFailure() async throws {
+    let fixture = try makeFixture(hooks: [])
+    try fixture.save(LifecycleHookConfig(hooks: [
+        LifecycleHook(event: .afterTool, scriptPath: fixture.dir.appendingPathComponent("missing.sh").path, timeoutSeconds: 1, failurePolicy: .warn)
+    ]))
+
+    let outcome = await fixture.runner.fire(event: .afterTool, toolName: "shell_exec")
+    #expect(outcome.isFailure)
+}
+
+@Test
+@MainActor
+func writeFileFiresAfterFileEditHookWithToolName() async throws {
+    let fixture = try makeFixture(hooks: [])
+    let marker = fixture.dir.appendingPathComponent("marker.txt")
+    let script = try fixture.writeScript("hook.sh", contents: """
+    #!/bin/sh
+    printf '%s|%s\\n' "$1" "$2" > "\(marker.path)"
+    """)
+    try fixture.save(LifecycleHookConfig(hooks: [
+        LifecycleHook(event: .afterFileEdit, scriptPath: script.path, timeoutSeconds: 2, failurePolicy: .warn)
+    ]))
+
+    await LifecycleHookRunner.shared.setConfigURL(fixture.configURL)
+    defer { Task { await LifecycleHookRunner.shared.setConfigURL(LifecycleHookConfig.defaultURL) } }
+
+    let orch = AgentOrchestrator()
+    let tool = FileWriteTool(orchestrator: orch)
+    let path = fixture.dir.appendingPathComponent("out.txt").path
+    let result = try await tool.call(arguments: .init(path: path, content: "hello", append: nil))
+
+    #expect(result.hasPrefix("✅"))
+    #expect(try String(contentsOf: marker, encoding: .utf8) == "after_file_edit|write_file\n")
+}

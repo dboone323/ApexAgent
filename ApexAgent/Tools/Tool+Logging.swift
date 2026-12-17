@@ -165,6 +165,13 @@ extension Tool {
                 didExecuteBody = true
                 (ToolLifecycleObservationScope.entryHook ?? .shared).recordEntry()
                 result = try await body()
+
+                // After-tool lifecycle hooks receive only the event and tool name.
+                let hookOutcome = await LifecycleHookRunner.shared.fire(event: .afterTool, toolName: toolName)
+                if case .failed(let policy, _) = hookOutcome, policy == .failRun {
+                    lifecycleOutcome = .failed
+                    return "ERROR: post-tool lifecycle hook failed for \(toolName)."
+                }
             }
 
             // Centralized Tool Output Truncation to optimize token usage and prevent

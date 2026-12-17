@@ -224,3 +224,155 @@ public enum ProcessRunner {
         return (process.terminationStatus, stdout, stderr, coordinator.didTimeOut)
     }
 }
+
+// MARK: - Lifecycle script hooks
+
+/// Lifecycle events that can run a user script (first slice: tool completion and local file edits).
+public enum LifecycleHookEvent: String, Codable, Sendable, CaseIterable {
+    case afterTool = "after_tool"
+    case afterFileEdit = "after_file_edit"
+}
+
+/// What the app does when a hook script exits non-zero or times out.
+public enum LifecycleHookFailurePolicy: String, Codable, Sendable {
+    /// Log the failure and continue the operation.
+    case warn = "warn"
+    /// Abort/return failure for the operation.
+    case failRun = "fail_run"
+}
+
+public struct LifecycleHook: Codable, Sendable, Identifiable {
+    public var id: UUID
+    public var event: LifecycleHookEvent
+    public var scriptPath: String
+    public var timeoutSeconds: Double
+    public var failurePolicy: LifecycleHookFailurePolicy
+    public var enabled: Bool
+
+    public init(
+        id: UUID = UUID(),
+        event: LifecycleHookEvent,
+        scriptPath: String,
+        timeoutSeconds: Double = 5,
+        failurePolicy: LifecycleHookFailurePolicy = .warn,
+        enabled: Bool = true
+    ) {
+        self.id = id
+        self.event = event
+        self.scriptPath = scriptPath
+        self.timeoutSeconds = timeoutSeconds
+        self.failurePolicy = failurePolicy
+        self.enabled = enabled
+    }
+}
+
+public struct LifecycleHookConfig: Codable, Sendable {
+    public static let currentVersion = 1
+
+    public var version: Int
+    public var hooks: [LifecycleHook]
+
+    public init(version: Int = currentVersion, hooks: [LifecycleHook] = []) {
+        self.version = version
+        self.hooks = hooks
+    }
+
+    /// Default user config: Application Support/ApexAgent/hooks.json.
+    public static var defaultURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ApexAgent/hooks.json")
+    }
+
+    public static func load(from url: URL) -> LifecycleHookConfig {
+        guard let data = try? Data(contentsOf: url),
+              let config = try? JSONDecoder().decode(LifecycleHookConfig.self, from: data) else {
+            return LifecycleHookConfig()
+        }
+        return config
+    }
+
+    public func save(to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(self)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+public struct LifecycleHookResult: Sendable {
+    public let hook: LifecycleHook
+    public let exitCode: Int32
+    public let didTimeOut: Bool
+    public let stderr: String
+
+    public var succeeded: Bool {
+        exitCode == 0 && !didTimeOut
+    }
+}
+
+public enum LifecycleHookRunOutcome: Sendable {
+    case passed
+    case failed(policy: LifecycleHookFailurePolicy, results: [LifecycleHookResult])
+
+    public var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    public var failurePolicy: LifecycleHookFailurePolicy? {
+        if case .failed(let policy, _) = self { return policy }
+        return nil
+    }
+}
+
+/// Executes user scripts directly (no shell interpolation) with a hard timeout.
+/// The script receives exactly two argv values: the event name and the tool name.
+public actor LifecycleHookRunner {
+    public static let shared = LifecycleHookRunner()
+
+    private var configURL: URL
+
+    public init(configURL: URL = LifecycleHookConfig.defaultURL) {
+        self.configURL = configURL
+    }
+
+    public func setConfigURL(_ url: URL) {
+        self.configURL = url
+    }
+
+    public func fire(event: LifecycleHookEvent, toolName: String) async -> LifecycleHookRunOutcome {
+        let config = LifecycleHookConfig.load(from: configURL)
+        let hooks = config.hooks.filter { $0.enabled && $0.event == event }
+
+        var results: [LifecycleHookResult] = []
+        var failurePolicy: LifecycleHookFailurePolicy?
+
+        for hook in hooks {
+            let url = URL(fileURLWithPath: hook.scriptPath)
+            let result = await ProcessRunner.runProcessWithDeadline(
+                executableURL: url,
+                arguments: [event.rawValue, toolName],
+                timeoutSeconds: max(0.1, hook.timeoutSeconds)
+            )
+            let hookResult = LifecycleHookResult(
+                hook: hook,
+                exitCode: result.exitCode,
+                didTimeOut: result.didTimeOut,
+                stderr: result.stderr
+            )
+            results.append(hookResult)
+            if !hookResult.succeeded {
+                failurePolicy = hook.failurePolicy
+                if hook.failurePolicy == .failRun {
+                    return .failed(policy: hook.failurePolicy, results: results)
+                }
+            }
+        }
+
+        if let failurePolicy {
+            return .failed(policy: failurePolicy, results: results)
+        }
+        return .passed
+    }
+}
