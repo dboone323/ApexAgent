@@ -89,12 +89,13 @@ grep -vE "$runtime_prefix" "$all" > "$compiler" 2>/dev/null || true
 grep -E "$runtime_prefix" "$all" | grep -E "$appintents_pattern" > "$appintents" 2>/dev/null || true
 grep -E "$runtime_prefix" "$all" | grep -vE "$appintents_pattern" > "$runtime_other" 2>/dev/null || true
 
-# ChatProbe prints a [PROBE] skip notice when no Ollama model supports tools.
-# That is test-host runtime output, not a compiler diagnostic; keep it out of
-# compiler scope and count it as out-of-scope runtime noise.
-probe_skip_pattern='\[PROBE\].*skipping|no installed model supports'
-grep -vE "$probe_skip_pattern" "$all" | grep -vE "$runtime_prefix" > "$compiler"
-grep -E "$probe_skip_pattern" "$all" >> "$runtime_other"
+# ChatProbe prints an exact [PROBE] skip notice when no Ollama model supports
+# tools. That is test-host runtime output, not a compiler diagnostic. Match only
+# the exact bare notice shapes; a source-anchored compiler error containing the
+# same words must stay in compiler scope and fail the gate.
+probe_notice_pattern='^[0-9]+:\[PROBE\] (no installed model supports completion\+tools; skipping live chat test\.|Ollama probe failed with error:.*skipping probe\.)$'
+grep -vE "$probe_notice_pattern" "$all" | grep -vE "$runtime_prefix" > "$compiler"
+grep -E "$probe_notice_pattern" "$all" >> "$runtime_other"
 
 total=0
 excluded=0
