@@ -89,6 +89,13 @@ grep -vE "$runtime_prefix" "$all" > "$compiler" 2>/dev/null || true
 grep -E "$runtime_prefix" "$all" | grep -E "$appintents_pattern" > "$appintents" 2>/dev/null || true
 grep -E "$runtime_prefix" "$all" | grep -vE "$appintents_pattern" > "$runtime_other" 2>/dev/null || true
 
+# ChatProbe prints a [PROBE] skip notice when no Ollama model supports tools.
+# That is test-host runtime output, not a compiler diagnostic; keep it out of
+# compiler scope and count it as out-of-scope runtime noise.
+probe_skip_pattern='\[PROBE\].*skipping|no installed model supports'
+grep -vE "$probe_skip_pattern" "$all" | grep -vE "$runtime_prefix" > "$compiler"
+grep -E "$probe_skip_pattern" "$all" >> "$runtime_other"
+
 total=0
 excluded=0
 unexcluded=0
