@@ -14,6 +14,8 @@ import time
 
 MCP = "@modelcontextprotocol/server-filesystem"
 APP_ENV = "APEX_MODEL_PROVIDER"
+KEYCHAIN_SUBPATH = "Library/Keychains"
+KEYCHAIN_ALLOW_ENV = "APEX_ZERO_SPEND_KEYCHAIN_ALLOW"
 TARGETS = {"ApexAgentTests", "ApexAgentIntelligenceTests", "ApexAgentContainerTests"}
 HOST_CREDENTIAL_SUBPATHS = (
     ".aws",
@@ -78,7 +80,7 @@ def cache_check(warm, npm_cache, roster, tree):
     print(f"Admitted {len(pins)} clean SwiftPM pins and {len(ids)} canonical test IDs.")
 
 
-def build_profile(owner_home, listeners=(), gh_paths=()):
+def build_profile(owner_home, listeners=(), gh_paths=(), keychain_allow=()):
     """Build the ordinary loopback + host-credential Seatbelt profile text."""
     resolved_home = Path(owner_home).resolve()
     lines = ["(version 1)", "(allow default)", "(deny network*)"]
@@ -88,14 +90,20 @@ def build_profile(owner_home, listeners=(), gh_paths=()):
         '(allow network-outbound (remote ip "localhost:*"))',
     ]
     # The real synthetic OAuth fixture must access its per-space Keychain item.
-    # Keep the network restriction; do not deny the entire OS Keychain directory.
+    # Keep the network restriction; deny the OS Keychain by default and permit
+    # only explicit per-space paths supplied by the gate runner.
     for relative in HOST_CREDENTIAL_SUBPATHS:
         subpath = json.dumps(str(resolved_home / relative))
         lines.append(f"(deny file-read* file-write* (subpath {subpath}))")
+    keychain = json.dumps(str(resolved_home / KEYCHAIN_SUBPATH))
+    lines.append(f"(deny file-read* file-write* (subpath {keychain}))")
+    for raw in sorted(set(keychain_allow)):
+        allow_path = Path(raw).resolve()
+        lines.append(f"(allow file-read* file-write* (literal {json.dumps(str(allow_path))}))")
     for p in sorted(set(gh_paths)):
         lines.append(f"(deny process-exec (literal {json.dumps(str(p))}))")
     for port in sorted(set(listeners) | {11434, 18789}):
-        lines.append(f'(deny network-outbound (remote ip "localhost:{port}"))')
+        lines.append(f"(deny network-outbound (remote ip \"localhost:{port}\"))")
     return "\n".join(lines) + "\n"
 
 
@@ -111,7 +119,12 @@ def profile(path, owner_home):
         raise ValueError("Ollama listener is active")
     gh = shutil.which("gh")
     gh_paths = {Path(gh), Path(gh).resolve(strict=True)} if gh else set()
-    path.write_text(build_profile(owner_home, listeners=listeners, gh_paths=gh_paths))
+    keychain_allow = tuple(
+        p for p in os.environ.get(KEYCHAIN_ALLOW_ENV, "").split(os.pathsep) if p
+    )
+    path.write_text(
+        build_profile(owner_home, listeners=listeners, gh_paths=gh_paths, keychain_allow=keychain_allow)
+    )
     subprocess.run(["/usr/bin/sandbox-exec", "-f", str(path), "/usr/bin/true"], check=True)
     print(f"Loaded ordinary loopback profile; denied {len(listeners)} existing TCP listeners.")
 

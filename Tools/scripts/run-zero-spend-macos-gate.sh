@@ -82,6 +82,7 @@ clean=(/usr/bin/env -i HOME="$HOME" USER="$(id -un)" TMPDIR="${TMPDIR:-/tmp}" PA
        DEVELOPER_DIR="$dev" GIT_ALLOW_PROTOCOL=file GIT_CONFIG_NOSYSTEM=1
        GIT_CONFIG_GLOBAL=/dev/null npm_config_offline=true npm_config_cache="$cache"
        npm_config_userconfig=/dev/null npm_config_globalconfig=/dev/null
+       APEX_ZERO_SPEND_KEYCHAIN_ALLOW="${APEX_ZERO_SPEND_KEYCHAIN_ALLOW:-}"
        APEX_MODEL_PROVIDER=appleOnDevice)
 "${clean[@]}" "${inputs[@]}" cache "$warm" "$cache" "$roster" "$tree"
 "${inputs[@]}" roster "$roster" "$out/expected-roster.json"
