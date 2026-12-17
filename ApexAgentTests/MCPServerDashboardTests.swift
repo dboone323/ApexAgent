@@ -633,11 +633,31 @@ func restartIdentityMigrationPreservesDisabledBuiltin() {
         [MCPServerConfig(id: oldID, name: "Filesystem MCP", command: "npx")],
         disabled: [oldID]
     )
-    let stableID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
-    #expect(loaded.servers.first?.id == stableID)
-    #expect(loaded.migratedDisabled.contains(stableID))
-    #expect(!loaded.migratedDisabled.contains(oldID))
-    #expect(loaded.servers.first?.id == loaded.migratedDisabled.first)
+    // A saved ID is authoritative: it must not be replaced by the stable ID.
+    #expect(loaded.servers.first?.id == oldID)
+    #expect(loaded.migratedDisabled.contains(oldID))
+    #expect(!loaded.migratedDisabled.contains(UUID(uuidString: "11111111-1111-4111-8111-111111111111")!))
+}
+
+@Test @MainActor
+func duplicateBuiltInNamesPreserveSavedIDsAndDisabledState() {
+    let disabledID = UUID()
+    let enabledID = UUID()
+    let loaded = MCPManager.normalizeForLoad(
+        [
+            MCPServerConfig(id: disabledID, name: "Filesystem MCP", command: "npx"),
+            MCPServerConfig(id: enabledID, name: "Filesystem MCP", command: "npx")
+        ],
+        disabled: [disabledID]
+    )
+
+    #expect(loaded.servers.map(\.id).sorted() == [disabledID, enabledID].sorted())
+    #expect(loaded.migratedDisabled.contains(disabledID))
+    #expect(!loaded.migratedDisabled.contains(enabledID))
+
+    let disabled = Set([disabledID]).union(loaded.migratedDisabled)
+    #expect(disabled.contains(disabledID))
+    #expect(!disabled.contains(enabledID))
 }
 
 @Test @MainActor

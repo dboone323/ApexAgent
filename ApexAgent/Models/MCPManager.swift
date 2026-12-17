@@ -154,7 +154,8 @@ final class MCPManager: OrchestratorProvider {
     static func normalizeForLoad(_ servers: [MCPServerConfig], disabled: Set<UUID>) -> (servers: [MCPServerConfig], migratedDisabled: Set<UUID>) {
         var loaded = servers
         let oldIDs = loaded.map(\.id)
-        normalizeBuiltinIDs(&loaded)
+        // Preserve saved IDs first: never blanket-promote built-ins to their
+        // stable IDs, or duplicate names lose the per-connection identity.
         normalizeDuplicateIDs(&loaded)
         let migrated: Set<UUID> = Set(loaded.indices.compactMap { index in
             guard disabled.contains(oldIDs[index]) else { return nil }
@@ -170,26 +171,26 @@ final class MCPManager: OrchestratorProvider {
     /// Replaces duplicate UUIDs with stable built-in IDs or fresh UUIDs so
     /// clients keyed by UUID cannot collide.
     static func normalizeDuplicateIDs(_ servers: inout [MCPServerConfig]) {
-        for index in servers.indices {
-            if let stableID = builtinServerIDs[servers[index].name] {
-                servers[index].id = stableID
-            }
+        var counts: [UUID: Int] = [:]
+        for server in servers {
+            counts[server.id, default: 0] += 1
         }
-        var seen: [UUID: Int] = [:]
+        var assigned: Set<UUID> = []
         for index in servers.indices {
             let id = servers[index].id
-            if seen[id] == nil {
-                seen[id] = index
+            if counts[id] == 1 {
+                // Unique saved ID: keep it, even for a built-in name.
+                assigned.insert(id)
                 continue
             }
-            if let stableID = builtinServerIDs[servers[index].name], seen[stableID] == nil {
+            if let stableID = builtinServerIDs[servers[index].name], !assigned.contains(stableID) {
                 servers[index].id = stableID
-                seen[stableID] = index
+                assigned.insert(stableID)
             } else {
                 var candidate = UUID()
-                while seen[candidate] != nil { candidate = UUID() }
+                while assigned.contains(candidate) { candidate = UUID() }
                 servers[index].id = candidate
-                seen[candidate] = index
+                assigned.insert(candidate)
             }
         }
     }
