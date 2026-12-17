@@ -40,6 +40,23 @@ final class MCPManager: OrchestratorProvider {
     private var eventLogger: ToolEventLogger?
     private var disabledServerIDs: Set<UUID> = []
     private static let disabledServersKey = "apex.mcpDisabledServers"
+
+    /// Stable IDs for built-in servers so disabling survives restarts even when
+    /// the config is re-seeded or an older version removed it.
+    private static let builtinServerIDs: [String: UUID] = [
+        "Filesystem MCP": UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
+        "Git MCP": UUID(uuidString: "22222222-2222-4222-8222-222222222222")!,
+        "xcode-native": UUID(uuidString: "33333333-3333-4333-8333-333333333333")!,
+        "xcodebuildmcp": UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
+    ]
+
+    static func normalizeBuiltinIDs(_ servers: inout [MCPServerConfig]) {
+        for index in servers.indices {
+            if let stableID = builtinServerIDs[servers[index].name] {
+                servers[index].id = stableID
+            }
+        }
+    }
     
     private var _orchestrator: AgentOrchestrator?
     private let persistsConfigs: Bool
@@ -125,6 +142,7 @@ final class MCPManager: OrchestratorProvider {
             loadedServers.removeAll(where: { $0.name == "xcode-native" })
         }
         
+        Self.normalizeBuiltinIDs(&loadedServers)
         self.servers = loadedServers
         disabledServerIDs = Self.loadDisabledServerIDs()
         saveConfigs()

@@ -556,3 +556,22 @@ func disabledMCPServerIsHiddenFromEnabledServers() {
     manager.setEnabled(true, id: server.id)
     #expect(manager.enabledServers.contains { $0.id == server.id })
 }
+
+@Test @MainActor
+func builtinMCPIDsAreStableAcrossReloads() {
+    var servers = [
+        MCPServerConfig(name: "Git MCP", command: "/usr/bin/env"),
+        MCPServerConfig(name: "xcode-native", command: "/usr/bin/xcrun")
+    ]
+    MCPManager.normalizeBuiltinIDs(&servers)
+
+    let expected = [
+        UUID(uuidString: "22222222-2222-4222-8222-222222222222")!,
+        UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
+    ]
+    #expect(servers.map(\.id) == expected)
+
+    var reloaded = servers
+    MCPManager.normalizeBuiltinIDs(&reloaded)
+    #expect(reloaded == servers)
+}
