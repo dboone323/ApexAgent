@@ -29,7 +29,7 @@ struct DynamicToolboxManagerSection: View {
                         get: { mcpManager.enabledServers.contains { $0.id == config.id } },
                         set: { isOn in
                             mcpManager.setEnabled(isOn, id: config.id)
-                            Task { await DynamicToolbox.shared.loadMCPTools() }
+                            DynamicToolbox.shared.reloadMCPTools()
                         }
                     )) {
                         Text("Enabled")

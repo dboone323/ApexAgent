@@ -575,3 +575,104 @@ func builtinMCPIDsAreStableAcrossReloads() {
     MCPManager.normalizeBuiltinIDs(&reloaded)
     #expect(reloaded == servers)
 }
+
+private func makeTestMCPServer(delay: String, tool: String) throws -> URL {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mcp-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let script = dir.appendingPathComponent("server.py")
+    try """
+    #!/usr/bin/env python3
+    import json, sys, time
+    delay = float(sys.argv[1])
+    tool = sys.argv[2]
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n")
+        sys.stdout.flush()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except Exception:
+            continue
+        method = msg.get("method")
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": msg.get("id"), "result": {
+                "protocolVersion": "2024-11-05", "capabilities": {},
+                "serverInfo": {"name": "test", "version": "1"}}})
+        elif method == "tools/list":
+            time.sleep(delay)
+            send({"jsonrpc": "2.0", "id": msg.get("id"), "result": {"tools": [
+                {"name": tool, "description": "test", "inputSchema": {"type": "object", "properties": {}}}
+            ]}})
+        elif method and msg.get("id") is not None:
+            send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+    """.write(to: script, atomically: true, encoding: .utf8)
+    return script
+}
+
+@Test @MainActor
+func duplicateMCPUIDsAreNormalized() {
+    let id = UUID()
+    var servers = [
+        MCPServerConfig(id: id, name: "xcode-native", command: "/usr/bin/xcrun"),
+        MCPServerConfig(id: id, name: "Filesystem MCP", command: "npx")
+    ]
+    MCPManager.normalizeDuplicateIDs(&servers)
+    #expect(servers[0].id == UUID(uuidString: "33333333-3333-4333-8333-333333333333")!)
+    #expect(servers[1].id == UUID(uuidString: "11111111-1111-4111-8111-111111111111")!)
+    #expect(servers.map(\.id).count == 2)
+}
+
+@Test @MainActor
+func restartIdentityMigrationPreservesDisabledBuiltin() {
+    let oldID = UUID()
+    let loaded = MCPManager.normalizeForLoad(
+        [MCPServerConfig(id: oldID, name: "Filesystem MCP", command: "npx")],
+        disabled: [oldID]
+    )
+    let stableID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+    #expect(loaded.servers.first?.id == stableID)
+    #expect(loaded.migratedDisabled.contains(stableID))
+    #expect(!loaded.migratedDisabled.contains(oldID))
+    #expect(loaded.servers.first?.id == loaded.migratedDisabled.first)
+}
+
+@Test @MainActor
+func disabledDynamicToolsSkipMCP() async throws {
+    let manager = MCPManager.shared
+    let tool = "guard_tool_\(UUID().uuidString.prefix(8))"
+    let script = try makeTestMCPServer(delay: "0", tool: tool)
+    let server = MCPServerConfig(name: "guard-\(UUID().uuidString.prefix(6))",
+                                command: "/usr/bin/python3",
+                                arguments: [script.path, "0", tool])
+    manager.addServer(server)
+    defer { manager.removeServer(id: server.id) }
+
+    setenv("APEX_DISABLE_DYNAMIC_TOOLS", "1", 1)
+    defer { unsetenv("APEX_DISABLE_DYNAMIC_TOOLS") }
+    DynamicToolbox.shared.reloadMCPTools()
+    try await Task.sleep(for: .seconds(1))
+    #expect(!DynamicToolbox.shared.dynamicTools.keys.contains(tool))
+}
+
+@Test @MainActor
+func staleDiscoveryDoesNotRegisterAfterDisable() async throws {
+    let manager = MCPManager.shared
+    let tool = "stale_tool_\(UUID().uuidString.prefix(8))"
+    let script = try makeTestMCPServer(delay: "2", tool: tool)
+    let server = MCPServerConfig(name: "stale-\(UUID().uuidString.prefix(6))",
+                                command: "/usr/bin/python3",
+                                arguments: [script.path, "2", tool])
+    manager.addServer(server)
+    defer { manager.removeServer(id: server.id) }
+
+    DynamicToolbox.shared.reloadMCPTools()
+    try await Task.sleep(for: .milliseconds(300))
+    manager.setEnabled(false, id: server.id)
+    DynamicToolbox.shared.reloadMCPTools()
+    try await Task.sleep(for: .seconds(3))
+    #expect(!DynamicToolbox.shared.dynamicTools.keys.contains(tool))
+}

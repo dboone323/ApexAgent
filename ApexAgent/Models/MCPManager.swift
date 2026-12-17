@@ -142,10 +142,56 @@ final class MCPManager: OrchestratorProvider {
             loadedServers.removeAll(where: { $0.name == "xcode-native" })
         }
         
-        Self.normalizeBuiltinIDs(&loadedServers)
-        self.servers = loadedServers
-        disabledServerIDs = Self.loadDisabledServerIDs()
+        let oldDisabled = Self.loadDisabledServerIDs()
+        let (normalized, migratedDisabled) = Self.normalizeForLoad(loadedServers, disabled: oldDisabled)
+        self.servers = normalized
+        self.disabledServerIDs = oldDisabled.union(migratedDisabled)
         saveConfigs()
+    }
+
+    /// Normalizes IDs on load and migrates disabled-state entries whose old ID
+    /// was replaced by a stable built-in ID.
+    static func normalizeForLoad(_ servers: [MCPServerConfig], disabled: Set<UUID>) -> (servers: [MCPServerConfig], migratedDisabled: Set<UUID>) {
+        var loaded = servers
+        let oldIDs = loaded.map(\.id)
+        normalizeBuiltinIDs(&loaded)
+        normalizeDuplicateIDs(&loaded)
+        let migrated: Set<UUID> = Set(loaded.indices.compactMap { index in
+            guard disabled.contains(oldIDs[index]) else { return nil }
+            let stableID = builtinServerIDs[loaded[index].name]
+            guard loaded[index].id == oldIDs[index] || stableID == loaded[index].id else {
+                return nil
+            }
+            return loaded[index].id
+        })
+        return (loaded, migrated)
+    }
+
+    /// Replaces duplicate UUIDs with stable built-in IDs or fresh UUIDs so
+    /// clients keyed by UUID cannot collide.
+    static func normalizeDuplicateIDs(_ servers: inout [MCPServerConfig]) {
+        for index in servers.indices {
+            if let stableID = builtinServerIDs[servers[index].name] {
+                servers[index].id = stableID
+            }
+        }
+        var seen: [UUID: Int] = [:]
+        for index in servers.indices {
+            let id = servers[index].id
+            if seen[id] == nil {
+                seen[id] = index
+                continue
+            }
+            if let stableID = builtinServerIDs[servers[index].name], seen[stableID] == nil {
+                servers[index].id = stableID
+                seen[stableID] = index
+            } else {
+                var candidate = UUID()
+                while seen[candidate] != nil { candidate = UUID() }
+                servers[index].id = candidate
+                seen[candidate] = index
+            }
+        }
     }
 
     private static func loadDisabledServerIDs() -> Set<UUID> {

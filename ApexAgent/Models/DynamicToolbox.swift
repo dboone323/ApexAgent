@@ -141,6 +141,7 @@ class DynamicToolbox {
 
     private(set) var dynamicTools: [String: DynamicToolEntry] = [:]
     private var mcpLoadGeneration = 0
+    private var mcpLoadTask: Task<Void, Never>?
 
     func toolAnnotations(for name: String) -> MCPToolAnnotations? {
         dynamicTools[name]?.annotations
@@ -313,9 +314,19 @@ class DynamicToolbox {
         }
     }
 
+    func reloadMCPTools() {
+        mcpLoadTask?.cancel()
+        mcpLoadTask = Task { await self.loadMCPTools() }
+    }
+
     func loadMCPTools() async {
         // Filter out existing MCP tools from registry before reloading
         dynamicTools = dynamicTools.filter { $0.value.mcpServerId == nil }
+
+        if ProcessInfo.processInfo.environment["APEX_DISABLE_DYNAMIC_TOOLS"] == "1" {
+            AppLog.notice(.toolbox, "Dynamic tool loading is disabled for this process; MCP tools not loaded.")
+            return
+        }
 
         mcpLoadGeneration += 1
         let generation = mcpLoadGeneration
