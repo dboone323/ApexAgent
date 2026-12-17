@@ -38,6 +38,8 @@ final class MCPManager: OrchestratorProvider {
     var servers: [MCPServerConfig] = []
     private var clients: [UUID: MCPClient] = [:]
     private var eventLogger: ToolEventLogger?
+    private var disabledServerIDs: Set<UUID> = []
+    private static let disabledServersKey = "apex.mcpDisabledServers"
     
     private var _orchestrator: AgentOrchestrator?
     private let persistsConfigs: Bool
@@ -124,7 +126,22 @@ final class MCPManager: OrchestratorProvider {
         }
         
         self.servers = loadedServers
+        disabledServerIDs = Self.loadDisabledServerIDs()
         saveConfigs()
+    }
+
+    private static func loadDisabledServerIDs() -> Set<UUID> {
+        guard let data = UserDefaults.standard.data(forKey: disabledServersKey),
+              let ids = try? JSONDecoder().decode([UUID].self, from: data) else {
+            return []
+        }
+        return Set(ids)
+    }
+
+    private func saveDisabledServerIDs() {
+        if let data = try? JSONEncoder().encode(Array(disabledServerIDs)) {
+            UserDefaults.standard.set(data, forKey: Self.disabledServersKey)
+        }
     }
 
     private static func resolveXcodeMCPBridgeCommand() -> (command: String, arguments: [String])? {
@@ -156,6 +173,24 @@ final class MCPManager: OrchestratorProvider {
         if let data = try? JSONEncoder().encode(servers) {
             UserDefaults.standard.set(data, forKey: "apex.mcpServers")
         }
+        saveDisabledServerIDs()
+    }
+
+    /// Servers currently exposed to the toolbox and agents.
+    var enabledServers: [MCPServerConfig] {
+        servers.filter { !disabledServerIDs.contains($0.id) }
+    }
+
+    /// Enables or disables an MCP server without removing its configuration.
+    /// Disabled servers are omitted from `enabledServers` and tool loading.
+    func setEnabled(_ enabled: Bool, id: UUID) {
+        guard servers.contains(where: { $0.id == id }) else { return }
+        if enabled {
+            disabledServerIDs.remove(id)
+        } else {
+            disabledServerIDs.insert(id)
+        }
+        saveConfigs()
     }
 
     /// The default workspace path used to seed MCP filesystem/git servers.

@@ -316,7 +316,7 @@ class DynamicToolbox {
         // Filter out existing MCP tools from registry before reloading
         dynamicTools = dynamicTools.filter { $0.value.mcpServerId == nil }
 
-        for config in MCPManager.shared.servers {
+        for config in MCPManager.shared.enabledServers {
             if Task.isCancelled { return }
             let client = MCPManager.shared.getClient(for: config)
             do {

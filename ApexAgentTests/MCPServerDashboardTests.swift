@@ -541,3 +541,18 @@ wait "$child" 2>/dev/null
         #expect(!(await client.isRunning()), "client should report stopped")
     }
 }
+
+@Test @MainActor
+func disabledMCPServerIsHiddenFromEnabledServers() {
+    let manager = MCPManager(persistsConfigs: false)
+    let server = MCPServerConfig(name: "Test MCP", command: "/bin/true")
+    manager.addServer(server)
+
+    #expect(manager.enabledServers.contains { $0.id == server.id })
+
+    manager.setEnabled(false, id: server.id)
+    #expect(!manager.enabledServers.contains { $0.id == server.id })
+
+    manager.setEnabled(true, id: server.id)
+    #expect(manager.enabledServers.contains { $0.id == server.id })
+}
