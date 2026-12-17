@@ -44,6 +44,10 @@ lint:
 	@chmod +x ./Tools/scripts/lint-changed-swift.sh
 	@./Tools/scripts/lint-changed-swift.sh
 
+zw-gate-selftest:
+	@chmod +x ./Tools/scripts/zero-warning-gate-selftest.sh
+	@Tools/scripts/zero-warning-gate-selftest.sh
+
 syntax-check: lint
 
 format:
