@@ -25,6 +25,17 @@ struct DynamicToolboxManagerSection: View {
                             .foregroundStyle(AppTheme.Palette.textSecondary)
                     }
                     Spacer()
+                    Toggle(isOn: Binding(
+                        get: { mcpManager.enabledServers.contains { $0.id == config.id } },
+                        set: { isOn in
+                            mcpManager.setEnabled(isOn, id: config.id)
+                            DynamicToolbox.shared.reloadMCPTools()
+                        }
+                    )) {
+                        Text("Enabled")
+                    }
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("pluginEnabled-\(config.id.uuidString)")
                     if let check = connectionChecks[config.id], let status = statusText(for: check) {
                         Text(status)
                             .foregroundStyle(AppTheme.Palette.textSecondary)
@@ -55,6 +66,10 @@ struct DynamicToolboxManagerSection: View {
                     .buttonStyle(.plain)
                 }
             }
+
+            Text("Enabled MCP tools still pass through the existing confirmation and risk tiers.")
+                .font(.caption)
+                .foregroundStyle(AppTheme.Palette.textSecondary)
 
             Divider()
                 .padding(.vertical, 4)

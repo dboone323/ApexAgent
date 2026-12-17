@@ -140,6 +140,8 @@ class DynamicToolbox {
     }
 
     private(set) var dynamicTools: [String: DynamicToolEntry] = [:]
+    private var mcpLoadGeneration = 0
+    private var mcpLoadTask: Task<Void, Never>?
 
     func toolAnnotations(for name: String) -> MCPToolAnnotations? {
         dynamicTools[name]?.annotations
@@ -312,23 +314,44 @@ class DynamicToolbox {
         }
     }
 
+    func reloadMCPTools() {
+        mcpLoadTask?.cancel()
+        mcpLoadTask = Task { await self.loadMCPTools() }
+    }
+
     func loadMCPTools() async {
         // Filter out existing MCP tools from registry before reloading
         dynamicTools = dynamicTools.filter { $0.value.mcpServerId == nil }
 
-        for config in MCPManager.shared.servers {
-            if Task.isCancelled { return }
+        if ProcessInfo.processInfo.environment["APEX_DISABLE_DYNAMIC_TOOLS"] == "1" {
+            AppLog.notice(.toolbox, "Dynamic tool loading is disabled for this process; MCP tools not loaded.")
+            return
+        }
+
+        mcpLoadGeneration += 1
+        let generation = mcpLoadGeneration
+
+        for config in MCPManager.shared.enabledServers {
+            if Task.isCancelled || generation != mcpLoadGeneration { return }
             let client = MCPManager.shared.getClient(for: config)
             do {
                 try await client.start()
-                if Task.isCancelled { return }
+                if Task.isCancelled || generation != mcpLoadGeneration { return }
                 let toolsList = try await client.listTools()
-                if Task.isCancelled { return }
+                if Task.isCancelled || generation != mcpLoadGeneration { return }
                 for tool in toolsList {
+                    // Recheck enabled state and cancellation immediately before
+                    // registering: a toggle during discovery must not expose tools.
+                    guard generation == mcpLoadGeneration,
+                          MCPManager.shared.enabledServers.contains(where: { $0.id == config.id }) else {
+                        return
+                    }
                     registerMCPTool(tool, serverId: config.id, serverName: config.name)
                 }
             } catch {
-                AppLog.error(.toolbox, "Failed to load tools from MCP server \(config.name): \(error)")
+                if generation == mcpLoadGeneration {
+                    AppLog.error(.toolbox, "Failed to load tools from MCP server \(config.name): \(error)")
+                }
             }
         }
     }

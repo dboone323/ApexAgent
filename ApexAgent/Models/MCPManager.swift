@@ -38,6 +38,25 @@ final class MCPManager: OrchestratorProvider {
     var servers: [MCPServerConfig] = []
     private var clients: [UUID: MCPClient] = [:]
     private var eventLogger: ToolEventLogger?
+    private var disabledServerIDs: Set<UUID> = []
+    private static let disabledServersKey = "apex.mcpDisabledServers"
+
+    /// Stable IDs for built-in servers so disabling survives restarts even when
+    /// the config is re-seeded or an older version removed it.
+    private static let builtinServerIDs: [String: UUID] = [
+        "Filesystem MCP": UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
+        "Git MCP": UUID(uuidString: "22222222-2222-4222-8222-222222222222")!,
+        "xcode-native": UUID(uuidString: "33333333-3333-4333-8333-333333333333")!,
+        "xcodebuildmcp": UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
+    ]
+
+    static func normalizeBuiltinIDs(_ servers: inout [MCPServerConfig]) {
+        for index in servers.indices {
+            if let stableID = builtinServerIDs[servers[index].name] {
+                servers[index].id = stableID
+            }
+        }
+    }
     
     private var _orchestrator: AgentOrchestrator?
     private let persistsConfigs: Bool
@@ -123,8 +142,71 @@ final class MCPManager: OrchestratorProvider {
             loadedServers.removeAll(where: { $0.name == "xcode-native" })
         }
         
-        self.servers = loadedServers
+        let oldDisabled = Self.loadDisabledServerIDs()
+        let (normalized, migratedDisabled) = Self.normalizeForLoad(loadedServers, disabled: oldDisabled)
+        self.servers = normalized
+        self.disabledServerIDs = oldDisabled.union(migratedDisabled)
         saveConfigs()
+    }
+
+    /// Normalizes IDs on load and migrates disabled-state entries whose old ID
+    /// was replaced by a stable built-in ID.
+    static func normalizeForLoad(_ servers: [MCPServerConfig], disabled: Set<UUID>) -> (servers: [MCPServerConfig], migratedDisabled: Set<UUID>) {
+        var loaded = servers
+        let oldIDs = loaded.map(\.id)
+        // Preserve saved IDs first: never blanket-promote built-ins to their
+        // stable IDs, or duplicate names lose the per-connection identity.
+        normalizeDuplicateIDs(&loaded)
+        let migrated: Set<UUID> = Set(loaded.indices.compactMap { index in
+            guard disabled.contains(oldIDs[index]) else { return nil }
+            let stableID = builtinServerIDs[loaded[index].name]
+            guard loaded[index].id == oldIDs[index] || stableID == loaded[index].id else {
+                return nil
+            }
+            return loaded[index].id
+        })
+        return (loaded, migrated)
+    }
+
+    /// Replaces duplicate UUIDs with stable built-in IDs or fresh UUIDs so
+    /// clients keyed by UUID cannot collide.
+    static func normalizeDuplicateIDs(_ servers: inout [MCPServerConfig]) {
+        var counts: [UUID: Int] = [:]
+        for server in servers {
+            counts[server.id, default: 0] += 1
+        }
+        var assigned: Set<UUID> = []
+        for index in servers.indices {
+            let id = servers[index].id
+            if counts[id] == 1 {
+                // Unique saved ID: keep it, even for a built-in name.
+                assigned.insert(id)
+                continue
+            }
+            if let stableID = builtinServerIDs[servers[index].name], !assigned.contains(stableID) {
+                servers[index].id = stableID
+                assigned.insert(stableID)
+            } else {
+                var candidate = UUID()
+                while assigned.contains(candidate) { candidate = UUID() }
+                servers[index].id = candidate
+                assigned.insert(candidate)
+            }
+        }
+    }
+
+    private static func loadDisabledServerIDs() -> Set<UUID> {
+        guard let data = UserDefaults.standard.data(forKey: disabledServersKey),
+              let ids = try? JSONDecoder().decode([UUID].self, from: data) else {
+            return []
+        }
+        return Set(ids)
+    }
+
+    private func saveDisabledServerIDs() {
+        if let data = try? JSONEncoder().encode(Array(disabledServerIDs)) {
+            UserDefaults.standard.set(data, forKey: Self.disabledServersKey)
+        }
     }
 
     private static func resolveXcodeMCPBridgeCommand() -> (command: String, arguments: [String])? {
@@ -156,6 +238,24 @@ final class MCPManager: OrchestratorProvider {
         if let data = try? JSONEncoder().encode(servers) {
             UserDefaults.standard.set(data, forKey: "apex.mcpServers")
         }
+        saveDisabledServerIDs()
+    }
+
+    /// Servers currently exposed to the toolbox and agents.
+    var enabledServers: [MCPServerConfig] {
+        servers.filter { !disabledServerIDs.contains($0.id) }
+    }
+
+    /// Enables or disables an MCP server without removing its configuration.
+    /// Disabled servers are omitted from `enabledServers` and tool loading.
+    func setEnabled(_ enabled: Bool, id: UUID) {
+        guard servers.contains(where: { $0.id == id }) else { return }
+        if enabled {
+            disabledServerIDs.remove(id)
+        } else {
+            disabledServerIDs.insert(id)
+        }
+        saveConfigs()
     }
 
     /// The default workspace path used to seed MCP filesystem/git servers.
