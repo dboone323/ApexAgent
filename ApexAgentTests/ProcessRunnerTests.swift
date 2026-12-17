@@ -191,16 +191,14 @@ func writeFileFiresAfterFileEditHookWithToolName() async throws {
         LifecycleHook(event: .afterFileEdit, scriptPath: script.path, timeoutSeconds: 2, failurePolicy: .warn)
     ]))
 
-    await LifecycleHookRunner.shared.setConfigURL(fixture.configURL)
-    defer { Task { await LifecycleHookRunner.shared.setConfigURL(LifecycleHookConfig.defaultURL) } }
-
     let orch = AgentOrchestrator()
     let tool = FileWriteTool(orchestrator: orch)
     let path = fixture.dir.appendingPathComponent("out.txt").path
-    let result = try await tool.call(arguments: .init(path: path, content: "hello", append: nil))
-
-    #expect(result.hasPrefix("✅"))
-    #expect(try String(contentsOf: marker, encoding: .utf8) == "after_file_edit|write_file\n")
+    try await LifecycleHookRunnerOverride.$runner.withValue(fixture.runner) {
+        let result = try await tool.call(arguments: .init(path: path, content: "hello", append: nil))
+        #expect(result.hasPrefix("✅"))
+        #expect(try String(contentsOf: marker, encoding: .utf8) == "after_file_edit|write_file\n")
+    }
 }
 
 @Test
@@ -213,4 +211,25 @@ func docsLifecycleHookExampleHasValidUUIDAndDecodes() throws {
     let json = #"{"version":1,"hooks":[{"id":"\#(uuid.uuidString)","event":"after_file_edit","scriptPath":"/bin/true","timeoutSeconds":1,"failurePolicy":"warn","enabled":true}]}"#
     let config = try JSONDecoder().decode(LifecycleHookConfig.self, from: Data(json.utf8))
     #expect(config.hooks.first?.id == uuid)
+}
+
+@Test @MainActor
+func afterToolHookFiresWhenBodyThrows() async throws {
+    let fixture = try makeFixture(hooks: [])
+    let marker = fixture.dir.appendingPathComponent("marker.txt")
+    let script = try fixture.writeScript("hook.sh", contents: """
+    #!/bin/sh
+    printf '%s|%s\\n' "$1" "$2" > "\(marker.path)"
+    """)
+    try fixture.save(LifecycleHookConfig(hooks: [
+        LifecycleHook(event: .afterTool, scriptPath: script.path, timeoutSeconds: 2, failurePolicy: .warn)
+    ]))
+
+    let tool = FileWriteTool(orchestrator: AgentOrchestrator())
+    let result = try await LifecycleHookRunnerOverride.$runner.withValue(fixture.runner) {
+        try await tool.call(arguments: .init(path: fixture.dir.path, content: "x", append: true))
+    }
+
+    #expect(result.hasPrefix("ERROR:"))
+    #expect(try String(contentsOf: marker, encoding: .utf8) == "after_tool|write_file\n")
 }

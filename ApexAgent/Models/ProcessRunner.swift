@@ -328,6 +328,19 @@ public enum LifecycleHookRunOutcome: Sendable {
 
 /// Executes user scripts directly (no shell interpolation) with a hard timeout.
 /// The script receives exactly two argv values: the event name and the tool name.
+///
+/// Per-task hook runner override, used by integration tests so they cannot
+/// mutate the process-wide shared runner.
+enum LifecycleHookRunnerOverride {
+    @TaskLocal static var runner: LifecycleHookRunner?
+}
+
+extension LifecycleHookRunner {
+    static var current: LifecycleHookRunner {
+        LifecycleHookRunnerOverride.runner ?? shared
+    }
+}
+
 public actor LifecycleHookRunner {
     public static let shared = LifecycleHookRunner()
 
