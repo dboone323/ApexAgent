@@ -165,6 +165,16 @@ extension Tool {
                 didExecuteBody = true
                 (ToolLifecycleObservationScope.entryHook ?? .shared).recordEntry()
                 result = try await body()
+
+                // After-tool lifecycle hooks receive only the event and tool name.
+                let hookOutcome = await LifecycleHookRunner.current.fire(event: .afterTool, toolName: toolName)
+                if case .failed(let policy, _) = hookOutcome, policy == .failRun {
+                    lifecycleOutcome = .failed
+                    result = "ERROR: post-tool lifecycle hook failed for \(toolName)."
+                } else if case .failed(let policy, let hookResults) = hookOutcome, policy == .warn {
+                    let detail = hookResults.map(\.stderr).joined(separator: "; ")
+                    AppLog.warning(.toolbox, "after_tool hook failed for \(toolName): \(detail.isEmpty ? "non-zero exit" : detail)")
+                }
             }
 
             // Centralized Tool Output Truncation to optimize token usage and prevent
@@ -214,6 +224,13 @@ extension Tool {
             return result
         } catch {
             if error is CancellationError { lifecycleOutcome = .cancelled }
+            let hookOutcome = await LifecycleHookRunner.current.fire(event: .afterTool, toolName: toolName)
+            if case .failed(let policy, let hookResults) = hookOutcome, policy == .warn {
+                let detail = hookResults.map(\.stderr).joined(separator: "; ")
+                AppLog.warning(.toolbox, "after_tool hook failed after body error for \(toolName): \(detail.isEmpty ? "non-zero exit" : detail)")
+            } else if case .failed(let policy, _) = hookOutcome, policy == .failRun {
+                AppLog.error(.toolbox, "after_tool hook failed for \(toolName) after body error")
+            }
             let errorMsg = SecretRedactor.redact(text: "ERROR: \(error.localizedDescription)")
             let receipt = resultPublication?.receipt ?? errorMsg
             let failure = resultPublication?.receipt ?? error.localizedDescription

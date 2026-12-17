@@ -163,6 +163,14 @@ struct FilePatchTool: Tool {
             if readback == newFullContent {
                 edits.record(.succeeded, admittedIn: editGeneration)
             }
+            let hookOutcome = await LifecycleHookRunner.current.fire(event: .afterFileEdit, toolName: "patch_file")
+            if case .failed(let policy, let hookResults) = hookOutcome, policy == .warn {
+                let detail = hookResults.map(\.stderr).joined(separator: "; ")
+                AppLog.warning(.toolbox, "after_file_edit hook failed for patch_file: \(detail.isEmpty ? "non-zero exit" : detail)")
+            }
+            if case .failed(let policy, _) = hookOutcome, policy == .failRun {
+                return "ERROR: post-edit lifecycle hook failed for patch_file."
+            }
             let verified = readback ?? ""
             return "✅ Successfully patched \(expandedPath). Replaced \(occurrences) occurrence(s). [Verified: \(verified.count) chars on disk]"
         }
