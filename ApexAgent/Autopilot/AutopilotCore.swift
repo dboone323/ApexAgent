@@ -37,11 +37,34 @@ public enum AutopilotError: Error, Equatable, Sendable, LocalizedError {
 /// destructive tools are denied unless the policy explicitly allows them.
 public struct AutopilotToolPolicy: Sendable, Equatable {
     public static let destructiveTools: Set<String> = [
+        // Mirrors the high-risk entries in AgentSecurity.toolRiskMap. The core
+        // target cannot import the app target, so the canonical list is kept
+        // here explicitly; adding a high-risk tool to one without the other
+        // would silently allow it under the default read-only policy.
         "run_shell_command",
-        "write_file",
+        "computer_use",
+        "github",
+        "discord_bot",
+        "discord_webhook",
+        "manage_sandbox",
+        "simctl",
+        "mail_automation",
+        "deep_link",
+        "execute_dynamic_tool",
         "delete_file",
-        "apply_patch",
-        "execute_dynamic_tool"
+        "write_file",
+        "run_applescript",
+        "create_skill",
+        "control_app",
+        "control_accessibility",
+        "control_browser",
+        "patch_file",
+        "dispatch_swarm",
+        "calendar",
+        "reminders",
+        "run_shortcut",
+        // Legacy alias for patch_file.
+        "apply_patch"
     ]
 
     public let allowedTools: Set<String>
@@ -153,6 +176,7 @@ public enum AutopilotRunOutcome: String, Sendable, Equatable {
     case paused
     case failed
     case limitReached
+    case busy
 }
 
 public struct AutopilotRunSummary: Sendable, Equatable {
@@ -192,6 +216,7 @@ public actor AutopilotQueue {
     private var failedOrder: [UUID] = []
     private var runningID: UUID?
     private var paused = false
+    private var isRunning = false
 
     public init(spaceID: UUID) {
         self.spaceID = spaceID
@@ -242,6 +267,14 @@ public actor AutopilotQueue {
         if let maxItems, maxItems <= 0 {
             throw AutopilotError.invalidMaxItems
         }
+        // Actor methods are reentrant across awaits. Claim state is not a
+        // mutex, so take an explicit run lock before the first suspension;
+        // a second caller must not enter and overwrite runningID.
+        guard !isRunning else {
+            return makeSummary(.busy, processed: 0)
+        }
+        isRunning = true
+        defer { isRunning = false }
 
         var processed = 0
         while true {

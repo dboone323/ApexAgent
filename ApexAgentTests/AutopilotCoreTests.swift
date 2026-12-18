@@ -25,6 +25,46 @@ private actor RecordingRunner: AutopilotAgentRunner {
     }
 }
 
+private actor GatedRunner: AutopilotAgentRunner {
+    private let gatedTitles: Set<String>
+    private let entered: AsyncStream<Void>
+    private let enteredContinuation: AsyncStream<Void>.Continuation
+    private let releaseStream: AsyncStream<Void>
+    private let releaseContinuation: AsyncStream<Void>.Continuation
+    private var titles: [String] = []
+
+    init(gatedTitles: Set<String>) {
+        self.gatedTitles = gatedTitles
+        (entered, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
+        (releaseStream, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
+    }
+
+    func run(
+        _ item: AutopilotWorkItem,
+        using session: AutopilotAgentSession
+    ) async throws -> String {
+        titles.append(item.title)
+
+        if gatedTitles.contains(item.title) {
+            enteredContinuation.yield()
+            for await _ in releaseStream { break }
+        }
+        return "released:\(item.title)"
+    }
+
+    func waitEntered() async {
+        for await _ in entered { return }
+    }
+
+    func release() {
+        releaseContinuation.yield()
+    }
+
+    func recordedTitles() async -> [String] {
+        titles
+    }
+}
+
 final class AutopilotCoreTests: XCTestCase {
     private func makeSession(
         spaceID: UUID = UUID(),
@@ -57,6 +97,25 @@ final class AutopilotCoreTests: XCTestCase {
             allowDestructiveTools: true
         )
         XCTAssertTrue(destructive.permits("run_shell_command"))
+
+        let highRisk = AutopilotToolPolicy(
+            allowedTools: [
+                "read_file", "patch_file", "run_applescript", "computer_use",
+                "control_app", "dispatch_swarm"
+            ]
+        )
+        for tool in ["patch_file", "run_applescript", "computer_use", "control_app", "dispatch_swarm"] {
+            XCTAssertFalse(highRisk.permits(tool), "\(tool) should require destructive opt-in")
+        }
+        let highRiskAllowed = AutopilotToolPolicy(
+            allowedTools: [
+                "read_file", "patch_file", "run_applescript", "computer_use",
+                "control_app", "dispatch_swarm"
+            ],
+            allowDestructiveTools: true
+        )
+        XCTAssertTrue(highRiskAllowed.permits("patch_file"))
+        XCTAssertTrue(highRiskAllowed.permits("dispatch_swarm"))
 
         let denied = AutopilotToolPolicy(
             allowedTools: ["read_file", "write_file"],
@@ -220,6 +279,56 @@ final class AutopilotCoreTests: XCTestCase {
         }
         let recorded = await runner.recordedTitles()
         XCTAssertEqual(recorded, [])
+    }
+
+    func testOverlappingRunIsRejectedWhileRunnerActive() async throws {
+        let spaceID = UUID()
+        let queue = AutopilotQueue(spaceID: spaceID)
+        let session = try makeSession(spaceID: spaceID)
+        let runner = GatedRunner(gatedTitles: ["First"])
+
+        let first = AutopilotWorkItem(title: "First", prompt: "first", priority: 2)
+        let second = AutopilotWorkItem(title: "Second", prompt: "second", priority: 1)
+        try await queue.enqueue(first)
+        try await queue.enqueue(second)
+
+        let runTask = Task {
+            try await queue.run(using: runner, session: session, maxItems: 1)
+        }
+        await runner.waitEntered()
+
+        let busy = try await queue.run(using: runner, session: session, maxItems: 1)
+        XCTAssertEqual(busy.outcome, .busy)
+        XCTAssertEqual(busy.processed, 0)
+        XCTAssertEqual(busy.pending, 1)
+
+        let busySnapshot = await queue.snapshot()
+        XCTAssertEqual(busySnapshot.running, first.id)
+        XCTAssertEqual(busySnapshot.pending, [second.id])
+        XCTAssertEqual(busySnapshot.completed, [])
+
+        await runner.release()
+        let completed = try await runTask.value
+        XCTAssertEqual(completed.outcome, .limitReached)
+        XCTAssertEqual(completed.processed, 1)
+        XCTAssertEqual(completed.pending, 1)
+
+        let finalSnapshot = await queue.snapshot()
+        XCTAssertEqual(finalSnapshot.running, nil)
+        XCTAssertEqual(finalSnapshot.pending, [second.id])
+        XCTAssertEqual(finalSnapshot.completed, [first.id])
+
+        let recorded = await runner.recordedTitles()
+        XCTAssertEqual(recorded, ["First"])
+
+        let next = try await queue.run(using: runner, session: session, maxItems: 1)
+        XCTAssertEqual(next.outcome, .completed)
+        XCTAssertEqual(next.processed, 1)
+        let nextSnapshot = await queue.snapshot()
+        XCTAssertEqual(nextSnapshot.pending, [])
+        XCTAssertEqual(nextSnapshot.completed, [first.id, second.id])
+        let finalRecorded = await runner.recordedTitles()
+        XCTAssertEqual(finalRecorded, ["First", "Second"])
     }
 
     func testEmptyQueueReturnsIdleWithoutDispatch() async throws {
