@@ -114,16 +114,22 @@ struct RoutineStepRunner {
             case .routed(let terminal):
                 switch terminal {
                 case .completed(let output):
-                    step.status = .completed
-                    step.output = output
-                    step.finishedAt = Date()
+                    if output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        step.status = .failed
+                        step.error = RuntimeTerminalState.emptyOutput.terminalDescription
+                        step.finishedAt = Date()
+                    } else {
+                        step.status = .completed
+                        step.output = output
+                        step.finishedAt = Date()
+                    }
                 case .failed:
                     step.status = .failed
                     step.error = terminal.terminalDescription
                     step.finishedAt = Date()
                 case .cancelled(let reason):
                     step.status = .cancelled
-                    step.error = reason
+                    step.error = terminal.terminalDescription
                     step.finishedAt = Date()
                 case .timedOut:
                     step.status = .paused

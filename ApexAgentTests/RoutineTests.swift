@@ -145,6 +145,54 @@ struct RoutineTests {
         #expect(seen == ["one", "two", "two", "three"])
     }
 
+    @Test @MainActor
+    func routineStepRunnerRejectsEmptyCompletedOutput() async {
+        let steps = [
+            RoutineRunStep(index: 0, prompt: "one"),
+            RoutineRunStep(index: 1, prompt: "two")
+        ]
+        let run = RoutineRun(
+            routineId: UUID(),
+            routineName: "empty-output",
+            prompt: "one",
+            trigger: .manual,
+            status: .running,
+            steps: steps
+        )
+
+        var seen: [String] = []
+        let runner = RoutineStepRunner { step in
+            seen.append(step.prompt)
+            return step.prompt == "one"
+                ? .routed(.completed(output: "  \n "))
+                : .routed(.completed(output: "two"))
+        }
+
+        let finished = await runner.run(run, startIndex: 0)
+        #expect(finished.status == .failed)
+        #expect(finished.steps?[0].status == .failed)
+        #expect(finished.steps?[0].error == RuntimeTerminalState.emptyOutput.terminalDescription)
+        #expect(seen == ["one"])
+    }
+
+    @Test @MainActor
+    func routineStepRunnerPreservesCancellationDescription() async {
+        let run = RoutineRun(
+            routineId: UUID(),
+            routineName: "cancelled",
+            prompt: "one",
+            trigger: .manual,
+            status: .running,
+            steps: [RoutineRunStep(index: 0, prompt: "one")]
+        )
+        let runner = RoutineStepRunner { _ in .routed(.cancelled(reason: "Stopped")) }
+
+        let finished = await runner.run(run, startIndex: 0)
+        #expect(finished.status == .cancelled)
+        #expect(finished.steps?[0].status == .cancelled)
+        #expect(finished.steps?[0].error == RuntimeTerminalState.cancelled(reason: "Stopped").terminalDescription)
+    }
+
     @MainActor
     @Test func routineManagerRunsMultiStepAndResumesSameReceipt() async throws {
         let url = FileManager.default.temporaryDirectory
