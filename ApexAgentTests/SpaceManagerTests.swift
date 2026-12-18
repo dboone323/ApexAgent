@@ -154,8 +154,113 @@ final class SpaceManagerTests: XCTestCase {
             credential: received, over: inbound
         )
         XCTAssertTrue(projection.truncatedContent)
-        XCTAssertLessThanOrEqual(projection.contentBytes, 256 * 1024 + 1024)
+        XCTAssertLessThanOrEqual(projection.contentBytes, 256 * 1024)
         XCTAssertTrue(projection.messages.isEmpty)
+    }
+
+    func testWorkspaceReadProjectionTruncatesAtItemLimits() async throws {
+        let fixture = try await Self.makeWorkspaceTLSFixture()
+        let (listener, client, inbound) = try await connectedWorkspacePair(
+            serverOptions: fixture.server, clientOptions: fixture.client
+        )
+        defer { inbound.cancel(); client.cancel(); listener.cancel() }
+
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let container = try ModelContainer(
+            for: schema, configurations: [.init(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let workspace = SpaceModel(name: "Item Limits Fixture")
+        let guest = SpaceParticipant(displayName: "Item fixture guest", kind: .humanRemote, role: .guest)
+        let context = container.mainContext
+        context.insert(workspace)
+        workspace.participants = [guest]
+
+        let channel = SpaceChannel(name: "general")
+        context.insert(channel)
+        channel.space = workspace
+
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        var pages: [SpacePage] = []
+        for index in 0..<101 {
+            let page = SpacePage(
+                title: "Page \(index)", markdownBody: "Body \(index)",
+                lastEditedByName: "Editor \(index)"
+            )
+            context.insert(page)
+            page.space = workspace
+            page.updatedAt = start.addingTimeInterval(TimeInterval(index))
+            pages.append(page)
+        }
+
+        for index in 0..<201 {
+            let message = SpaceMessage(
+                senderParticipantId: guest.id, senderName: "Guest \(index)", senderHandle: "guest\(index)",
+                senderKind: .human, content: "Message \(index)",
+                timestamp: start.addingTimeInterval(TimeInterval(index)), isStreaming: false
+            )
+            context.insert(message)
+            message.channel = channel
+        }
+
+        for index in 0..<51 {
+            let proposal = SpacePageProposal(
+                pageId: pages[0].id, pageTitle: pages[0].title, authorName: "Proposer \(index)",
+                summary: "Proposal \(index)", originalContent: "", proposedContent: "Proposed \(index)"
+            )
+            context.insert(proposal)
+            proposal.space = workspace
+            proposal.createdAt = start.addingTimeInterval(TimeInterval(index + 200))
+        }
+
+        try context.save()
+
+        let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
+        let received = try await exchangeWorkspaceCredential(membership.credential, client: client, inbound: inbound)
+        let projection = try WorkspaceReadProjection.read(
+            workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
+            credential: received, over: inbound
+        )
+        XCTAssertEqual(projection.pages.count, 100)
+        XCTAssertEqual(projection.messages.count, 200)
+        XCTAssertEqual(projection.pendingProposals.count, 50)
+        XCTAssertTrue(projection.truncatedContent)
+    }
+
+    func testWorkspaceReadProjectionByteBudgetIncludesMetadata() async throws {
+        let fixture = try await Self.makeWorkspaceTLSFixture()
+        let (listener, client, inbound) = try await connectedWorkspacePair(
+            serverOptions: fixture.server, clientOptions: fixture.client
+        )
+        defer { inbound.cancel(); client.cancel(); listener.cancel() }
+
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let container = try ModelContainer(
+            for: schema, configurations: [.init(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let workspace = SpaceModel(name: "Metadata Budget Fixture")
+        let guest = SpaceParticipant(displayName: "Budget fixture guest", kind: .humanRemote, role: .guest)
+        let context = container.mainContext
+        context.insert(workspace)
+        workspace.participants = [guest]
+
+        let longTitle = String(repeating: "T", count: 300_000)
+        let page = SpacePage(title: longTitle, markdownBody: "short", lastEditedByName: "Editor")
+        context.insert(page)
+        page.space = workspace
+        page.updatedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        try context.save()
+
+        let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
+        let received = try await exchangeWorkspaceCredential(membership.credential, client: client, inbound: inbound)
+        let projection = try WorkspaceReadProjection.read(
+            workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
+            credential: received, over: inbound
+        )
+        XCTAssertTrue(projection.truncatedContent)
+        XCTAssertTrue(projection.pages.isEmpty)
+        XCTAssertEqual(projection.contentBytes, 0)
     }
 
     func testWorkspaceReadProjectionRefusesReadyPlaintextTransport() async throws {

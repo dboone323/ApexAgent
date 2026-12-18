@@ -97,6 +97,7 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
         else { throw Denial.notAuthorized }
 
         let budget = 256 * 1024
+        let encoder = JSONEncoder()
         var contentBytes = 0
         var truncatedContent = false
 
@@ -109,17 +110,23 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
             array.append(item)
         }
 
+        func encodedBytes<T: Encodable>(_ item: T) throws -> Int {
+            try encoder.encode(item).count
+        }
+
         func isNewer(_ lhs: SpaceMessage, _ rhs: SpaceMessage) -> Bool {
             if lhs.timestamp != rhs.timestamp { return lhs.timestamp > rhs.timestamp }
             return lhs.id.uuidString > rhs.id.uuidString
         }
 
+        let pageLimit = 100
+        let pageTotal = Array(workspace.pages).count
         let sortedPages = Array(workspace.pages)
             .sorted(by: { lhs, rhs in
                 if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
                 return lhs.id.uuidString > rhs.id.uuidString
             })
-            .prefix(100)
+            .prefix(pageLimit)
         var pages: [WorkspacePageSummary] = []
         for page in sortedPages {
             let summary = WorkspacePageSummary(
@@ -129,7 +136,13 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
                 lastEditedByName: page.lastEditedByName,
                 content: page.markdownBody
             )
-            add(summary, to: &pages, bytes: summary.content.utf8.count + 1024)
+            add(summary, to: &pages, bytes: try encodedBytes(summary))
+        }
+        if pageTotal > pageLimit { truncatedContent = true }
+
+        let messageLimit = 200
+        let messageTotal = workspace.channels.reduce(0) { partial, channel in
+            partial + channel.messages.filter { !$0.isStreaming }.count
         }
 
         var candidates: [(message: SpaceMessage, channel: SpaceChannel)] = []
@@ -151,6 +164,7 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
             }
         }
 
+        if messageTotal > messageLimit { truncatedContent = true }
         var messages: [WorkspaceMessageSummary] = []
         for (message, channel) in candidates.sorted(by: { isNewer($0.message, $1.message) }) {
             let summary = WorkspaceMessageSummary(
@@ -161,16 +175,18 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
                 timestamp: message.timestamp,
                 content: message.content
             )
-            add(summary, to: &messages, bytes: summary.content.utf8.count + 1024)
+            add(summary, to: &messages, bytes: try encodedBytes(summary))
         }
 
+        let proposalLimit = 50
+        let proposalTotal = Array(workspace.proposals).filter { $0.state == .pending }.count
         let sortedProposals = Array(workspace.proposals)
             .filter { $0.state == .pending }
             .sorted(by: { lhs, rhs in
                 if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
                 return lhs.id.uuidString > rhs.id.uuidString
             })
-            .prefix(50)
+            .prefix(proposalLimit)
         var pendingProposals: [WorkspaceProposalSummary] = []
         for proposal in sortedProposals {
             let summary = WorkspaceProposalSummary(
@@ -181,8 +197,9 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
                 createdAt: proposal.createdAt,
                 proposedContent: proposal.proposedContent
             )
-            add(summary, to: &pendingProposals, bytes: summary.proposedContent.utf8.count + 1024)
+            add(summary, to: &pendingProposals, bytes: try encodedBytes(summary))
         }
+        if proposalTotal > proposalLimit { truncatedContent = true }
 
         return Self(workspaceID: workspace.id, workspaceName: workspace.name,
                     channelCount: workspace.channels.count, pageCount: workspace.pages.count,
