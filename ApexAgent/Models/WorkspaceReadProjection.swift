@@ -168,32 +168,32 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
 
         while estimated > safeLimit, trimOne() {}
 
-        let finalProjection = make(
+        // `contentBytes` must equal the final encoding, so iterate to a fixed
+        // point. Encoding with a 0 then the digit count converges in one or
+        // two steps; trimming already bounded the candidate set below budget-64.
+        var contentBytes = 0
+        var finalProjection = make(
             pages: pages.map { $0.0 },
             messages: messages.map { $0.0 },
             pendingProposals: proposals.map { $0.0 },
             truncatedContent: truncated,
-            contentBytes: estimated
+            contentBytes: 0
         )
-        let finalBytes = try encoder.encode(finalProjection).count
-        if finalBytes <= budget {
-            return finalProjection
+        for _ in 0..<8 {
+            let encoded = try encoder.encode(finalProjection)
+            let size = encoded.count
+            guard size <= budget else { throw ProjectionError.tooLarge }
+            if size == contentBytes { return finalProjection }
+            contentBytes = size
+            finalProjection = make(
+                pages: pages.map { $0.0 },
+                messages: messages.map { $0.0 },
+                pendingProposals: proposals.map { $0.0 },
+                truncatedContent: truncated,
+                contentBytes: contentBytes
+            )
         }
-
-        // The 64-byte margin covered the contentBytes digit count and the
-        // truncated flag. If a boundary item still overflows, drop one and
-        // re-encode once; sizing itself never re-encodes the full candidate set.
-        while estimated > safeLimit, trimOne() {}
-        let corrected = make(
-            pages: pages.map { $0.0 },
-            messages: messages.map { $0.0 },
-            pendingProposals: proposals.map { $0.0 },
-            truncatedContent: truncated,
-            contentBytes: estimated
-        )
-        let correctedBytes = try encoder.encode(corrected).count
-        guard correctedBytes <= budget else { throw ProjectionError.tooLarge }
-        return corrected
+        throw ProjectionError.tooLarge
     }
 
     /// A future adapter must pass the *same inbound connection* that delivered

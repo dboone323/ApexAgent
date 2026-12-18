@@ -97,6 +97,7 @@ final class SpaceManagerTests: XCTestCase {
         XCTAssertFalse(projection.messages.contains { $0.id == streaming.id })
         XCTAssertFalse(projection.truncatedContent)
         XCTAssertGreaterThan(projection.contentBytes, 0)
+        XCTAssertEqual(projection.contentBytes, (try JSONEncoder().encode(projection)).count)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(projection)) as? [String: Any])
         XCTAssertEqual(Set(payload.keys), [
             "workspaceID", "workspaceName", "channelCount", "pageCount", "readerParticipantID",
