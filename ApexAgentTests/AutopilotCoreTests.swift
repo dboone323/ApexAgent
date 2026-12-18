@@ -250,8 +250,9 @@ final class AutopilotCoreTests: XCTestCase {
         let session = try makeSession(spaceID: spaceID)
         let runner = RecordingRunner(failedTitles: ["Bad"])
 
-        let good = AutopilotWorkItem(title: "Good", prompt: "good")
-        let bad = AutopilotWorkItem(title: "Bad", prompt: "bad")
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let good = AutopilotWorkItem(title: "Good", prompt: "good", priority: 2, createdAt: base)
+        let bad = AutopilotWorkItem(title: "Bad", prompt: "bad", priority: 1, createdAt: base.addingTimeInterval(1))
         try await queue.enqueue(good)
         try await queue.enqueue(bad)
 
