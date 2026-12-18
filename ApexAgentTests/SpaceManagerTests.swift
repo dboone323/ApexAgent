@@ -309,6 +309,29 @@ final class SpaceManagerTests: XCTestCase {
         XCTAssertGreaterThan(projection.pages.count, 0)
     }
 
+    func testBoundedProjectionThrowsWhenMetadataExceedsBudget() {
+        let oversizedName = String(repeating: "M", count: 300_000)
+        do {
+            _ = try WorkspaceReadProjection.boundedProjection(
+                workspaceID: UUID(),
+                workspaceName: oversizedName,
+                channelCount: 0,
+                pageCount: 0,
+                readerParticipantID: UUID(),
+                pages: [],
+                messages: [],
+                pendingProposals: [],
+                initialTruncated: false,
+                budget: 256 * 1024
+            )
+            XCTFail("Expected projection to be rejected when metadata alone exceeds the budget")
+        } catch let error as WorkspaceReadProjection.ProjectionError {
+            XCTAssertEqual(error, .tooLarge)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
     func testWorkspaceReadProjectionRefusesOversizedMetadata() async throws {
         let fixture = try await Self.makeWorkspaceTLSFixture()
         let (listener, client, inbound) = try await connectedWorkspacePair(
