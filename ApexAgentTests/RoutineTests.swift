@@ -273,6 +273,35 @@ struct RoutineTests {
         #expect(run.steps?[0].botName == "NoSuchBot-184")
     }
 
+    @Test @MainActor
+    func routineStepResolverPreservesFallbackAndRejectsMissingExplicitBot() throws {
+        let botManager = BotManager(orchestrator: AgentOrchestrator())
+        let fallback = BotProfile(name: "Fallback-184")
+        let fallbackStep = RoutineRunStep(
+            index: 0,
+            prompt: "fallback",
+            botName: fallback.name,
+            botID: fallback.id
+        )
+        #expect(RoutineManager.resolvedBot(
+            for: fallbackStep,
+            botManager: botManager,
+            fallbackBot: fallback
+        ) != nil)
+
+        let missingStep = RoutineRunStep(
+            index: 0,
+            prompt: "missing",
+            botName: "NoSuchBot-184",
+            botID: nil
+        )
+        #expect(RoutineManager.resolvedBot(
+            for: missingStep,
+            botManager: botManager,
+            fallbackBot: fallback
+        ) == nil)
+    }
+
     @MainActor
     @Test func routineManagerLegacySingleStepStillRuns() async throws {
         let url = FileManager.default.temporaryDirectory

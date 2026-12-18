@@ -218,13 +218,26 @@ final class RoutineManager: Observable {
             if let stepExecutor = self?.stepExecutor {
                 return await stepExecutor(step)
             }
-            let configuredBot = step.botName.flatMap { name in name.isEmpty ? nil : name }
-            if let configuredBot, executorBotManager.botByName(configuredBot) == nil {
+            guard let bot = Self.resolvedBot(for: step, botManager: executorBotManager, fallbackBot: fallbackBot) else {
                 return .missingOrchestrator
             }
-            let bot = executorBotManager.botByName(step.botName ?? "") ?? executorBotManager.allBots.first ?? fallbackBot
             return await executorBotManager.session(for: bot).executeIsolatedTurnOutcome(prompt: step.prompt)
         }
+    }
+
+    /// Resolves a step target without rerouting explicit bot overrides. A
+    /// synthesized default (no persisted bots) is allowed through the fallback.
+    static func resolvedBot(
+        for step: RoutineRunStep,
+        botManager: BotManager,
+        fallbackBot: BotProfile
+    ) -> BotProfile? {
+        if let configured = step.botName, !configured.isEmpty,
+           botManager.botByName(configured) == nil,
+           step.botID != fallbackBot.id {
+            return nil
+        }
+        return botManager.botByName(step.botName ?? "") ?? botManager.allBots.first ?? fallbackBot
     }
 
     private func botBinding(
@@ -268,7 +281,8 @@ final class RoutineManager: Observable {
                 defaultBot: defaultBot,
                 botManager: botManager
             )
-            let botID = botManager.botByName(botName)?.id ?? defaultBot.id
+            let resolvedBot = botManager.botByName(botName)
+            let botID = resolvedBot?.id ?? (botName == defaultBot.name ? defaultBot.id : nil)
             return RoutineRunStep(index: index, prompt: prompt, botName: botName, botID: botID)
         }
     }
