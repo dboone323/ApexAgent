@@ -127,7 +127,7 @@ struct RoutineStepRunner {
                     step.status = .failed
                     step.error = terminal.terminalDescription
                     step.finishedAt = Date()
-                case .cancelled(let reason):
+                case .cancelled:
                     step.status = .cancelled
                     step.error = terminal.terminalDescription
                     step.finishedAt = Date()
