@@ -79,9 +79,15 @@ struct RoutineWebhookAndRunTests {
 
         let receipts = RoutineManager(runsFileURL: file).runReceipts(for: routine.stableUUID)
         try #require(receipts.count == 2)
-        #expect(receipts.allSatisfy { $0.status == .failed && $0.output == nil && $0.finishedAt != nil })
-        #expect(receipts[0].error == "Bot is busy")
-        #expect(receipts[1].error == "Failed: The owning Space is not available.")
+        let busy = try #require(receipts.first { $0.error == "Bot is busy" })
+        let rejected = try #require(receipts.first { $0.error == "Failed: The owning Space is not available." })
+        #expect(busy.status == .paused)
+        #expect(busy.output == nil)
+        #expect(busy.finishedAt == nil)
+        #expect(rejected.status == .failed)
+        #expect(rejected.output == nil)
+        #expect(rejected.finishedAt != nil)
+        #expect(receipts.allSatisfy { $0.output == nil })
     }
 
     @Test @MainActor func typedOutcomesSurviveReceiptReload() throws {
