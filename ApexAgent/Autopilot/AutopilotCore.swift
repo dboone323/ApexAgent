@@ -12,6 +12,7 @@ public enum AutopilotError: Error, Equatable, Sendable, LocalizedError {
     case emptyIdentity
     case spaceMismatch(spaceID: UUID, sessionSpaceID: UUID)
     case invalidMaxItems
+    case duplicateWorkItem(UUID)
     case notRunning(UUID)
     case runnerFailed(String)
 
@@ -25,6 +26,8 @@ public enum AutopilotError: Error, Equatable, Sendable, LocalizedError {
             return "Autopilot queue belongs to space \(spaceID.uuidString), not \(sessionSpaceID.uuidString)."
         case .invalidMaxItems:
             return "Autopilot maxItems must be greater than zero."
+        case .duplicateWorkItem(let id):
+            return "Autopilot work item \(id.uuidString) has already been enqueued or completed."
         case .notRunning(let id):
             return "Autopilot item \(id.uuidString) is not the active claim."
         case .runnerFailed(let message):
@@ -217,6 +220,7 @@ public actor AutopilotQueue {
     private var runningID: UUID?
     private var paused = false
     private var isRunning = false
+    private var acceptedIDs: Set<UUID> = []
 
     public init(spaceID: UUID) {
         self.spaceID = spaceID
@@ -229,6 +233,10 @@ public actor AutopilotQueue {
         else {
             throw AutopilotError.emptyWorkItem
         }
+        guard !acceptedIDs.contains(item.id) else {
+            throw AutopilotError.duplicateWorkItem(item.id)
+        }
+        acceptedIDs.insert(item.id)
         pending.append(item)
     }
 

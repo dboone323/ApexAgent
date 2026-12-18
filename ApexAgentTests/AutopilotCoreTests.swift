@@ -346,6 +346,53 @@ final class AutopilotCoreTests: XCTestCase {
         XCTAssertEqual(finalRecorded, ["First", "Second"])
     }
 
+    func testQueueRejectsDuplicateWorkItemIDs() async throws {
+        let spaceID = UUID()
+        let queue = AutopilotQueue(spaceID: spaceID)
+        let session = try makeSession(spaceID: spaceID)
+        let runner = RecordingRunner()
+
+        let first = AutopilotWorkItem(title: "First", prompt: "first")
+        try await queue.enqueue(first)
+
+        let duplicatePending = AutopilotWorkItem(
+            id: first.id,
+            title: "Duplicate",
+            prompt: "duplicate"
+        )
+        do {
+            try await queue.enqueue(duplicatePending)
+            XCTFail("Expected duplicate pending rejection")
+        } catch let error as AutopilotError {
+            XCTAssertEqual(error, .duplicateWorkItem(first.id))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        let pendingSnapshot = await queue.snapshot()
+        XCTAssertEqual(pendingSnapshot.pending, [first.id])
+
+        let summary = try await queue.run(using: runner, session: session, maxItems: 1)
+        XCTAssertEqual(summary.outcome, .completed)
+        XCTAssertEqual(summary.processed, 1)
+
+        let duplicateCompleted = AutopilotWorkItem(
+            id: first.id,
+            title: "Completed Duplicate",
+            prompt: "duplicate"
+        )
+        do {
+            try await queue.enqueue(duplicateCompleted)
+            XCTFail("Expected duplicate completed rejection")
+        } catch let error as AutopilotError {
+            XCTAssertEqual(error, .duplicateWorkItem(first.id))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        let finalSnapshot = await queue.snapshot()
+        XCTAssertEqual(finalSnapshot.completed, [first.id])
+        XCTAssertEqual(finalSnapshot.pending, [])
+    }
+
     func testEmptyQueueReturnsIdleWithoutDispatch() async throws {
         let spaceID = UUID()
         let queue = AutopilotQueue(spaceID: spaceID)
