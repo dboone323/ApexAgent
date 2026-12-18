@@ -260,7 +260,8 @@ final class SpaceManagerTests: XCTestCase {
         )
         XCTAssertTrue(projection.truncatedContent)
         XCTAssertTrue(projection.pages.isEmpty)
-        XCTAssertEqual(projection.contentBytes, 0)
+        XCTAssertLessThanOrEqual(projection.contentBytes, 256 * 1024)
+        XCTAssertGreaterThan(projection.contentBytes, 0)
     }
 
     func testWorkspaceReadProjectionRefusesReadyPlaintextTransport() async throws {

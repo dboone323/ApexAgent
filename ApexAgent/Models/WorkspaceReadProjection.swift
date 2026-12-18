@@ -98,26 +98,27 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
 
         let budget = 256 * 1024
         let encoder = JSONEncoder()
-        var contentBytes = 0
-        var truncatedContent = false
-
-        func add<T>(_ item: T, to array: inout [T], bytes: Int) {
-            guard contentBytes + bytes <= budget else {
-                truncatedContent = true
-                return
-            }
-            contentBytes += bytes
-            array.append(item)
-        }
-
-        func encodedBytes<T: Encodable>(_ item: T) throws -> Int {
-            try encoder.encode(item).count
-        }
 
         func isNewer(_ lhs: SpaceMessage, _ rhs: SpaceMessage) -> Bool {
             if lhs.timestamp != rhs.timestamp { return lhs.timestamp > rhs.timestamp }
             return lhs.id.uuidString > rhs.id.uuidString
         }
+
+        func makeProjection(
+            pages: [WorkspacePageSummary],
+            messages: [WorkspaceMessageSummary],
+            pendingProposals: [WorkspaceProposalSummary],
+            truncatedContent: Bool,
+            contentBytes: Int
+        ) -> Self {
+            Self(workspaceID: workspace.id, workspaceName: workspace.name,
+                 channelCount: workspace.channels.count, pageCount: workspace.pages.count,
+                 readerParticipantID: grant.participantID,
+                 pages: pages, messages: messages, pendingProposals: pendingProposals,
+                 truncatedContent: truncatedContent, contentBytes: contentBytes)
+        }
+
+        var truncatedContent = false
 
         let pageLimit = 100
         let pageTotal = Array(workspace.pages).count
@@ -136,7 +137,7 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
                 lastEditedByName: page.lastEditedByName,
                 content: page.markdownBody
             )
-            add(summary, to: &pages, bytes: try encodedBytes(summary))
+            pages.append(summary)
         }
         if pageTotal > pageLimit { truncatedContent = true }
 
@@ -175,7 +176,7 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
                 timestamp: message.timestamp,
                 content: message.content
             )
-            add(summary, to: &messages, bytes: try encodedBytes(summary))
+            messages.append(summary)
         }
 
         let proposalLimit = 50
@@ -197,14 +198,57 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
                 createdAt: proposal.createdAt,
                 proposedContent: proposal.proposedContent
             )
-            add(summary, to: &pendingProposals, bytes: try encodedBytes(summary))
+            pendingProposals.append(summary)
         }
         if proposalTotal > proposalLimit { truncatedContent = true }
 
-        return Self(workspaceID: workspace.id, workspaceName: workspace.name,
-                    channelCount: workspace.channels.count, pageCount: workspace.pages.count,
-                    readerParticipantID: grant.participantID,
-                    pages: pages, messages: messages, pendingProposals: pendingProposals,
-                    truncatedContent: truncatedContent, contentBytes: contentBytes)
+        var projection = makeProjection(
+            pages: pages,
+            messages: messages,
+            pendingProposals: pendingProposals,
+            truncatedContent: truncatedContent,
+            contentBytes: 0
+        )
+
+        while true {
+            let bytes = try encoder.encode(projection).count
+            if bytes <= budget {
+                let finalProjection = makeProjection(
+                    pages: pages,
+                    messages: messages,
+                    pendingProposals: pendingProposals,
+                    truncatedContent: projection.truncatedContent,
+                    contentBytes: bytes
+                )
+                let finalBytes = try encoder.encode(finalProjection).count
+                if finalBytes <= budget { return finalProjection }
+                projection = finalProjection
+                continue
+            }
+
+            if !pages.isEmpty {
+                pages.removeLast()
+            } else if !messages.isEmpty {
+                messages.removeLast()
+            } else if !pendingProposals.isEmpty {
+                pendingProposals.removeLast()
+            } else {
+                return makeProjection(
+                    pages: pages,
+                    messages: messages,
+                    pendingProposals: pendingProposals,
+                    truncatedContent: true,
+                    contentBytes: bytes
+                )
+            }
+
+            projection = makeProjection(
+                pages: pages,
+                messages: messages,
+                pendingProposals: pendingProposals,
+                truncatedContent: true,
+                contentBytes: 0
+            )
+        }
     }
 }
