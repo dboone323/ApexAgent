@@ -41,6 +41,8 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
     let pages: [WorkspacePageSummary]
     let messages: [WorkspaceMessageSummary]
     let pendingProposals: [WorkspaceProposalSummary]
+    let truncatedContent: Bool
+    let contentBytes: Int
 
     struct WorkspacePageSummary: Encodable, Equatable, Sendable {
         let id: UUID
@@ -94,56 +96,98 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
               workspace.participants.filter({ $0.id == grant.participantID }).count == 1
         else { throw Denial.notAuthorized }
 
-        let pages = Array(workspace.pages)
-            .sorted { $0.updatedAt > $1.updatedAt }
+        let budget = 256 * 1024
+        var contentBytes = 0
+        var truncatedContent = false
+
+        func add<T>(_ item: T, to array: inout [T], bytes: Int) {
+            guard contentBytes + bytes <= budget else {
+                truncatedContent = true
+                return
+            }
+            contentBytes += bytes
+            array.append(item)
+        }
+
+        func isNewer(_ lhs: SpaceMessage, _ rhs: SpaceMessage) -> Bool {
+            if lhs.timestamp != rhs.timestamp { return lhs.timestamp > rhs.timestamp }
+            return lhs.id.uuidString > rhs.id.uuidString
+        }
+
+        let sortedPages = Array(workspace.pages)
+            .sorted(by: { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+                return lhs.id.uuidString > rhs.id.uuidString
+            })
             .prefix(100)
-            .map { page in
-                WorkspacePageSummary(
-                    id: page.id,
-                    title: page.title,
-                    updatedAt: page.updatedAt,
-                    lastEditedByName: page.lastEditedByName,
-                    content: page.markdownBody
-                )
-            }
+        var pages: [WorkspacePageSummary] = []
+        for page in sortedPages {
+            let summary = WorkspacePageSummary(
+                id: page.id,
+                title: page.title,
+                updatedAt: page.updatedAt,
+                lastEditedByName: page.lastEditedByName,
+                content: page.markdownBody
+            )
+            add(summary, to: &pages, bytes: summary.content.utf8.count + 1024)
+        }
 
-        let messages = Array(workspace.channels)
-            .flatMap { channel in
-                Array(channel.messages)
-                    .filter { !$0.isStreaming }
-                    .map { message in
-                        WorkspaceMessageSummary(
-                            id: message.id,
-                            channelID: channel.id,
-                            channelName: channel.name,
-                            senderName: message.senderName,
-                            timestamp: message.timestamp,
-                            content: message.content
-                        )
+        var candidates: [(message: SpaceMessage, channel: SpaceChannel)] = []
+        for channel in workspace.channels {
+            for message in channel.messages where !message.isStreaming {
+                if candidates.count < 200 {
+                    candidates.append((message, channel))
+                } else if let oldest = candidates.indices.min(by: {
+                    let lhs = candidates[$0].message
+                    let rhs = candidates[$1].message
+                    if lhs.timestamp != rhs.timestamp { return lhs.timestamp < rhs.timestamp }
+                    return lhs.id.uuidString < rhs.id.uuidString
+                }) {
+                    let candidate: (message: SpaceMessage, channel: SpaceChannel) = (message, channel)
+                    if isNewer(candidate.message, candidates[oldest].message) {
+                        candidates[oldest] = candidate
                     }
+                }
             }
-            .sorted { $0.timestamp > $1.timestamp }
-            .prefix(200)
-            .map { $0 }
+        }
 
-        let pendingProposals = Array(workspace.proposals)
+        var messages: [WorkspaceMessageSummary] = []
+        for (message, channel) in candidates.sorted(by: { isNewer($0.message, $1.message) }) {
+            let summary = WorkspaceMessageSummary(
+                id: message.id,
+                channelID: channel.id,
+                channelName: channel.name,
+                senderName: message.senderName,
+                timestamp: message.timestamp,
+                content: message.content
+            )
+            add(summary, to: &messages, bytes: summary.content.utf8.count + 1024)
+        }
+
+        let sortedProposals = Array(workspace.proposals)
             .filter { $0.state == .pending }
-            .sorted { $0.createdAt > $1.createdAt }
+            .sorted(by: { lhs, rhs in
+                if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+                return lhs.id.uuidString > rhs.id.uuidString
+            })
             .prefix(50)
-            .map { proposal in
-                WorkspaceProposalSummary(
-                    id: proposal.id,
-                    pageTitle: proposal.pageTitle,
-                    authorName: proposal.authorName,
-                    summary: proposal.summary,
-                    createdAt: proposal.createdAt,
-                    proposedContent: proposal.proposedContent
-                )
-            }
+        var pendingProposals: [WorkspaceProposalSummary] = []
+        for proposal in sortedProposals {
+            let summary = WorkspaceProposalSummary(
+                id: proposal.id,
+                pageTitle: proposal.pageTitle,
+                authorName: proposal.authorName,
+                summary: proposal.summary,
+                createdAt: proposal.createdAt,
+                proposedContent: proposal.proposedContent
+            )
+            add(summary, to: &pendingProposals, bytes: summary.proposedContent.utf8.count + 1024)
+        }
 
         return Self(workspaceID: workspace.id, workspaceName: workspace.name,
                     channelCount: workspace.channels.count, pageCount: workspace.pages.count,
                     readerParticipantID: grant.participantID,
-                    pages: pages, messages: messages, pendingProposals: pendingProposals)
+                    pages: pages, messages: messages, pendingProposals: pendingProposals,
+                    truncatedContent: truncatedContent, contentBytes: contentBytes)
     }
 }
