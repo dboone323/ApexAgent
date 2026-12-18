@@ -100,7 +100,7 @@ public struct AutopilotAgentSession: Sendable, Equatable {
     public let memoryNamespace: String
     public let toolPolicy: AutopilotToolPolicy
 
-    public init(
+    private init(
         sessionID: UUID = UUID(),
         spaceID: UUID,
         participantID: UUID,

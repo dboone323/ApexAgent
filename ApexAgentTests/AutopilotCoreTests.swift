@@ -152,6 +152,21 @@ final class AutopilotCoreTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
 
+        do {
+            _ = try AutopilotAgentSession.make(
+                spaceID: spaceID,
+                participantID: UUID(),
+                displayName: "Autopilot",
+                memoryNamespace: "   ",
+                allowedTools: []
+            )
+            XCTFail("Expected empty memory namespace rejection")
+        } catch let error as AutopilotError {
+            XCTAssertEqual(error, .emptyIdentity)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
         let queue = AutopilotQueue(spaceID: spaceID)
         do {
             try await queue.enqueue(AutopilotWorkItem(title: "   ", prompt: "prompt"))
