@@ -58,7 +58,7 @@ struct RoutineTests {
             trigger: .manual,
             status: .paused,
             steps: [
-                RoutineRunStep(index: 0, prompt: "one", status: .completed, output: "one"),
+                RoutineRunStep(index: 0, prompt: "one", botName: "Reviewer", botID: UUID(), status: .completed, output: "one"),
                 RoutineRunStep(index: 1, prompt: "two", status: .paused, error: "model limit"),
                 RoutineRunStep(index: 2, prompt: "three", status: .pending)
             ],
@@ -71,6 +71,11 @@ struct RoutineTests {
         #expect(encoded.steps?.count == 3)
         #expect(encoded.pausedAtStep == 1)
         #expect(encoded.doneCriterion == "all steps complete")
+        #expect(encoded.steps?[0].botName == "Reviewer")
+        #expect(encoded.steps?[0].botID != nil)
+        #expect(encoded.steps?[0].output == "one")
+        #expect(encoded.steps?[1].error == "model limit")
+        #expect(encoded.steps?[2].status == .pending)
 
         // Receipts written before step-level history must still decode.
         var object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -197,6 +202,75 @@ struct RoutineTests {
         #expect(finished.steps?[1].status == .completed)
         #expect(finished.steps?[2].status == .completed)
         #expect(manager.recentRuns.count == 1)
+    }
+
+    @Test @MainActor
+    func routineManagerRunNowResumesPausedManualReceipt() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("routine-runs-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let manager = RoutineManager(runsFileURL: url)
+        let botManager = BotManager(orchestrator: AgentOrchestrator())
+        manager.botManager = botManager
+        var attempt = 0
+        manager.stepExecutor = { step in
+            if step.index == 1 {
+                attempt += 1
+                return attempt == 1
+                    ? .routed(.fallbackExhausted(errors: ["model limit"]))
+                    : .routed(.completed(output: "two"))
+            }
+            return .routed(.completed(output: "one"))
+        }
+
+        let routine = Routine(
+            name: "resume-manual",
+            descriptionText: "legacy fallback",
+            trigger: .manual,
+            steps: [
+                RoutineStep(prompt: "one"),
+                RoutineStep(prompt: "two")
+            ]
+        )
+
+        let output = await manager.execute(routine, origin: .manual)
+        #expect(output == nil)
+        let paused = try #require(manager.recentRuns.first { $0.status == .paused })
+        #expect(paused.routineId == routine.stableUUID)
+        #expect(paused.routineId != routine.scheduleID)
+
+        await manager.runNow(routine)
+        let finished = try #require(manager.recentRuns.first { $0.id == paused.id })
+        #expect(finished.status == .completed)
+        #expect(finished.output == "two")
+        #expect(manager.recentRuns.count == 1)
+    }
+
+    @MainActor
+    @Test func routineManagerMissingBotFailsWithoutRerouting() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("routine-runs-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let manager = RoutineManager(runsFileURL: url)
+        let botManager = BotManager(orchestrator: AgentOrchestrator())
+        manager.botManager = botManager
+
+        let routine = Routine(
+            name: "missing-bot",
+            descriptionText: "legacy fallback",
+            trigger: .manual,
+            steps: [RoutineStep(prompt: "do it", botName: "NoSuchBot-184")]
+        )
+
+        let output = await manager.execute(routine, origin: .manual)
+        #expect(output == nil)
+        let run = try #require(manager.recentRuns.first)
+        #expect(run.status == .failed)
+        #expect(run.steps?[0].status == .failed)
+        #expect(run.steps?[0].error == "Bot orchestrator unavailable")
+        #expect(run.steps?[0].botName == "NoSuchBot-184")
     }
 
     @MainActor

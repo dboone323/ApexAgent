@@ -218,6 +218,10 @@ final class RoutineManager: Observable {
             if let stepExecutor = self?.stepExecutor {
                 return await stepExecutor(step)
             }
+            let configuredBot = step.botName.flatMap { name in name.isEmpty ? nil : name }
+            if let configuredBot, executorBotManager.botByName(configuredBot) == nil {
+                return .missingOrchestrator
+            }
             let bot = executorBotManager.botByName(step.botName ?? "") ?? executorBotManager.allBots.first ?? fallbackBot
             return await executorBotManager.session(for: bot).executeIsolatedTurnOutcome(prompt: step.prompt)
         }
@@ -233,7 +237,12 @@ final class RoutineManager: Observable {
             if let bot = botManager.botByName(configured) {
                 return (bot.name, step.prompt)
             }
-            return (configured, step.prompt)
+            // Multi-step routines name their target explicitly; a missing bot
+            // must fail rather than reroute to an unrelated bot. Legacy
+            // "<Bot>: prompt" text still falls back to the default bot.
+            if !legacy {
+                return (configured, step.prompt)
+            }
         }
         if legacy, let colon = step.prompt.firstIndex(of: ":") {
             let candidate = String(step.prompt[..<colon]).trimmingCharacters(in: .whitespaces)
@@ -400,8 +409,8 @@ final class RoutineManager: Observable {
     }
 
     func runNow(_ routine: Routine) async {
-        let runID = routine.scheduleID ?? routine.stableUUID
-        if let paused = recentRuns.first(where: { $0.routineId == runID && $0.status == .paused }) {
+        let runIDs: Set<UUID> = Set([routine.scheduleID, routine.stableUUID].compactMap { $0 })
+        if let paused = recentRuns.first(where: { $0.status == .paused && runIDs.contains($0.routineId) }) {
             _ = await resumeRun(paused)
         } else {
             _ = await execute(routine, origin: .manual)
