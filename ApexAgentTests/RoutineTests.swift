@@ -322,6 +322,52 @@ struct RoutineTests {
     }
 
     @Test @MainActor
+    func routineStepResolverUsesPersistedBotIDAfterRename() throws {
+        let botManager = BotManager(orchestrator: AgentOrchestrator())
+        let bot = botManager.createBot(
+            name: "Old-184",
+            title: "Old",
+            descriptionText: "rename test"
+        )
+        let step = RoutineRunStep(
+            index: 0,
+            prompt: "resume",
+            botName: "Old-184",
+            botID: bot.id
+        )
+        #expect(RoutineManager.resolvedBot(
+            for: step,
+            botManager: botManager,
+            fallbackBot: bot
+        )?.id == bot.id)
+
+        botManager.updateBot(bot, name: "New-184")
+        let renamedStep = RoutineRunStep(
+            index: 0,
+            prompt: "resume",
+            botName: "Old-184",
+            botID: bot.id
+        )
+        #expect(RoutineManager.resolvedBot(
+            for: renamedStep,
+            botManager: botManager,
+            fallbackBot: bot
+        )?.id == bot.id)
+
+        let staleIDStep = RoutineRunStep(
+            index: 0,
+            prompt: "resume",
+            botName: "NoSuch-184",
+            botID: UUID()
+        )
+        #expect(RoutineManager.resolvedBot(
+            for: staleIDStep,
+            botManager: botManager,
+            fallbackBot: bot
+        ) == nil)
+    }
+
+    @Test @MainActor
     func routineStepResolverPreservesFallbackAndRejectsMissingExplicitBot() throws {
         let botManager = BotManager(orchestrator: AgentOrchestrator())
         let fallback = BotProfile(name: "Fallback-184")

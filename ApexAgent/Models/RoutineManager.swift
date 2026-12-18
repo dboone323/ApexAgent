@@ -232,12 +232,17 @@ final class RoutineManager: Observable {
         botManager: BotManager,
         fallbackBot: BotProfile
     ) -> BotProfile? {
-        if let configured = step.botName, !configured.isEmpty,
-           botManager.botByName(configured) == nil,
-           step.botID != fallbackBot.id {
-            return nil
+        if let botID = step.botID, let bot = botManager.bot(byId: botID) {
+            return bot
         }
-        return botManager.botByName(step.botName ?? "") ?? botManager.allBots.first ?? fallbackBot
+        if let configured = step.botName, !configured.isEmpty,
+           let bot = botManager.botByName(configured) {
+            return bot
+        }
+        if step.botID == fallbackBot.id {
+            return fallbackBot
+        }
+        return nil
     }
 
     private func botBinding(
