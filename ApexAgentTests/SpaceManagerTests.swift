@@ -82,7 +82,7 @@ final class SpaceManagerTests: XCTestCase {
 
         let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
         let received = try await exchangeWorkspaceCredential(membership.credential, client: client, inbound: inbound)
-        let projection = try WorkspaceReadProjection.read(
+        let projection = try await WorkspaceReadProjection.read(
             workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
             credential: received, over: inbound
         )
@@ -104,15 +104,15 @@ final class SpaceManagerTests: XCTestCase {
         ])
 
         let wrong = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: owner.id)
-        assertWorkspaceReadDenied(workspace, requested: workspace.id, grant: nil, credential: received, over: inbound)
-        assertWorkspaceReadDenied(workspace, requested: workspace.id, grant: membership.grant, credential: wrong.credential, over: inbound)
-        assertWorkspaceReadDenied(workspace, requested: other.id, grant: membership.grant, credential: received, over: inbound)
-        assertWorkspaceReadDenied(other, requested: workspace.id, grant: membership.grant, credential: received, over: inbound)
+        await assertWorkspaceReadDenied(workspace, requested: workspace.id, grant: nil, credential: received, over: inbound)
+        await assertWorkspaceReadDenied(workspace, requested: workspace.id, grant: membership.grant, credential: wrong.credential, over: inbound)
+        await assertWorkspaceReadDenied(workspace, requested: other.id, grant: membership.grant, credential: received, over: inbound)
+        await assertWorkspaceReadDenied(other, requested: workspace.id, grant: membership.grant, credential: received, over: inbound)
         XCTAssertFalse(context.hasChanges)
 
         workspace.participants.removeAll { $0.id == guest.id }
         try context.save()
-        assertWorkspaceReadDenied(workspace, requested: workspace.id, grant: membership.grant, credential: received, over: inbound)
+        await assertWorkspaceReadDenied(workspace, requested: workspace.id, grant: membership.grant, credential: received, over: inbound)
         XCTAssertFalse(context.hasChanges)
     }
 
@@ -149,7 +149,7 @@ final class SpaceManagerTests: XCTestCase {
 
         let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
         let received = try await exchangeWorkspaceCredential(membership.credential, client: client, inbound: inbound)
-        let projection = try WorkspaceReadProjection.read(
+        let projection = try await WorkspaceReadProjection.read(
             workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
             credential: received, over: inbound
         )
@@ -217,7 +217,7 @@ final class SpaceManagerTests: XCTestCase {
 
         let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
         let received = try await exchangeWorkspaceCredential(membership.credential, client: client, inbound: inbound)
-        let projection = try WorkspaceReadProjection.read(
+        let projection = try await WorkspaceReadProjection.read(
             workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
             credential: received, over: inbound
         )
@@ -254,7 +254,7 @@ final class SpaceManagerTests: XCTestCase {
 
         let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
         let received = try await exchangeWorkspaceCredential(membership.credential, client: client, inbound: inbound)
-        let projection = try WorkspaceReadProjection.read(
+        let projection = try await WorkspaceReadProjection.read(
             workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
             credential: received, over: inbound
         )
@@ -262,6 +262,50 @@ final class SpaceManagerTests: XCTestCase {
         XCTAssertTrue(projection.pages.isEmpty)
         XCTAssertLessThanOrEqual(projection.contentBytes, 256 * 1024)
         XCTAssertGreaterThan(projection.contentBytes, 0)
+    }
+
+    func testWorkspaceReadProjectionTrimsManyLargePages() async throws {
+        let fixture = try await Self.makeWorkspaceTLSFixture()
+        let (listener, client, inbound) = try await connectedWorkspacePair(
+            serverOptions: fixture.server, clientOptions: fixture.client
+        )
+        defer { inbound.cancel(); client.cancel(); listener.cancel() }
+
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let container = try ModelContainer(
+            for: schema, configurations: [.init(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let workspace = SpaceModel(name: "Many Large Pages Fixture")
+        let guest = SpaceParticipant(displayName: "Many pages guest", kind: .humanRemote, role: .guest)
+        let context = container.mainContext
+        context.insert(workspace)
+        workspace.participants = [guest]
+
+        let content = String(repeating: "x", count: 4_096)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        for index in 0..<150 {
+            let page = SpacePage(
+                title: "Page \(index)",
+                markdownBody: content,
+                lastEditedByName: "Editor \(index)"
+            )
+            context.insert(page)
+            page.space = workspace
+            page.updatedAt = start.addingTimeInterval(TimeInterval(index))
+        }
+        try context.save()
+
+        let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
+        let received = try await exchangeWorkspaceCredential(membership.credential, client: client, inbound: inbound)
+        let projection = try await WorkspaceReadProjection.read(
+            workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
+            credential: received, over: inbound
+        )
+        XCTAssertTrue(projection.truncatedContent)
+        XCTAssertLessThan(projection.pages.count, 100)
+        XCTAssertLessThanOrEqual(projection.contentBytes, 256 * 1024)
+        XCTAssertGreaterThan(projection.pages.count, 0)
     }
 
     func testWorkspaceReadProjectionRefusesReadyPlaintextTransport() async throws {
@@ -280,20 +324,34 @@ final class SpaceManagerTests: XCTestCase {
         let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
         // Show the connection itself is insufficient, even with a valid local grant.
         // Never send the credential over this plaintext test connection.
-        XCTAssertThrowsError(try WorkspaceReadProjection.read(
-            workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
-            credential: membership.credential, over: inbound
-        )) { XCTAssertEqual($0 as? WorkspaceReadProjection.Denial, .insecureTransport) }
+        do {
+            _ = try await WorkspaceReadProjection.read(
+                workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
+                credential: membership.credential, over: inbound
+            )
+            XCTFail("Expected insecure transport denial", file: #filePath, line: #line)
+        } catch let denial as WorkspaceReadProjection.Denial {
+            XCTAssertEqual(denial, .insecureTransport)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
     }
 
     private func assertWorkspaceReadDenied(
         _ workspace: SpaceModel, requested: UUID, grant: WorkspaceReadGrant?, credential: Data, over connection: NWConnection,
         file: StaticString = #filePath, line: UInt = #line
-    ) {
-        XCTAssertThrowsError(try WorkspaceReadProjection.read(
-            workspace: workspace, requestedWorkspaceID: requested, grant: grant,
-            credential: credential, over: connection
-        ), file: file, line: line) { XCTAssertEqual($0 as? WorkspaceReadProjection.Denial, .notAuthorized, file: file, line: line) }
+    ) async {
+        do {
+            _ = try await WorkspaceReadProjection.read(
+                workspace: workspace, requestedWorkspaceID: requested, grant: grant,
+                credential: credential, over: connection
+            )
+            XCTFail("Expected denial", file: file, line: line)
+        } catch let denial as WorkspaceReadProjection.Denial {
+            XCTAssertEqual(denial, .notAuthorized, file: file, line: line)
+        } catch {
+            XCTFail("Unexpected error: \(error)", file: file, line: line)
+        }
     }
 
     nonisolated private static func makeWorkspaceTLSFixture() async throws -> (server: NWParameters, client: NWParameters) {
