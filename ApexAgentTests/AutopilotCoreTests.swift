@@ -136,8 +136,9 @@ final class AutopilotCoreTests: XCTestCase {
         let session = try makeSession(spaceID: spaceID)
         let runner = RecordingRunner()
 
-        let first = AutopilotWorkItem(title: "First", prompt: "first")
-        let second = AutopilotWorkItem(title: "Second", prompt: "second")
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let first = AutopilotWorkItem(title: "First", prompt: "first", priority: 2, createdAt: base)
+        let second = AutopilotWorkItem(title: "Second", prompt: "second", priority: 1, createdAt: base.addingTimeInterval(1))
         try await queue.enqueue(first)
         try await queue.enqueue(second)
 
