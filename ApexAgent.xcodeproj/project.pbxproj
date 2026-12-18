@@ -320,6 +320,7 @@
 		6348986C871FD2B2B6E11D04 /* RoutineRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE7442F4F365046F261DD206 /* RoutineRun.swift */; };
 		63527CF79B773524315FBA6A /* DynamicToolCallTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4840ED594629D532C80ABDAE /* DynamicToolCallTool.swift */; };
 		63CA7B73AB2067791D122780 /* LongRunModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9828419EA6DDE868AC834DC8 /* LongRunModels.swift */; };
+		AE69F04DD0B4A283249F6F45 /* AutopilotCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30B25D2BB22DE7CFC1BFBD0E /* AutopilotCore.swift */; };
 		64A04E7D4F1D97CEA432C51E /* AutomationWorkflows+81to90.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8ED73658D44A0AB6D92E132 /* AutomationWorkflows+81to90.swift */; };
 		64D39A0D864C79D04FCAD458 /* SpaceMemoryInspectorManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A241EBB8BBDFCFC1C74868F /* SpaceMemoryInspectorManager.swift */; };
 		64DFDB7579F91DD243C68945 /* AutomationWorkflows+1to3.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC6DB015FFE58935502E7FF5 /* AutomationWorkflows+1to3.swift */; };
@@ -784,6 +785,7 @@
 		F80203FEA7B92EED20D567B9 /* RunTraceUsageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6FB6D60ED47268AAF452CA6 /* RunTraceUsageView.swift */; };
 		F843EBD803D6BD2D7C17CE61 /* ExternalSecretVaultAuditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AA845373D11701256B50D9B /* ExternalSecretVaultAuditor.swift */; };
 		F896C4148689BB44265C4DEE /* LongRunTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26168198B0D5D865F12C3F96 /* LongRunTests.swift */; };
+		5369CD6D1CF05058431BAE52 /* AutopilotCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4538B2BB1D104849F59F3FA8 /* AutopilotCoreTests.swift */; };
 		F9330F635FA53BE61F425841 /* PlanStep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B6ED6D2C1DF9945362BD977 /* PlanStep.swift */; };
 		F93C02ECA3B940FE0A4A9835 /* TerminalSecurityGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9D992B064ABC5910045A9BF /* TerminalSecurityGateTests.swift */; };
 		F977B6858E075894C6F9A886 /* AppleShortcutsTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0F9C95A07AECB12ECA120E /* AppleShortcutsTool.swift */; };
@@ -1109,6 +1111,7 @@
 		1ACE03336D4D24B3D016DB63 /* MCPServerListener.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServerListener.swift; sourceTree = "<group>"; };
 		1AE66F50CD907013FA9CC17D /* AccessibilityPassTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityPassTests.swift; sourceTree = "<group>"; };
 		1B2E0379EFA0AD7F5DF406D5 /* LongRunCLI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LongRunCLI.swift; sourceTree = "<group>"; };
+		30B25D2BB22DE7CFC1BFBD0E /* AutopilotCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutopilotCore.swift; sourceTree = "<group>"; };
 		1B9ED6E04A6C3733A1A4CD0A /* SpacePageTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpacePageTools.swift; sourceTree = "<group>"; };
 		1BA900B1A83021B966585BC4 /* PowerSessionPhase1Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerSessionPhase1Tests.swift; sourceTree = "<group>"; };
 		1C52EB6969ACEEE06891CBEB /* JiraIntegrationAuditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JiraIntegrationAuditor.swift; sourceTree = "<group>"; };
@@ -1241,6 +1244,7 @@
 		441D1A6C2DEFEBE89E66993B /* ModelRouterLiveVerifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelRouterLiveVerifier.swift; sourceTree = "<group>"; };
 		44752C1860D5B93EC7CE3A49 /* GitHubIntegrationAuditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubIntegrationAuditorTests.swift; sourceTree = "<group>"; };
 		453E6EECF2F9075D7E9D3D2C /* EvalHarnessLiveVerifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EvalHarnessLiveVerifier.swift; sourceTree = "<group>"; };
+		4538B2BB1D104849F59F3FA8 /* AutopilotCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutopilotCoreTests.swift; sourceTree = "<group>"; };
 		457485AB410BEFD7F06A7FD2 /* CloudStorageAuditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStorageAuditorTests.swift; sourceTree = "<group>"; };
 		459D8A8654311E24BE33569A /* MCPServerDashboardViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServerDashboardViews.swift; sourceTree = "<group>"; };
 		465C6251D7D476CFDA934C67 /* LiveAgentTriageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveAgentTriageTests.swift; sourceTree = "<group>"; };
@@ -2615,6 +2619,7 @@
 				B8132A9F44AC949466E064A1 /* ToolEventLogger.swift */,
 				325998CA97291543A8FA51BF /* WorkspaceProactiveAuditor.swift */,
 				D1844C7164F6C29E259C41A2 /* WritingToolsSupport.swift */,
+				DFEC7D7270ECBA0DCB92D815 /* Autopilot */,
 				C40A5E2BBF6A32F4825FAA3A /* Companion */,
 				F6E705A3372FC60A823B02A0 /* Coordinators */,
 				E64E29269091F5410A8284CE /* Eval */,
@@ -2655,6 +2660,14 @@
 				8CE48CD6611ACE10E00FFCC3 /* LongRunStepExecutor.swift */,
 			);
 			path = LongRun;
+			sourceTree = "<group>";
+		};
+		DFEC7D7270ECBA0DCB92D815 /* Autopilot */ = {
+			isa = PBXGroup;
+			children = (
+				30B25D2BB22DE7CFC1BFBD0E /* AutopilotCore.swift */,
+			);
+			path = Autopilot;
 			sourceTree = "<group>";
 		};
 		E64E29269091F5410A8284CE /* Eval */ = {
@@ -2745,6 +2758,7 @@
 				01677869C536A1E8041FE4D0 /* ArtifactSizeBudgetGateTests.swift */,
 				81A06C36923EE627FBDD01C4 /* AutomationWorkflows91to100Tests.swift */,
 				E9A50D602B1E92B88411EE7F /* AutomationWorkflowTests.swift */,
+				4538B2BB1D104849F59F3FA8 /* AutopilotCoreTests.swift */,
 				200A57D45454655715897D6D /* BackendServiceTests.swift */,
 				AA03C855AB52ADD679AC5FCA /* BenchmarkPipelineTests.swift */,
 				B70F68B68D92B4AE6EACFCAA /* BotCapabilityControlTests.swift */,
@@ -3606,6 +3620,7 @@
 				F714C0AEC3A10D2B783360C8 /* LongRunCoordinator.swift in Sources */,
 				63CA7B73AB2067791D122780 /* LongRunModels.swift in Sources */,
 				7549B3BA0F38D986BF3D09FB /* LongRunStepExecutor.swift in Sources */,
+				AE69F04DD0B4A283249F6F45 /* AutopilotCore.swift in Sources */,
 				5DA2EAE8C986E8D1BD6514F1 /* MCPClient.swift in Sources */,
 				009A8AE7D710C956F0B1EFC8 /* MCPConfigImportAuditor.swift in Sources */,
 				4D76B1EE78497D8CB7D412E7 /* MCPManager.swift in Sources */,
@@ -4068,6 +4083,7 @@
 				EF2C2609C244D385558579B0 /* LiveMCPSupport.swift in Sources */,
 				A9249DBFEA92A09DF690FB74 /* LogicGapFillTests.swift in Sources */,
 				F896C4148689BB44265C4DEE /* LongRunTests.swift in Sources */,
+				5369CD6D1CF05058431BAE52 /* AutopilotCoreTests.swift in Sources */,
 				8E26604746E3EBDCCA572305 /* MCPConfigImportAuditorTests.swift in Sources */,
 				2B7467FB900332B92C1BC89C /* MCPKitClientTests.swift in Sources */,
 				59D645E7842DD6E13F4AD753 /* MCPPolicyAuditorTests.swift in Sources */,
