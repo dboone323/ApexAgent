@@ -308,6 +308,40 @@ final class SpaceManagerTests: XCTestCase {
         XCTAssertGreaterThan(projection.pages.count, 0)
     }
 
+    func testWorkspaceReadProjectionRefusesOversizedMetadata() async throws {
+        let fixture = try await Self.makeWorkspaceTLSFixture()
+        let (listener, client, inbound) = try await connectedWorkspacePair(
+            serverOptions: fixture.server, clientOptions: fixture.client
+        )
+        defer { inbound.cancel(); client.cancel(); listener.cancel() }
+
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let container = try ModelContainer(
+            for: schema, configurations: [.init(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        let workspace = SpaceModel(name: String(repeating: "W", count: 300_000))
+        let guest = SpaceParticipant(displayName: "Oversized metadata guest", kind: .humanRemote, role: .guest)
+        let context = container.mainContext
+        context.insert(workspace)
+        workspace.participants = [guest]
+        try context.save()
+
+        let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
+        let received = try await exchangeWorkspaceCredential(membership.credential, client: client, inbound: inbound)
+        do {
+            _ = try await WorkspaceReadProjection.read(
+                workspace: workspace, requestedWorkspaceID: workspace.id, grant: membership.grant,
+                credential: received, over: inbound
+            )
+            XCTFail("Expected projection to be rejected as too large")
+        } catch let error as WorkspaceReadProjection.ProjectionError {
+            XCTAssertEqual(error, .tooLarge)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
     func testWorkspaceReadProjectionRefusesReadyPlaintextTransport() async throws {
         let (listener, client, inbound) = try await connectedWorkspacePair(serverOptions: .tcp, clientOptions: .tcp)
         defer { inbound.cancel(); client.cancel(); listener.cancel() }

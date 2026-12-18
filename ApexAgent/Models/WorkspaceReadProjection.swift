@@ -75,6 +75,10 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
         case notAuthorized
     }
 
+    enum ProjectionError: Error, Equatable {
+        case tooLarge
+    }
+
     /// Bounds the complete encoded projection and does the JSON sizing/trimming
     /// off the caller's actor. Summary construction stays on the caller because
     /// it reads SwiftData relationships; encoding and incremental trimming are
@@ -187,6 +191,8 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
             truncatedContent: truncated,
             contentBytes: estimated
         )
+        let correctedBytes = try encoder.encode(corrected).count
+        guard correctedBytes <= budget else { throw ProjectionError.tooLarge }
         return corrected
     }
 
