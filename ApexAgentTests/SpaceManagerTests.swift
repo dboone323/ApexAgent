@@ -46,6 +46,38 @@ final class SpaceManagerTests: XCTestCase {
         context.insert(other)
         workspace.participants = [guest, owner]
         other.participants = [SpaceParticipant(displayName: "Other member", kind: .humanRemote, role: .member)]
+
+        let channel = SpaceChannel(name: "general")
+        context.insert(channel)
+        channel.space = workspace
+
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let message = SpaceMessage(
+            senderParticipantId: guest.id, senderName: "Fixture guest", senderHandle: "guest",
+            senderKind: .human, content: "Shared context", timestamp: start, isStreaming: false
+        )
+        context.insert(message)
+        message.channel = channel
+        let streaming = SpaceMessage(
+            senderParticipantId: guest.id, senderName: "Fixture streaming", senderHandle: "guest",
+            senderKind: .human, content: "Draft not visible", timestamp: start.addingTimeInterval(60), isStreaming: true
+        )
+        context.insert(streaming)
+        streaming.channel = channel
+
+        let page = SpacePage(title: "Runbook", markdownBody: "Private body", lastEditedByName: "Fixture editor")
+        context.insert(page)
+        page.space = workspace
+        page.updatedAt = start.addingTimeInterval(3)
+
+        let proposal = SpacePageProposal(
+            pageId: page.id, pageTitle: page.title, authorName: "Fixture proposer",
+            summary: "Pending", originalContent: "", proposedContent: "Proposed body"
+        )
+        context.insert(proposal)
+        proposal.space = workspace
+        proposal.createdAt = start.addingTimeInterval(4)
+
         try context.save()
 
         let membership = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: guest.id)
@@ -58,8 +90,16 @@ final class SpaceManagerTests: XCTestCase {
         XCTAssertEqual(projection.workspaceName, workspace.name)
         XCTAssertEqual(projection.readerParticipantID, guest.id)
         XCTAssertNotEqual(projection.readerParticipantID, owner.id)
+        XCTAssertEqual(projection.pages.map(\.title), ["Runbook"])
+        XCTAssertEqual(projection.pages.first?.content, "Private body")
+        XCTAssertEqual(projection.messages.map(\.content), ["Shared context"])
+        XCTAssertEqual(projection.pendingProposals.map(\.summary), ["Pending"])
+        XCTAssertFalse(projection.messages.contains { $0.id == streaming.id })
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(projection)) as? [String: Any])
-        XCTAssertEqual(Set(payload.keys), ["workspaceID", "workspaceName", "channelCount", "pageCount", "readerParticipantID"])
+        XCTAssertEqual(Set(payload.keys), [
+            "workspaceID", "workspaceName", "channelCount", "pageCount", "readerParticipantID",
+            "pages", "messages", "pendingProposals"
+        ])
 
         let wrong = WorkspaceReadGrant.issue(workspaceID: workspace.id, participantID: owner.id)
         assertWorkspaceReadDenied(workspace, requested: workspace.id, grant: nil, credential: received, over: inbound)

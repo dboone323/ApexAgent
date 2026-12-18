@@ -38,6 +38,35 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
     let channelCount: Int
     let pageCount: Int
     let readerParticipantID: UUID
+    let pages: [WorkspacePageSummary]
+    let messages: [WorkspaceMessageSummary]
+    let pendingProposals: [WorkspaceProposalSummary]
+
+    struct WorkspacePageSummary: Encodable, Equatable, Sendable {
+        let id: UUID
+        let title: String
+        let updatedAt: Date
+        let lastEditedByName: String
+        let content: String
+    }
+
+    struct WorkspaceMessageSummary: Encodable, Equatable, Sendable {
+        let id: UUID
+        let channelID: UUID
+        let channelName: String
+        let senderName: String
+        let timestamp: Date
+        let content: String
+    }
+
+    struct WorkspaceProposalSummary: Encodable, Equatable, Sendable {
+        let id: UUID
+        let pageTitle: String
+        let authorName: String
+        let summary: String
+        let createdAt: Date
+        let proposedContent: String
+    }
 
     enum Denial: Error, Equatable {
         case insecureTransport
@@ -65,8 +94,56 @@ struct WorkspaceReadProjection: Encodable, Equatable, Sendable {
               workspace.participants.filter({ $0.id == grant.participantID }).count == 1
         else { throw Denial.notAuthorized }
 
+        let pages = Array(workspace.pages)
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(100)
+            .map { page in
+                WorkspacePageSummary(
+                    id: page.id,
+                    title: page.title,
+                    updatedAt: page.updatedAt,
+                    lastEditedByName: page.lastEditedByName,
+                    content: page.markdownBody
+                )
+            }
+
+        let messages = Array(workspace.channels)
+            .flatMap { channel in
+                Array(channel.messages)
+                    .filter { !$0.isStreaming }
+                    .map { message in
+                        WorkspaceMessageSummary(
+                            id: message.id,
+                            channelID: channel.id,
+                            channelName: channel.name,
+                            senderName: message.senderName,
+                            timestamp: message.timestamp,
+                            content: message.content
+                        )
+                    }
+            }
+            .sorted { $0.timestamp > $1.timestamp }
+            .prefix(200)
+            .map { $0 }
+
+        let pendingProposals = Array(workspace.proposals)
+            .filter { $0.state == .pending }
+            .sorted { $0.createdAt > $1.createdAt }
+            .prefix(50)
+            .map { proposal in
+                WorkspaceProposalSummary(
+                    id: proposal.id,
+                    pageTitle: proposal.pageTitle,
+                    authorName: proposal.authorName,
+                    summary: proposal.summary,
+                    createdAt: proposal.createdAt,
+                    proposedContent: proposal.proposedContent
+                )
+            }
+
         return Self(workspaceID: workspace.id, workspaceName: workspace.name,
                     channelCount: workspace.channels.count, pageCount: workspace.pages.count,
-                    readerParticipantID: grant.participantID)
+                    readerParticipantID: grant.participantID,
+                    pages: pages, messages: messages, pendingProposals: pendingProposals)
     }
 }
