@@ -49,4 +49,161 @@ struct RoutineTests {
         let empty = Routine(name: "  ", descriptionText: "d")
         #expect(empty.configurationError() != nil)
     }
+
+    @Test func routineRunStepReceiptsPersistAndLegacyReceiptsDecode() throws {
+        let run = RoutineRun(
+            routineId: UUID(),
+            routineName: "multi",
+            prompt: "one",
+            trigger: .manual,
+            status: .paused,
+            steps: [
+                RoutineRunStep(index: 0, prompt: "one", status: .completed, output: "one"),
+                RoutineRunStep(index: 1, prompt: "two", status: .paused, error: "model limit"),
+                RoutineRunStep(index: 2, prompt: "three", status: .pending)
+            ],
+            doneCriterion: "all steps complete",
+            pausedAtStep: 1
+        )
+
+        let data = try JSONEncoder().encode(run)
+        let encoded = try JSONDecoder().decode(RoutineRun.self, from: data)
+        #expect(encoded.steps?.count == 3)
+        #expect(encoded.pausedAtStep == 1)
+        #expect(encoded.doneCriterion == "all steps complete")
+
+        // Receipts written before step-level history must still decode.
+        var object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        object?.removeValue(forKey: "steps")
+        object?.removeValue(forKey: "doneCriterion")
+        object?.removeValue(forKey: "pausedAtStep")
+        let legacyData = try JSONSerialization.data(withJSONObject: object ?? [:])
+        let legacy = try JSONDecoder().decode(RoutineRun.self, from: legacyData)
+        #expect(legacy.steps == nil)
+        #expect(legacy.doneCriterion == nil)
+        #expect(legacy.pausedAtStep == nil)
+        #expect(legacy.status == .paused)
+    }
+
+    @Test func routineRunStatusPausedIsNotTerminal() {
+        #expect(!RoutineRunStatus.paused.isTerminal)
+        #expect(RoutineRunStatus.paused.isActive)
+    }
+
+    @MainActor
+    @Test func routineStepRunnerPausesAndResumesFromNextStep() async {
+        let steps = [
+            RoutineRunStep(index: 0, prompt: "one"),
+            RoutineRunStep(index: 1, prompt: "two"),
+            RoutineRunStep(index: 2, prompt: "three")
+        ]
+        let run = RoutineRun(
+            routineId: UUID(),
+            routineName: "multi",
+            prompt: "one",
+            trigger: .manual,
+            status: .running,
+            steps: steps
+        )
+
+        var seen: [String] = []
+        let runner = RoutineStepRunner { step in
+            seen.append(step.prompt)
+            switch step.prompt {
+            case "one":
+                return .routed(.completed(output: "one"))
+            case "two":
+                return .routed(.fallbackExhausted(errors: ["model limit"]))
+            default:
+                return .routed(.completed(output: "three"))
+            }
+        }
+
+        let paused = await runner.run(run, startIndex: 0)
+        #expect(paused.status == .paused)
+        #expect(paused.pausedAtStep == 1)
+        #expect(paused.steps?[0].status == .completed)
+        #expect(paused.steps?[1].status == .paused)
+        #expect(paused.steps?[2].status == .pending)
+        #expect(seen == ["one", "two"])
+
+        let resumed = await runner.run(paused, startIndex: 2)
+        #expect(resumed.status == .completed)
+        #expect(resumed.pausedAtStep == nil)
+        #expect(resumed.output == "three")
+        #expect(resumed.steps?[2].status == .completed)
+        #expect(seen == ["one", "two", "three"])
+    }
+
+    @MainActor
+    @Test func routineManagerRunsMultiStepAndResumesSameReceipt() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("routine-runs-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let manager = RoutineManager(runsFileURL: url)
+        let botManager = BotManager(orchestrator: AgentOrchestrator())
+        manager.botManager = botManager
+        manager.stepExecutor = { step in
+            switch step.index {
+            case 0:
+                return .routed(.completed(output: "one"))
+            case 1:
+                return .routed(.fallbackExhausted(errors: ["model limit"]))
+            default:
+                return .routed(.completed(output: "three"))
+            }
+        }
+
+        let routine = Routine(
+            name: "multi-step",
+            descriptionText: "legacy fallback",
+            trigger: .manual,
+            steps: [
+                RoutineStep(prompt: "one"),
+                RoutineStep(prompt: "two"),
+                RoutineStep(prompt: "three")
+            ],
+            doneCriterion: "all steps complete"
+        )
+
+        let output = await manager.execute(routine, origin: .manual)
+        #expect(output == nil)
+
+        let paused = try #require(manager.recentRuns.first { $0.status == .paused })
+        #expect(paused.steps?.count == 3)
+        #expect(paused.doneCriterion == "all steps complete")
+        #expect(paused.steps?[0].status == .completed)
+        #expect(paused.steps?[1].status == .paused)
+        #expect(paused.steps?[2].status == .pending)
+
+        let resumedOutput = await manager.resumeRun(paused)
+        #expect(resumedOutput == "three")
+        let finished = try #require(manager.recentRuns.first { $0.id == paused.id })
+        #expect(finished.status == .completed)
+        #expect(finished.output == "three")
+        #expect(finished.steps?[2].status == .completed)
+        #expect(manager.recentRuns.count == 1)
+    }
+
+    @MainActor
+    @Test func routineManagerLegacySingleStepStillRuns() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("routine-runs-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let manager = RoutineManager(runsFileURL: url)
+        let botManager = BotManager(orchestrator: AgentOrchestrator())
+        manager.botManager = botManager
+        manager.stepExecutor = { _ in .routed(.completed(output: "legacy done")) }
+
+        let routine = Routine(name: "legacy", descriptionText: "legacy prompt", trigger: .manual)
+        let output = await manager.execute(routine, origin: .manual)
+
+        #expect(output == "legacy done")
+        let run = try #require(manager.recentRuns.first)
+        #expect(run.status == .completed)
+        #expect(run.steps?.count == 1)
+        #expect(run.steps?[0].prompt == "legacy prompt")
+    }
 }

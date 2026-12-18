@@ -13,9 +13,151 @@ enum RoutineRunStatus: String, Codable, Sendable {
     case running = "running"
     case completed = "completed"
     case failed = "failed"
+    case paused = "paused"
     case cancelled = "cancelled"
 
-    var isActive: Bool { self == .queued || self == .running }
+    var isActive: Bool { self == .queued || self == .running || self == .paused }
+}
+
+enum RoutineRunStepStatus: String, Codable, Sendable {
+    case pending = "pending"
+    case running = "running"
+    case completed = "completed"
+    case failed = "failed"
+    case paused = "paused"
+    case cancelled = "cancelled"
+
+    var isTerminal: Bool {
+        switch self {
+        case .completed, .failed, .paused, .cancelled:
+            return true
+        case .pending, .running:
+            return false
+        }
+    }
+}
+
+struct RoutineRunStep: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let index: Int
+    let prompt: String
+    let botName: String?
+    let botID: UUID?
+    var status: RoutineRunStepStatus
+    var startedAt: Date?
+    var finishedAt: Date?
+    var output: String?
+    var error: String?
+
+    init(
+        id: UUID = UUID(),
+        index: Int,
+        prompt: String,
+        botName: String? = nil,
+        botID: UUID? = nil,
+        status: RoutineRunStepStatus = .pending,
+        startedAt: Date? = nil,
+        finishedAt: Date? = nil,
+        output: String? = nil,
+        error: String? = nil
+    ) {
+        self.id = id
+        self.index = index
+        self.prompt = prompt
+        self.botName = botName
+        self.botID = botID
+        self.status = status
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.output = output
+        self.error = error
+    }
+}
+
+/// Sequential step executor. Pure orchestration so tests can inject outcomes
+/// without a live BotManager; RoutineManager supplies the bot/session closure.
+@MainActor
+struct RoutineStepRunner {
+    let execute: (RoutineRunStep) async -> IsolatedTurnOutcome
+
+    func run(_ initial: RoutineRun, startIndex: Int) async -> RoutineRun {
+        var run = initial
+        guard var steps = run.steps, !steps.isEmpty else {
+            run.status = .failed
+            run.error = "Routine has no steps"
+            run.finishedAt = Date()
+            return run
+        }
+
+        let lower = max(0, min(startIndex, steps.count))
+        for index in lower..<steps.count {
+            var step = steps[index]
+            step.status = .running
+            step.startedAt = Date()
+            step.finishedAt = nil
+            step.output = nil
+            step.error = nil
+
+            let outcome = await execute(step)
+            switch outcome {
+            case .emptyPrompt:
+                step.status = .failed
+                step.error = "Routine step prompt is empty"
+                step.finishedAt = Date()
+            case .busy:
+                step.status = .paused
+                step.error = "Bot is busy"
+            case .missingOrchestrator:
+                step.status = .failed
+                step.error = "Bot orchestrator unavailable"
+                step.finishedAt = Date()
+            case .routed(let terminal):
+                switch terminal {
+                case .completed(let output):
+                    step.status = .completed
+                    step.output = output
+                    step.finishedAt = Date()
+                case .failed(let error, _):
+                    step.status = .failed
+                    step.error = error
+                    step.finishedAt = Date()
+                case .cancelled(let reason):
+                    step.status = .cancelled
+                    step.error = reason
+                    step.finishedAt = Date()
+                case .timedOut:
+                    step.status = .paused
+                    step.error = terminal.terminalDescription
+                case .emptyOutput:
+                    step.status = .failed
+                    step.error = terminal.terminalDescription
+                    step.finishedAt = Date()
+                case .fallbackExhausted:
+                    step.status = .paused
+                    step.error = terminal.terminalDescription
+                }
+            }
+
+            steps[index] = step
+            run.steps = steps
+
+            guard step.status == .completed else {
+                run.status = step.status == .paused ? .paused : (step.status == .cancelled ? .cancelled : .failed)
+                run.pausedAtStep = step.status == .paused ? index : nil
+                run.finishedAt = step.status == .paused ? nil : Date()
+                run.output = step.output ?? steps.last?.output
+                run.error = step.error
+                return run
+            }
+        }
+
+        run.status = .completed
+        run.finishedAt = Date()
+        run.output = steps.last?.output
+        run.error = nil
+        run.pausedAtStep = nil
+        return run
+    }
 }
 
 enum RoutineRunOrigin: String, Codable, Sendable {
@@ -45,6 +187,11 @@ struct RoutineRun: Identifiable, Codable, Equatable, Sendable {
     var finishedAt: Date?
     var output: String?
     var error: String?
+    /// Per-step receipts for multi-step routines. Older receipts have nil and
+    /// remain valid; the runner populates them before completing a run.
+    var steps: [RoutineRunStep]? = nil
+    var doneCriterion: String? = nil
+    var pausedAtStep: Int? = nil
 
     init(
         id: UUID = UUID(),
@@ -58,7 +205,10 @@ struct RoutineRun: Identifiable, Codable, Equatable, Sendable {
         startedAt: Date = Date(),
         finishedAt: Date? = nil,
         output: String? = nil,
-        error: String? = nil
+        error: String? = nil,
+        steps: [RoutineRunStep]? = nil,
+        doneCriterion: String? = nil,
+        pausedAtStep: Int? = nil
     ) {
         self.id = id
         self.routineId = routineId
@@ -72,6 +222,9 @@ struct RoutineRun: Identifiable, Codable, Equatable, Sendable {
         self.finishedAt = finishedAt
         self.output = output
         self.error = error
+        self.steps = steps
+        self.doneCriterion = doneCriterion
+        self.pausedAtStep = pausedAtStep
     }
 
     var originLabel: String { origin?.rawValue ?? "Not recorded" }
@@ -102,6 +255,7 @@ extension RoutineRunStatus {
         case .running: return "⚡️ Running"
         case .completed: return "✅ Completed"
         case .failed: return "❌ Failed"
+        case .paused: return "⏸️ Paused"
         case .cancelled: return "🚫 Cancelled"
         }
     }
@@ -109,7 +263,7 @@ extension RoutineRunStatus {
     public var isTerminal: Bool {
         switch self {
         case .completed, .failed, .cancelled: return true
-        case .queued, .running: return false
+        case .queued, .running, .paused: return false
         }
     }
 }
@@ -124,6 +278,17 @@ extension RoutineRun {
         md += "| Started by | \(originLabel) |\n"
         md += "| Started | `\(startedAt)` |\n"
         md += "| Duration | `\(formattedDuration)` |\n"
+        if let criterion = doneCriterion, !criterion.isEmpty {
+            md += "| Done when | \(criterion) |\n"
+        }
+        if let steps, !steps.isEmpty {
+            let completed = steps.filter { $0.status == .completed }.count
+            md += "| Steps | \(completed)/\(steps.count) completed"
+            if let pausedAt = pausedAtStep, pausedAt < steps.count {
+                md += " — paused at step \(pausedAt + 1)"
+            }
+            md += " |\n"
+        }
         if let out = output, !out.isEmpty {
             md += "| Output | \(String(out.prefix(200)).replacingOccurrences(of: "|", with: "\\|")) |\n"
         }
