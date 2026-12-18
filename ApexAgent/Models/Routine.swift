@@ -1,6 +1,20 @@
 import Foundation
 import SwiftData
 
+// MARK: - RoutineStep: one discrete prompt in a multi-step routine
+
+struct RoutineStep: Codable, Sendable, Identifiable {
+    let id: UUID
+    let prompt: String
+    let botName: String?
+
+    init(id: UUID = UUID(), prompt: String, botName: String? = nil) {
+        self.id = id
+        self.prompt = prompt
+        self.botName = botName
+    }
+}
+
 // MARK: - Routine: A persisted, named routine (visible in Settings + executable by RoutineManager)
 
 /// A Routine is a named, reusable automation that the user can trigger manually,
@@ -24,6 +38,9 @@ final class Routine {
     var updatedAt: Date
     // Optional for existing stores. The legacy name-based receipt key stays unchanged.
     var scheduleID: UUID?
+    /// Optional multi-step payload. Nil/empty means the legacy single-prompt routine.
+    var stepsJSON: String?
+    var doneCriterion: String?
 
     init(
         name: String,
@@ -32,7 +49,9 @@ final class Routine {
         scheduledMinutes: Int = 0,
         cronExpression: String? = nil,
         messageFilter: String? = nil,
-        enabled: Bool = true
+        enabled: Bool = true,
+        steps: [RoutineStep]? = nil,
+        doneCriterion: String? = nil
     ) {
         self.scheduleID = UUID()
         self.name = name
@@ -44,6 +63,12 @@ final class Routine {
         self.enabled = enabled
         self.createdAt = Date()
         self.updatedAt = Date()
+        self.stepsJSON = {
+            guard let steps, !steps.isEmpty else { return nil }
+            guard let data = try? JSONEncoder().encode(steps) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }()
+        self.doneCriterion = doneCriterion
     }
     
     var effectiveScheduleDescription: String {
@@ -59,6 +84,16 @@ final class Routine {
             }
         }
         return trigger.rawValue
+    }
+
+    /// Multi-step payload when present; otherwise the legacy single prompt.
+    var stepList: [RoutineStep] {
+        if let data = stepsJSON?.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([RoutineStep].self, from: data),
+           !decoded.isEmpty {
+            return decoded
+        }
+        return [RoutineStep(prompt: descriptionText)]
     }
 
     var stableUUID: UUID {

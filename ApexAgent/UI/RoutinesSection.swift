@@ -314,7 +314,7 @@ struct RoutineRunHistorySheet: View {
                 }
             }
             .sheet(item: $selectedRun) { run in
-                RoutineRunDetailSheet(run: run)
+                RoutineRunDetailSheet(initialRun: run)
             }
         }
         .frame(minWidth: 540, minHeight: 400)
@@ -374,10 +374,14 @@ struct RoutineRunRow: View {
                 .foregroundStyle(.green)
                 .font(.system(size: 16))
         case .failed:
-            Image(systemName: "xmark.circle.fill")
-                .foregroundStyle(.red)
-                .font(.system(size: 16))
-        case .running:
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.red)
+                                .font(.system(size: 16))
+                case .paused:
+                            Image(systemName: "pause.circle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.system(size: 16))
+                case .running:
             Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                 .foregroundStyle(.blue)
                 .font(.system(size: 16))
@@ -395,7 +399,19 @@ struct RoutineRunRow: View {
 
 struct RoutineRunDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let run: RoutineRun
+    @Environment(RoutineManager.self) private var routineManager: RoutineManager?
+    @State private var isResuming = false
+    let initialRun: RoutineRun
+
+    /// Keep the sheet bound to the manager's current receipt so resuming
+    /// updates status/output instead of showing a stale paused snapshot.
+    var run: RoutineRun {
+        if let manager = routineManager,
+           let updated = manager.recentRuns.first(where: { $0.id == initialRun.id }) {
+            return updated
+        }
+        return initialRun
+    }
 
     var body: some View {
         NavigationStack {
@@ -413,6 +429,19 @@ struct RoutineRunDetailSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
+                        if run.status == .paused, !isResuming {
+                            Button("Resume Run") {
+                                isResuming = true
+                                Task { @MainActor in
+                                    if let manager = routineManager {
+                                        _ = await manager.resumeRun(run)
+                                    }
+                                    isResuming = false
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -443,6 +472,12 @@ struct RoutineRunDetailSheet: View {
                                 Text(run.formattedDuration)
                                     .font(.system(size: 12))
                             }
+                        }
+                        if let steps = run.steps, !steps.isEmpty {
+                            let completed = steps.filter { $0.status == .completed }.count
+                            Text("Steps: \(completed)/\(steps.count) completed")
+                                .font(.caption)
+                                .foregroundStyle(run.status == .paused ? .orange : .secondary)
                         }
                     }
                     .padding()
