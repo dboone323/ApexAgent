@@ -344,7 +344,9 @@ final class RoutineManager: Observable {
         let steps = running.steps ?? []
         let start: Int
         if let pausedAt = running.pausedAtStep, pausedAt >= 0, pausedAt < steps.count {
-            start = pausedAt + 1
+            // Retry the paused step; a busy/timeout/fallback pause may clear
+            // on the next attempt without losing the steps completed before it.
+            start = pausedAt
         } else {
             start = steps.firstIndex { $0.status != .completed && $0.status != .cancelled } ?? steps.count
         }

@@ -314,7 +314,7 @@ struct RoutineRunHistorySheet: View {
                 }
             }
             .sheet(item: $selectedRun) { run in
-                RoutineRunDetailSheet(run: run)
+                RoutineRunDetailSheet(initialRun: run)
             }
         }
         .frame(minWidth: 540, minHeight: 400)
@@ -401,7 +401,17 @@ struct RoutineRunDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(RoutineManager.self) private var routineManager: RoutineManager?
     @State private var isResuming = false
-    let run: RoutineRun
+    let initialRun: RoutineRun
+
+    /// Keep the sheet bound to the manager's current receipt so resuming
+    /// updates status/output instead of showing a stale paused snapshot.
+    var run: RoutineRun {
+        if let manager = routineManager,
+           let updated = manager.recentRuns.first(where: { $0.id == initialRun.id }) {
+            return updated
+        }
+        return initialRun
+    }
 
     var body: some View {
         NavigationStack {

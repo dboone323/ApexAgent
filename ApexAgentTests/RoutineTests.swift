@@ -91,7 +91,7 @@ struct RoutineTests {
     }
 
     @MainActor
-    @Test func routineStepRunnerPausesAndResumesFromNextStep() async {
+    @Test func routineStepRunnerRetriesPausedStepOnResume() async {
         let steps = [
             RoutineRunStep(index: 0, prompt: "one"),
             RoutineRunStep(index: 1, prompt: "two"),
@@ -107,13 +107,17 @@ struct RoutineTests {
         )
 
         var seen: [String] = []
+        var attempts = 0
         let runner = RoutineStepRunner { step in
             seen.append(step.prompt)
             switch step.prompt {
             case "one":
                 return .routed(.completed(output: "one"))
             case "two":
-                return .routed(.fallbackExhausted(errors: ["model limit"]))
+                attempts += 1
+                return attempts == 1
+                    ? .routed(.fallbackExhausted(errors: ["model limit"]))
+                    : .routed(.completed(output: "two"))
             default:
                 return .routed(.completed(output: "three"))
             }
@@ -127,12 +131,13 @@ struct RoutineTests {
         #expect(paused.steps?[2].status == .pending)
         #expect(seen == ["one", "two"])
 
-        let resumed = await runner.run(paused, startIndex: 2)
+        let resumed = await runner.run(paused, startIndex: 1)
         #expect(resumed.status == .completed)
         #expect(resumed.pausedAtStep == nil)
         #expect(resumed.output == "three")
+        #expect(resumed.steps?[1].status == .completed)
         #expect(resumed.steps?[2].status == .completed)
-        #expect(seen == ["one", "two", "three"])
+        #expect(seen == ["one", "two", "two", "three"])
     }
 
     @MainActor
@@ -144,12 +149,19 @@ struct RoutineTests {
         let manager = RoutineManager(runsFileURL: url)
         let botManager = BotManager(orchestrator: AgentOrchestrator())
         manager.botManager = botManager
+        var attempt = 0
         manager.stepExecutor = { step in
+            // Simulate a bot that is busy on the first attempt and clears on resume.
+            if step.index == 1 {
+                attempt += 1
+                if attempt == 1 {
+                    return .routed(.fallbackExhausted(errors: ["model limit"]))
+                }
+                return .routed(.completed(output: "two"))
+            }
             switch step.index {
             case 0:
                 return .routed(.completed(output: "one"))
-            case 1:
-                return .routed(.fallbackExhausted(errors: ["model limit"]))
             default:
                 return .routed(.completed(output: "three"))
             }
@@ -182,6 +194,7 @@ struct RoutineTests {
         let finished = try #require(manager.recentRuns.first { $0.id == paused.id })
         #expect(finished.status == .completed)
         #expect(finished.output == "three")
+        #expect(finished.steps?[1].status == .completed)
         #expect(finished.steps?[2].status == .completed)
         #expect(manager.recentRuns.count == 1)
     }
