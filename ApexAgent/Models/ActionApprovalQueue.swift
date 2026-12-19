@@ -95,6 +95,7 @@ enum ApprovalQueueError: Error, Equatable {
     case notFound
     case alreadyResolved(String)
     case invalidRequest(String)
+    case capacityExceeded
     case saveFailed(String)
 
     var errorDescription: String? {
@@ -105,6 +106,8 @@ enum ApprovalQueueError: Error, Equatable {
             return "Approval request is already resolved: \(note)"
         case .invalidRequest(let reason):
             return reason
+        case .capacityExceeded:
+            return "Approval queue is full of unresolved requests; resolve or edit existing entries before adding another."
         case .saveFailed(let reason):
             return "Could not save approval queue: \(reason)"
         }
@@ -185,7 +188,7 @@ final class ActionApprovalQueue: ObservableObject {
         if let existing = requests.first(where: { $0.dedupeKey == request.dedupeKey }) {
             return existing
         }
-        let next = Array((requests + [request]).suffix(maxRetained))
+        let next = try trimmed(requests + [request])
         try store.save(next)
         requests = next
         return request
@@ -228,7 +231,7 @@ final class ActionApprovalQueue: ObservableObject {
             edited.resolutionNote = "Superseded by revision \(revised.revision)"
             return edited
         } + [revised]
-        next = Array(next.suffix(maxRetained))
+        next = try trimmed(next)
         try store.save(next)
         requests = next
         return revised
@@ -248,5 +251,28 @@ final class ActionApprovalQueue: ObservableObject {
         try store.save(next)
         requests = next
         return next[index]
+    }
+
+    private func trimmed(_ candidates: [ActionApprovalRequest]) throws -> [ActionApprovalRequest] {
+        var next = candidates
+        let overflow = next.count - maxRetained
+        guard overflow > 0 else {
+            guard next.filter({ $0.status == .pending }).count <= maxRetained else {
+                throw ApprovalQueueError.capacityExceeded
+            }
+            return next
+        }
+
+        var dropped = 0
+        for index in next.indices.reversed() where next[index].status != .pending && dropped < overflow {
+            next.remove(at: index)
+            dropped += 1
+        }
+        guard dropped == overflow,
+              next.filter({ $0.status == .pending }).count <= maxRetained
+        else {
+            throw ApprovalQueueError.capacityExceeded
+        }
+        return next
     }
 }

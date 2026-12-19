@@ -111,6 +111,29 @@ struct ActionApprovalQueueTests {
         #expect(reloaded.pending.contains { $0.id == revised.id })
     }
 
+    @Test func rejectsNewRequestWhenOnlyPendingFillCapacity() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("approvals-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let queue = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        for index in 0..<200 {
+            try queue.enqueue(makeRequest(dedupeKey: "full:\(index)"))
+        }
+        #expect(queue.requests.count == 200)
+        #expect(queue.pending.count == 200)
+
+        do {
+            try queue.enqueue(makeRequest(dedupeKey: "overflow:1"))
+            Issue.record("Expected capacity rejection")
+        } catch let error as ApprovalQueueError {
+            #expect(error == .capacityExceeded)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect(queue.requests.count == 200)
+        #expect(queue.pending.count == 200)
+    }
+
     @Test func failedPersistenceLeavesQueueUnchanged() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString)", isDirectory: true)
