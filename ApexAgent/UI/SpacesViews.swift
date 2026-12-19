@@ -1618,10 +1618,13 @@ private struct SpaceTeammateDefinitionSheet: View {
                                 saveError = error.localizedDescription
                             }
                         }
-                        .disabled(spaceManager.activePage?.space !== space || participant.teammateLinkReview?.phase == .queued)
+                        .disabled(spaceManager.activePage?.space !== space || participant.teammateLinkReviews.contains {
+                            $0.pageID == spaceManager.activePage?.id && $0.phase == .queued
+                        })
                         .accessibilityIdentifier("spaceReviewerQueueLinkReview")
-                        if let review = participant.teammateLinkReview,
-                           let phase = review.phase(for: spaceManager.activePage) {
+                        if let review = participant.teammateLinkReviews.last(where: {
+                            $0.pageID == spaceManager.activePage?.id
+                        }), let phase = review.phase(for: spaceManager.activePage) {
                             switch phase {
                             case .queued:
                                 Text("Review queued").accessibilityIdentifier("spaceReviewerQueued")

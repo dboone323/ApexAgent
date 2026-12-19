@@ -698,6 +698,7 @@ final class SpaceManagerTests: XCTestCase {
         let firstID = UUID(), otherID = UUID(), profile = UUID()
         let sample = "[[Local target]] and [[Only in Other Space]]"
         var checkpointID: UUID?
+        var secondCheckpointID: UUID?
 
         do {
             let container = try ModelContainer(for: schema, configurations: [config])
@@ -731,6 +732,12 @@ final class SpaceManagerTests: XCTestCase {
             XCTAssertNil(checkpoint.linkCount)
             XCTAssertThrowsError(try manager.queueTeammateLinkReview(pageID: source.id, memberID: reviewer.id, in: first))
             XCTAssertNil(otherReviewer.teammateLinkReview)
+            reviewer.teammateLinkReviewData = try JSONEncoder().encode(checkpoint)
+            try container.mainContext.save() // Simulate the legacy single-receipt store.
+            let second = manager.createPage(in: first, title: "Second source", markdownBody: "[[Local target]]")
+            try manager.queueTeammateLinkReview(pageID: second.id, memberID: reviewer.id, in: first)
+            secondCheckpointID = try XCTUnwrap(reviewer.teammateLinkReview).id
+            XCTAssertEqual(reviewer.teammateLinkReviews.map(\.phase), [.queued, .queued])
         }
 
         do {
@@ -746,7 +753,14 @@ final class SpaceManagerTests: XCTestCase {
         let spaces = try result.mainContext.fetch(FetchDescriptor<SpaceModel>())
         let first = try XCTUnwrap(spaces.first { $0.id == firstID })
         let other = try XCTUnwrap(spaces.first { $0.id == otherID })
-        let receipt = try XCTUnwrap(first.agentParticipants.first?.teammateLinkReview)
+        let receipts = try XCTUnwrap(first.agentParticipants.first?.teammateLinkReviews)
+        XCTAssertEqual(receipts.count, 2)
+        let secondReceipt = try XCTUnwrap(receipts.last)
+        XCTAssertEqual(secondReceipt.id, secondCheckpointID)
+        XCTAssertEqual(secondReceipt.phase, .completed)
+        XCTAssertEqual(secondReceipt.linkCount, 1)
+        XCTAssertEqual(secondReceipt.missingCount, 0)
+        let receipt = try XCTUnwrap(receipts.first)
         XCTAssertEqual(receipt.id, checkpointID)
         XCTAssertEqual(receipt.spaceID, firstID)
         XCTAssertEqual(receipt.profileID, profile)

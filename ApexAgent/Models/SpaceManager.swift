@@ -533,12 +533,13 @@ public final class SpaceManager {
     }
 
     enum TeammateLinkReviewError: LocalizedError {
-        case unavailable, pending, inputTooLarge
+        case unavailable, pending, queueFull, inputTooLarge
 
         var errorDescription: String? {
             switch self {
             case .unavailable: "Select a page and a configured local Reviewer in your Space."
-            case .pending: "This Reviewer already has a queued check."
+            case .pending: "This Reviewer already has a queued check for this page."
+            case .queueFull: "This Reviewer has 16 checks queued. Wait for a report before adding more."
             case .inputTooLarge: "The page or Space page list is too large for this local check."
             }
         }
@@ -552,12 +553,16 @@ public final class SpaceManager {
               let page = space.pages.first(where: { $0.id == pageID && $0.space === space }) else {
             throw TeammateLinkReviewError.unavailable
         }
-        guard member.teammateLinkReview?.phase != .queued else { throw TeammateLinkReviewError.pending }
+        var entries = try member.storedTeammateLinkReviews()
+        let pending = entries.filter { $0.phase == .queued }
+        guard !pending.contains(where: { $0.pageID == pageID }) else { throw TeammateLinkReviewError.pending }
+        guard pending.count < 16 else { throw TeammateLinkReviewError.queueFull }
         guard page.markdownBody.utf8.count <= 65_536, space.pages.count <= 256 else {
             throw TeammateLinkReviewError.inputTooLarge
         }
-        try saveLinkReview(.init(id: UUID(), spaceID: space.id, memberID: member.id, profileID: profile,
-                                 pageID: page.id, pageVersion: page.updatedAt), on: member)
+        entries.append(.init(id: UUID(), spaceID: space.id, memberID: member.id, profileID: profile,
+                             pageID: page.id, pageVersion: page.updatedAt))
+        try saveLinkReviews(entries, on: member)
     }
 
     /// Resumes checkpointed, explicitly requested reviews when the app is open.
@@ -575,12 +580,18 @@ public final class SpaceManager {
             for space in spaces {
                 for member in space.participants {
                     if Task.isCancelled { return }
-                    guard linkReviewer(memberID: member.id, in: space) === member,
-                          let claim = member.teammateLinkReview, claim.phase == .queued else { continue }
-                    do {
-                        try await completeLinkReview(claim, space: space, member: member)
-                    } catch {
-                        AppLog.error(.space, "Local Reviewer report could not be saved.")
+                    guard linkReviewer(memberID: member.id, in: space) === member else { continue }
+                    let pending = member.teammateLinkReviews.filter { $0.phase == .queued }
+                    for claim in pending {
+                        if Task.isCancelled { return }
+                        guard linkReviewer(memberID: member.id, in: space) === member,
+                              member.teammateLinkReviews.contains(claim) else { break }
+                        do {
+                            try await completeLinkReview(claim, space: space, member: member)
+                        } catch {
+                            AppLog.error(.space, "Local Reviewer report could not be saved.")
+                            break
+                        }
                     }
                 }
             }
@@ -604,7 +615,7 @@ public final class SpaceManager {
             return (links.count, links.lazy.filter { !titles.contains($0.targetPageTitle) }.count)
         }.value
         guard !Task.isCancelled, linkReviewer(memberID: claim.memberID, in: space) === member,
-              member.teammateLinkReview == claim else { return }
+              member.teammateLinkReviews.contains(claim) else { return }
         let currentTitles = Set(space.pages.lazy.filter { $0.space === space }.map(\.title))
         if space.pages.contains(where: { $0 === page }), page.space === space,
            page.updatedAt == claim.pageVersion, page.markdownBody == body, currentTitles == titles {
@@ -626,8 +637,17 @@ public final class SpaceManager {
     }
 
     private func saveLinkReview(_ report: SpaceTeammateLinkReview, on member: SpaceParticipant) throws {
+        var entries = try member.storedTeammateLinkReviews()
+        guard let index = entries.firstIndex(where: { $0.id == report.id && $0.phase == .queued }) else { return }
+        entries[index] = report
+        try saveLinkReviews(entries, on: member)
+    }
+
+    private func saveLinkReviews(_ entries: [SpaceTeammateLinkReview], on member: SpaceParticipant) throws {
         guard let context = modelContext else { throw TeammateLinkReviewError.unavailable }
-        let encoded = try JSONEncoder().encode(report)
+        let retainedReportIDs = Set(entries.filter { $0.phase != .queued }.suffix(16).map(\.id))
+        let retained = entries.filter { $0.phase == .queued || retainedReportIDs.contains($0.id) }
+        let encoded = try JSONEncoder().encode(retained)
         let previous = member.teammateLinkReviewData
         member.teammateLinkReviewData = encoded
         do { try context.save() }
