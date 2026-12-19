@@ -357,7 +357,9 @@ final class RoutineManager: Observable {
         recordRun(run)
 
         let runner = makeStepRunner(botManager: botManager, defaultBot: defaultBot)
-        let finished = await runner.run(run, startIndex: 0)
+        let finished = await runner.run(run, startIndex: 0) { [weak self] run in
+            self?.recordRun(run)
+        }
         recordRun(finished)
         return finished.output
     }
@@ -392,7 +394,9 @@ final class RoutineManager: Observable {
 
         let defaultBot = botManager.allBots.first ?? defaultApexBot()
         let runner = makeStepRunner(botManager: botManager, defaultBot: defaultBot)
-        let finished = await runner.run(resumed, startIndex: start)
+        let finished = await runner.run(resumed, startIndex: start) { [weak self] run in
+            self?.recordRun(run)
+        }
         recordRun(finished)
         return finished.output
     }
@@ -529,14 +533,14 @@ final class RoutineManager: Observable {
         guard active, registrations[entry.id] == entry,
               let routine = routines.first(where: { $0.scheduleID == entry.id }),
               Registration(routine) == entry else { return }
-        if recentRuns.contains(where: { $0.routineId == entry.id && $0.status == .paused }) {
-            AppLog.error(.routine, "Scheduled occurrence skipped: '\(routine.name)' has a paused run; resume it first.")
-            return
-        }
         do {
             guard try claim(entry.id, at: occurrence) else { return }
         } catch {
             AppLog.error(.routine, "Scheduled occurrence could not be persisted: \(error)")
+            return
+        }
+        if recentRuns.contains(where: { $0.routineId == entry.id && $0.status == .paused }) {
+            AppLog.error(.routine, "Scheduled occurrence skipped: '\(routine.name)' has a paused run; resume it first.")
             return
         }
         _ = await execute(routine, origin: entry.trigger == .cron ? .cron : .interval, scheduledID: entry.id)

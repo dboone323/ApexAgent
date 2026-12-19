@@ -146,6 +146,37 @@ struct RoutineTests {
     }
 
     @Test @MainActor
+    func routineStepRunnerPersistsAfterEachStep() async {
+        let steps = [
+            RoutineRunStep(index: 0, prompt: "one"),
+            RoutineRunStep(index: 1, prompt: "two"),
+            RoutineRunStep(index: 2, prompt: "three")
+        ]
+        let run = RoutineRun(
+            routineId: UUID(),
+            routineName: "persist-each-step",
+            prompt: "one",
+            trigger: .manual,
+            status: .running,
+            steps: steps
+        )
+        let runner = RoutineStepRunner { step in
+            .routed(.completed(output: step.prompt))
+        }
+        var snapshots: [RoutineRun] = []
+        let finished = await runner.run(run, startIndex: 0) { run in
+            snapshots.append(run)
+        }
+
+        #expect(finished.status == .completed)
+        #expect(snapshots.count == 4)
+        #expect(snapshots[0].steps?[0].status == .completed)
+        #expect(snapshots[1].steps?[1].status == .completed)
+        #expect(snapshots[2].steps?[2].status == .completed)
+        #expect(snapshots[3].status == .completed)
+    }
+
+    @Test @MainActor
     func routineStepRunnerRejectsEmptyCompletedOutput() async {
         let steps = [
             RoutineRunStep(index: 0, prompt: "one"),

@@ -80,7 +80,11 @@ struct RoutineRunStep: Identifiable, Codable, Equatable, Sendable {
 struct RoutineStepRunner {
     let execute: (RoutineRunStep) async -> IsolatedTurnOutcome
 
-    func run(_ initial: RoutineRun, startIndex: Int) async -> RoutineRun {
+    func run(
+        _ initial: RoutineRun,
+        startIndex: Int,
+        persist: ((RoutineRun) async -> Void)? = nil
+    ) async -> RoutineRun {
         var run = initial
         guard var steps = run.steps, !steps.isEmpty else {
             run.status = .failed
@@ -146,6 +150,7 @@ struct RoutineStepRunner {
 
             steps[index] = step
             run.steps = steps
+            await persist?(run)
 
             guard step.status == .completed else {
                 run.status = step.status == .paused ? .paused : (step.status == .cancelled ? .cancelled : .failed)
@@ -162,6 +167,7 @@ struct RoutineStepRunner {
         run.output = steps.last?.output
         run.error = nil
         run.pausedAtStep = nil
+        await persist?(run)
         return run
     }
 }
