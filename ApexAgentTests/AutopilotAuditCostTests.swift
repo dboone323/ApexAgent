@@ -225,7 +225,39 @@ final class AutopilotAuditCostTests: XCTestCase {
         XCTAssertEqual(uncapped.utilizationPercent, 100)
     }
 
-    func testEmptyCostTrackerIsZeroAndBudgetIsQuiet() {
+    func testDefaultBudgetThresholdUsesPercentScale() {
+        let tracker = CostValueTracker(records: [
+            auditRecord(id: "r1", agent: "agent-a", model: "model-m", outcome: .completed, promptTokens: 10, completionTokens: 5, cost: 1.00)
+        ])
+        let nearlyFree = tracker.budget(for: .agent, key: "agent-a", limitUSD: 100)
+        XCTAssertFalse(nearlyFree.isApproachingLimit)
+        XCTAssertNil(nearlyFree.alertMessage)
+
+        let approaching = tracker.budget(for: .agent, key: "agent-a", limitUSD: 1.20)
+        XCTAssertTrue(approaching.isApproachingLimit)
+        XCTAssertNotNil(approaching.alertMessage)
+    }
+
+    func testCancelledStateRequiresUserDecision() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let cancelled = UUID()
+        let item = AutopilotWorkItem(id: cancelled, title: "Cancelled work", prompt: "p", createdAt: now)
+        let report = AutopilotAuditEngine.detect(
+            AutopilotAuditInput(
+                spaceID: UUID(),
+                items: [item],
+                statuses: [cancelled: status(cancelled, state: .cancelled, failureKind: .cancelled, failureMessage: "operator cancelled")],
+                now: now,
+                stuckAfter: 60
+            )
+        )
+        let finding = try? XCTUnwrap(report.findings.first)
+        XCTAssertEqual(finding?.action, .escalate)
+        XCTAssertTrue(finding?.requiresUserDecision ?? false)
+        XCTAssertNotNil(finding?.escalation)
+    }
+
+    func testEmptyCostTrackerIsZeroAndBudgetIsQuiet() throws {
         let tracker = CostValueTracker(records: [])
         XCTAssertEqual(tracker.report.totals, .zero)
         XCTAssertTrue(tracker.report.byAgent.isEmpty)

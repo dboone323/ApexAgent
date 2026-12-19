@@ -248,7 +248,9 @@ public enum AutopilotAuditEngine {
                     status: status,
                     action: .escalate,
                     reason: "Cancelled run",
-                    detail: "Work item \"\(item.title)\" was cancelled. Escalate; do not auto-restart a cancelled run without an explicit decision."
+                    detail: "Work item \"\(item.title)\" was cancelled. Escalate; do not auto-restart a cancelled run without an explicit decision.",
+                    escalation: "Escalate \"\(item.title)\" after a cancellation.",
+                    requiresUserDecision: true
                 )
                 if !input.recentlyActedFindingIDs.contains(finding.id) {
                     findings.append(finding)

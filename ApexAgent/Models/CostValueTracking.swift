@@ -186,7 +186,7 @@ public struct CostBudget: Sendable, Equatable {
     public init(
         scope: String,
         limitUSD: Decimal,
-        alertThresholdPercent: Double = 0.80,
+        alertThresholdPercent: Double = 80,
         spendUSD: Decimal
     ) {
         self.scope = scope
@@ -260,7 +260,7 @@ public struct CostValueTracker: Sendable, Equatable {
     public func budget(
         scope: String,
         limitUSD: Decimal,
-        alertThresholdPercent: Double = 0.80
+        alertThresholdPercent: Double = 80
     ) -> CostBudget {
         CostBudget(
             scope: scope,
@@ -274,7 +274,7 @@ public struct CostValueTracker: Sendable, Equatable {
         for scope: CostValueScope,
         key: String,
         limitUSD: Decimal,
-        alertThresholdPercent: Double = 0.80
+        alertThresholdPercent: Double = 80
     ) -> CostBudget {
         CostBudget(
             scope: "\(scope.rawValue):\(key)",
