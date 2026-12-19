@@ -314,7 +314,7 @@ struct RoutineRunHistorySheet: View {
                 }
             }
             .sheet(item: $selectedRun) { run in
-                RoutineRunDetailSheet(run: run)
+                RoutineRunDetailSheet(initialRun: run)
             }
         }
         .frame(minWidth: 540, minHeight: 400)
@@ -374,10 +374,14 @@ struct RoutineRunRow: View {
                 .foregroundStyle(.green)
                 .font(.system(size: 16))
         case .failed:
-            Image(systemName: "xmark.circle.fill")
-                .foregroundStyle(.red)
-                .font(.system(size: 16))
-        case .running:
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.red)
+                                .font(.system(size: 16))
+                case .paused:
+                            Image(systemName: "pause.circle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.system(size: 16))
+                case .running:
             Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                 .foregroundStyle(.blue)
                 .font(.system(size: 16))
@@ -395,7 +399,22 @@ struct RoutineRunRow: View {
 
 struct RoutineRunDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let run: RoutineRun
+    @Environment(RoutineManager.self) private var routineManager: RoutineManager?
+    @State private var isResuming = false
+    @State private var showRetryConfirmation = false
+    @State private var pendingRetry: RoutineRun?
+    @State private var closeFailed = false
+    let initialRun: RoutineRun
+
+    /// Keep the sheet bound to the manager's current receipt so resuming
+    /// updates status/output instead of showing a stale paused snapshot.
+    var run: RoutineRun {
+        if let manager = routineManager,
+           let updated = manager.recentRuns.first(where: { $0.id == initialRun.id }) {
+            return updated
+        }
+        return initialRun
+    }
 
     var body: some View {
         NavigationStack {
@@ -413,6 +432,25 @@ struct RoutineRunDetailSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
+                        if run.status == .paused, !isResuming, run.steps?.isEmpty == false {
+                            Button(run.interruptedStepNeedsReview == true ? "Retry Interrupted Step" : "Resume Run") {
+                                let snapshot = run
+                                if snapshot.interruptedStepNeedsReview == true {
+                                    pendingRetry = snapshot
+                                    showRetryConfirmation = true
+                                } else {
+                                    resume(snapshot, confirmed: false)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        } else if run.status == .paused,
+                                  run.interruptedStepNeedsReview == true, run.steps?.isEmpty != false {
+                            Button("Close Without Retrying") {
+                                closeFailed = routineManager?.closeInterruptedLegacyReceipt(run) != true
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -443,6 +481,12 @@ struct RoutineRunDetailSheet: View {
                                 Text(run.formattedDuration)
                                     .font(.system(size: 12))
                             }
+                        }
+                        if let steps = run.steps, !steps.isEmpty {
+                            let completed = steps.filter { $0.status == .completed }.count
+                            Text("Steps: \(completed)/\(steps.count) completed")
+                                .font(.caption)
+                                .foregroundStyle(run.status == .paused ? .orange : .secondary)
                         }
                     }
                     .padding()
@@ -503,6 +547,30 @@ struct RoutineRunDetailSheet: View {
             }
         }
         .frame(minWidth: 480, minHeight: 400)
+        .alert("Could not close the receipt", isPresented: $closeFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The receipt changed or could not be saved. No new run was started.")
+        }
+        .confirmationDialog("Retry this interrupted step?", isPresented: $showRetryConfirmation) {
+            Button("Retry Step") {
+                if let pendingRetry { resume(pendingRetry, confirmed: true) }
+                pendingRetry = nil
+            }
+            Button("Cancel", role: .cancel) { pendingRetry = nil }
+        } message: {
+            Text("Check whether the step already took effect. Retrying can repeat its actions.")
+        }
+    }
+
+    private func resume(_ snapshot: RoutineRun, confirmed: Bool) {
+        isResuming = true
+        Task { @MainActor in
+            defer { isResuming = false }
+            if let manager = routineManager {
+                _ = await manager.resumeRun(snapshot, confirmInterruptedStep: confirmed)
+            }
+        }
     }
 }
 
