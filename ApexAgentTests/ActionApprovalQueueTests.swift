@@ -90,6 +90,47 @@ struct ActionApprovalQueueTests {
         #expect(queue.pending.isEmpty)
     }
 
+    @Test func editOnFullQueueRetainsRevisionAndPersists() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("approvals-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let queue = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+
+        for index in 0..<200 {
+            try queue.enqueue(makeRequest(dedupeKey: "fill:\(index)"))
+        }
+        #expect(queue.requests.count == 200)
+        let first = try #require(queue.requests.first)
+        let revised = try queue.edit(first.id, note: "Send to #ops instead")
+
+        #expect(queue.requests.count == 200)
+        #expect(queue.pending.contains { $0.id == revised.id && $0.status == .pending })
+
+        let reloaded = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        #expect(reloaded.requests.contains { $0.id == revised.id && $0.status == .pending })
+        #expect(reloaded.pending.contains { $0.id == revised.id })
+    }
+
+    @Test func failedPersistenceLeavesQueueUnchanged() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("approvals-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let blocker = directory.appendingPathComponent("blocker")
+        try Data("not a directory".utf8).write(to: blocker)
+        let queue = try ActionApprovalQueue(
+            store: ActionApprovalQueueStore(url: blocker.appendingPathComponent("queue.json"))
+        )
+
+        do {
+            try queue.enqueue(makeRequest(dedupeKey: "rollback:1"))
+            Issue.record("Expected persistence failure")
+        } catch {
+            // Expected: the parent path is a file, so the atomic write cannot run.
+        }
+        #expect(queue.requests.isEmpty)
+        #expect(queue.pending.isEmpty)
+    }
+
     @Test func validatesAmountsAndTouches() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString).json")

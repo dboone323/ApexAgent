@@ -185,8 +185,9 @@ final class ActionApprovalQueue: ObservableObject {
         if let existing = requests.first(where: { $0.dedupeKey == request.dedupeKey }) {
             return existing
         }
-        requests = Array((requests + [request]).suffix(maxRetained))
-        try persist()
+        let next = Array((requests + [request]).suffix(maxRetained))
+        try store.save(next)
+        requests = next
         return request
     }
 
@@ -219,7 +220,7 @@ final class ActionApprovalQueue: ObservableObject {
             createdAt: Date(),
             revision: old.revision + 1
         )
-        requests = requests.map { current in
+        var next = requests.map { current in
             guard current.id == old.id else { return current }
             var edited = current
             edited.status = .edited
@@ -227,7 +228,9 @@ final class ActionApprovalQueue: ObservableObject {
             edited.resolutionNote = "Superseded by revision \(revised.revision)"
             return edited
         } + [revised]
-        try persist()
+        next = Array(next.suffix(maxRetained))
+        try store.save(next)
+        requests = next
         return revised
     }
 
@@ -238,14 +241,12 @@ final class ActionApprovalQueue: ObservableObject {
             }
             throw ApprovalQueueError.notFound
         }
-        requests[index].status = status
-        requests[index].resolvedAt = Date()
-        requests[index].resolutionNote = note
-        try persist()
-        return requests[index]
-    }
-
-    private func persist() throws {
-        try store.save(Array(requests.prefix(maxRetained)))
+        var next = requests
+        next[index].status = status
+        next[index].resolvedAt = Date()
+        next[index].resolutionNote = note
+        try store.save(next)
+        requests = next
+        return next[index]
     }
 }
