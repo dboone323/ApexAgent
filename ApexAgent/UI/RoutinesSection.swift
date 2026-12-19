@@ -403,6 +403,7 @@ struct RoutineRunDetailSheet: View {
     @State private var isResuming = false
     @State private var showRetryConfirmation = false
     @State private var pendingRetry: RoutineRun?
+    @State private var closeFailed = false
     let initialRun: RoutineRun
 
     /// Keep the sheet bound to the manager's current receipt so resuming
@@ -431,7 +432,7 @@ struct RoutineRunDetailSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if run.status == .paused, !isResuming {
+                        if run.status == .paused, !isResuming, run.steps?.isEmpty == false {
                             Button(run.interruptedStepNeedsReview == true ? "Retry Interrupted Step" : "Resume Run") {
                                 let snapshot = run
                                 if snapshot.interruptedStepNeedsReview == true {
@@ -443,6 +444,12 @@ struct RoutineRunDetailSheet: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                        } else if run.status == .paused,
+                                  run.interruptedStepNeedsReview == true, run.steps?.isEmpty != false {
+                            Button("Close Without Retrying") {
+                                closeFailed = routineManager?.closeInterruptedLegacyReceipt(run) != true
+                            }
+                            .buttonStyle(.bordered)
                         }
                     }
 
@@ -540,6 +547,11 @@ struct RoutineRunDetailSheet: View {
             }
         }
         .frame(minWidth: 480, minHeight: 400)
+        .alert("Could not close the receipt", isPresented: $closeFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The receipt changed or could not be saved. No new run was started.")
+        }
         .confirmationDialog("Retry this interrupted step?", isPresented: $showRetryConfirmation) {
             Button("Retry Step") {
                 if let pendingRetry { resume(pendingRetry, confirmed: true) }

@@ -286,6 +286,58 @@ struct RoutineTests {
     }
 
     @Test @MainActor
+    func interruptedLegacyReceiptCanCloseWithoutRunningOrLosingEvidence() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let routine = Routine(name: "Legacy receipt", descriptionText: "Fixture", trigger: .manual)
+        let receipt = RoutineRun(routineId: routine.stableUUID, routineName: routine.name,
+                                 prompt: "Fixture", status: .running)
+        try JSONEncoder().encode([receipt]).write(to: url)
+        let manager = RoutineManager(runsFileURL: url)
+        let bots = BotManager(orchestrator: AgentOrchestrator())
+        manager.botManager = bots
+        var calls = 0
+        manager.stepExecutor = { _ in
+            calls += 1
+            return .routed(.completed(output: "new run"))
+        }
+        let paused = try #require(manager.recentRuns.first)
+        #expect(paused.interruptedStepNeedsReview == true)
+        await manager.runNow(routine)
+        #expect(calls == 0)
+        #expect(manager.closeInterruptedLegacyReceipt(paused))
+        #expect(!manager.closeInterruptedLegacyReceipt(paused))
+        let persisted = try #require(RoutineManager(runsFileURL: url).recentRuns.first)
+        #expect(persisted.id == receipt.id)
+        #expect(persisted.status == .cancelled)
+        #expect(calls == 0)
+        await manager.runNow(routine)
+        #expect(calls == 1)
+    }
+
+    @Test @MainActor
+    func implicitRoutineBindingKeepsPinnedDefaultDespiteDuplicateNames() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let manager = RoutineManager(runsFileURL: url)
+        let bots = BotManager(orchestrator: AgentOrchestrator())
+        let first = bots.createBot(name: "Pinned-default-361", title: "First", descriptionText: "first")
+        let pinned = bots.createBot(name: "Pinned-default-361", title: "Second", descriptionText: "second")
+        pinned.isPinned = true
+        #expect(first.id != pinned.id)
+        #expect(bots.allBots.first?.id == pinned.id)
+        manager.botManager = bots
+        var observed: UUID?
+        manager.stepExecutor = { step in
+            observed = step.botID
+            return .routed(.completed(output: "done"))
+        }
+        let output = await manager.execute(Routine(name: "Pinned", descriptionText: "Fixture", trigger: .manual))
+        #expect(output == "done")
+        #expect(observed == pinned.id)
+    }
+
+    @Test @MainActor
     func routineStepRunnerRejectsEmptyCompletedOutput() async {
         let steps = [
             RoutineRunStep(index: 0, prompt: "one"),

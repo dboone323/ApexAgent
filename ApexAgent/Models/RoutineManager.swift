@@ -256,27 +256,25 @@ final class RoutineManager: Observable {
         legacy: Bool,
         defaultBot: BotProfile,
         botManager: BotManager
-    ) -> (String, String) {
+    ) -> (name: String, id: UUID?, prompt: String, synthetic: Bool?) {
         if let configured = step.botName, !configured.isEmpty {
             if let bot = botManager.botByName(configured) {
-                return (bot.name, step.prompt)
+                return (bot.name, bot.id, step.prompt, nil)
             }
-            // Multi-step routines name their target explicitly; a missing bot
-            // must fail rather than reroute to an unrelated bot. Legacy
-            // "<Bot>: prompt" text still falls back to the default bot.
-            if !legacy {
-                return (configured, step.prompt)
-            }
+            // Explicit multi-step targets must never fall back to another bot.
+            if !legacy { return (configured, nil, step.prompt, nil) }
         }
         if legacy, let colon = step.prompt.firstIndex(of: ":") {
             let candidate = String(step.prompt[..<colon]).trimmingCharacters(in: .whitespaces)
             if let bot = botManager.botByName(candidate) {
                 let prompt = String(step.prompt[step.prompt.index(after: colon)...])
                     .trimmingCharacters(in: .whitespaces)
-                return (bot.name, prompt)
+                return (bot.name, bot.id, prompt, nil)
             }
         }
-        return (defaultBot.name, step.prompt)
+        // allBots ranks the selected default; a second name lookup would
+        // substitute an unpinned namesake from a differently ordered list.
+        return (defaultBot.name, defaultBot.id, step.prompt, botManager.allBots.isEmpty ? true : nil)
     }
 
     private func makeRunSteps(
@@ -286,19 +284,10 @@ final class RoutineManager: Observable {
     ) -> [RoutineRunStep] {
         let legacy = (routine.stepsJSON?.isEmpty ?? true)
         return routine.stepList.enumerated().map { index, step in
-            let (botName, prompt) = botBinding(
-                for: step,
-                legacy: legacy,
-                defaultBot: defaultBot,
-                botManager: botManager
-            )
-            let resolvedBot = botManager.botByName(botName)
-            let missingExplicit = !legacy && step.botName?.isEmpty == false && resolvedBot == nil
-            let synthetic = !missingExplicit && resolvedBot == nil && botManager.allBots.isEmpty
-            let botID = resolvedBot?.id ?? (synthetic ? defaultBot.id : nil)
+            let binding = botBinding(for: step, legacy: legacy, defaultBot: defaultBot, botManager: botManager)
             return RoutineRunStep(
-                index: index, prompt: prompt, botName: botName, botID: botID,
-                usesSyntheticBot: synthetic ? true : nil
+                index: index, prompt: binding.prompt, botName: binding.name,
+                botID: binding.id, usesSyntheticBot: binding.synthetic
             )
         }
     }
@@ -406,6 +395,23 @@ final class RoutineManager: Observable {
         guard recordRun(resumed) else { return nil }
         let start = steps.firstIndex { $0.status != .completed } ?? steps.count
         return await runSteps(resumed, from: start, botManager: botManager)
+    }
+
+    /// Older receipts do not include a step boundary. The user can close
+    /// that receipt without executing an action or deleting its evidence.
+    @discardableResult
+    func closeInterruptedLegacyReceipt(_ supplied: RoutineRun) -> Bool {
+        guard let current = recentRuns.first(where: { $0.id == supplied.id }),
+              current == supplied, current.status == .paused,
+              current.interruptedStepNeedsReview == true, current.steps?.isEmpty != false
+        else { return false }
+        var cancelled = current
+        cancelled.status = .cancelled
+        cancelled.finishedAt = Date()
+        cancelled.pausedAtStep = nil
+        cancelled.interruptedStepNeedsReview = nil
+        cancelled.error = "Closed without retrying the interrupted legacy run; its prior effects are unknown."
+        return recordRun(cancelled)
     }
 
     /// Persist the router state independently of the text shown by conversation callers.
