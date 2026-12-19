@@ -363,11 +363,26 @@ public final class SpaceParticipant {
     }
 
     var teammateLinkReview: SpaceTeammateLinkReview? {
-        guard teammateDefinition != nil, let data = teammateLinkReviewData,
-              let review = try? JSONDecoder().decode(SpaceTeammateLinkReview.self, from: data),
-              let space, review.spaceID == space.id, review.memberID == id,
-              review.profileID == botProfileId else { return nil }
-        return review
+        teammateLinkReviews.last
+    }
+
+    var teammateLinkReviews: [SpaceTeammateLinkReview] {
+        (try? storedTeammateLinkReviews()) ?? []
+    }
+
+    /// Reads the original single-receipt format as well as the ordered queue.
+    func storedTeammateLinkReviews() throws -> [SpaceTeammateLinkReview] {
+        guard teammateDefinition != nil, let data = teammateLinkReviewData, let space else { return [] }
+        let decoder = JSONDecoder()
+        let entries: [SpaceTeammateLinkReview]
+        if let decoded = try? decoder.decode([SpaceTeammateLinkReview].self, from: data) {
+            entries = decoded
+        } else {
+            entries = [try decoder.decode(SpaceTeammateLinkReview.self, from: data)]
+        }
+        return entries.filter {
+            $0.spaceID == space.id && $0.memberID == id && $0.profileID == botProfileId
+        }
     }
 
     public static func normalizeHandle(_ raw: String) -> String {
