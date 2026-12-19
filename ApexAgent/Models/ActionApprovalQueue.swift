@@ -115,7 +115,7 @@ struct ActionApprovalRequest: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-enum ApprovalQueueError: Error, Equatable {
+enum ApprovalQueueError: LocalizedError, Equatable {
     case notFound
     case alreadyResolved(String)
     case invalidRequest(String)

@@ -225,6 +225,13 @@ struct ActionApprovalQueueTests {
         #expect(ActionApprovalPolicy.validate(makeRequest(dedupeKey: "x", amountMinor: 1, currency: "XYZ")) != nil)
     }
 
+    @Test func approvalErrorsExposeActionableMessages() {
+        let saveError: any Error = ApprovalQueueError.saveFailed("disk unavailable")
+        let decisionError: any Error = ApprovalQueueError.alreadyResolved("Rejected by reviewer")
+        #expect(saveError.localizedDescription == "Could not save approval queue: disk unavailable")
+        #expect(decisionError.localizedDescription == "Approval request is already resolved: Rejected by reviewer")
+    }
+
     private func makeRequest(
         dedupeKey: String,
         title: String = "Send weekly report",
