@@ -46,6 +46,7 @@ private struct ActionApprovalDetailView: View {
     @ObservedObject var queue: ActionApprovalQueue
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
+    @State private var isSaving = false
 
     var body: some View {
         NavigationStack {
@@ -90,25 +91,34 @@ private struct ActionApprovalDetailView: View {
                 if request.status == .pending {
                     HStack {
                         Button("Approve") {
-                            do {
-                                try queue.approve(request.id)
-                                dismiss()
-                            } catch {
-                                self.error = error.localizedDescription
+                            isSaving = true
+                            Task { @MainActor in
+                                defer { isSaving = false }
+                                do {
+                                    try await queue.approve(request.id)
+                                    dismiss()
+                                } catch {
+                                    self.error = error.localizedDescription
+                                }
                             }
                         }
                         .buttonStyle(.borderedProminent)
 
                         Button("Reject") {
-                            do {
-                                try queue.reject(request.id, note: "Rejected")
-                                dismiss()
-                            } catch {
-                                self.error = error.localizedDescription
+                            isSaving = true
+                            Task { @MainActor in
+                                defer { isSaving = false }
+                                do {
+                                    try await queue.reject(request.id, note: "Rejected")
+                                    dismiss()
+                                } catch {
+                                    self.error = error.localizedDescription
+                                }
                             }
                         }
                         .buttonStyle(.bordered)
                     }
+                    .disabled(isSaving)
                     .padding()
                     .background(.regularMaterial)
                 } else if let note = request.resolutionNote {

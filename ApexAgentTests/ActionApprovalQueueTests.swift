@@ -4,56 +4,56 @@ import Foundation
 
 @MainActor
 struct ActionApprovalQueueTests {
-    @Test func deduplicatesPendingRequests() throws {
+    @Test func deduplicatesPendingRequests() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
-        let queue = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let queue = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
 
         let request = makeRequest(dedupeKey: "routine:occ-1")
-        let first = try queue.enqueue(request)
-        let second = try queue.enqueue(request)
+        let first = try await queue.enqueue(request)
+        let second = try await queue.enqueue(request)
 
         #expect(first.id == second.id)
         #expect(queue.pending.count == 1)
         #expect(queue.requests.count == 1)
     }
 
-    @Test func persistsAndReloadsDecisions() throws {
+    @Test func persistsAndReloadsDecisions() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let firstQueue = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
-        let request = try firstQueue.enqueue(makeRequest(dedupeKey: "routine:occ-2"))
+        let firstQueue = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let request = try await firstQueue.enqueue(makeRequest(dedupeKey: "routine:occ-2"))
         #expect(firstQueue.pending.count == 1)
 
-        let reloaded = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let reloaded = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
         #expect(reloaded.pending.count == 1)
-        let approved = try reloaded.approve(request.id)
+        let approved = try await reloaded.approve(request.id)
         #expect(approved.status == .approved)
         #expect(approved.resolvedAt != nil)
 
-        let afterReload = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let afterReload = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
         #expect(afterReload.pending.isEmpty)
         #expect(afterReload.requests.first?.status == .approved)
         #expect(afterReload.requests.first?.resolutionNote == "Approved")
     }
 
-    @Test func rejectsAndRefusesSecondDecision() throws {
+    @Test func rejectsAndRefusesSecondDecision() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
-        let queue = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
-        let request = try queue.enqueue(makeRequest(dedupeKey: "routine:occ-3"))
+        let queue = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let request = try await queue.enqueue(makeRequest(dedupeKey: "routine:occ-3"))
 
-        let rejected = try queue.reject(request.id, note: "Do not send")
+        let rejected = try await queue.reject(request.id, note: "Do not send")
         #expect(rejected.status == .rejected)
         #expect(rejected.resolutionNote == "Do not send")
 
         var threw = false
         do {
-            try queue.approve(request.id)
+            try await queue.approve(request.id)
         } catch let queueError as ApprovalQueueError {
             threw = true
             #expect(queueError == .alreadyResolved("Do not send"))
@@ -65,14 +65,14 @@ struct ActionApprovalQueueTests {
         #expect(queue.pending.isEmpty)
     }
 
-    @Test func editSupersedesAndRequeuesRevision() throws {
+    @Test func editSupersedesAndRequeuesRevision() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
-        let queue = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
-        let original = try queue.enqueue(makeRequest(dedupeKey: "routine:occ-4"))
+        let queue = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let original = try await queue.enqueue(makeRequest(dedupeKey: "routine:occ-4"))
 
-        let revised = try queue.edit(original.id, note: "Send to #ops instead")
+        let revised = try await queue.edit(original.id, note: "Send to #ops instead")
 
         #expect(revised.id != original.id)
         #expect(revised.revision == 2)
@@ -85,45 +85,45 @@ struct ActionApprovalQueueTests {
         #expect(queue.pending.count == 1)
         #expect(queue.pending.first?.id == revised.id)
 
-        let approved = try queue.approve(revised.id)
+        let approved = try await queue.approve(revised.id)
         #expect(approved.status == .approved)
         #expect(queue.pending.isEmpty)
     }
 
-    @Test func editOnFullQueueRetainsRevisionAndPersists() throws {
+    @Test func editOnFullQueueRetainsRevisionAndPersists() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
-        let queue = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let queue = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
 
         for index in 0..<200 {
-            try queue.enqueue(makeRequest(dedupeKey: "fill:\(index)"))
+            try await queue.enqueue(makeRequest(dedupeKey: "fill:\(index)"))
         }
         #expect(queue.requests.count == 200)
         let first = try #require(queue.requests.first)
-        let revised = try queue.edit(first.id, note: "Send to #ops instead")
+        let revised = try await queue.edit(first.id, note: "Send to #ops instead")
 
         #expect(queue.requests.count == 200)
         #expect(queue.pending.contains { $0.id == revised.id && $0.status == .pending })
 
-        let reloaded = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let reloaded = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
         #expect(reloaded.requests.contains { $0.id == revised.id && $0.status == .pending })
         #expect(reloaded.pending.contains { $0.id == revised.id })
     }
 
-    @Test func rejectsNewRequestWhenOnlyPendingFillCapacity() throws {
+    @Test func rejectsNewRequestWhenOnlyPendingFillCapacity() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
-        let queue = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let queue = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
         for index in 0..<200 {
-            try queue.enqueue(makeRequest(dedupeKey: "full:\(index)"))
+            try await queue.enqueue(makeRequest(dedupeKey: "full:\(index)"))
         }
         #expect(queue.requests.count == 200)
         #expect(queue.pending.count == 200)
 
         do {
-            try queue.enqueue(makeRequest(dedupeKey: "overflow:1"))
+            try await queue.enqueue(makeRequest(dedupeKey: "overflow:1"))
             Issue.record("Expected capacity rejection")
         } catch let error as ApprovalQueueError {
             #expect(error == .capacityExceeded)
@@ -134,18 +134,18 @@ struct ActionApprovalQueueTests {
         #expect(queue.pending.count == 200)
     }
 
-    @Test func failedPersistenceLeavesQueueUnchanged() throws {
+    @Test func failedPersistenceLeavesQueueUnchanged() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let blocker = directory.appendingPathComponent("blocker")
         try Data("not a directory".utf8).write(to: blocker)
-        let queue = try ActionApprovalQueue(
+        let queue = try await ActionApprovalQueue(
             store: ActionApprovalQueueStore(url: blocker.appendingPathComponent("queue.json"))
         )
 
         do {
-            try queue.enqueue(makeRequest(dedupeKey: "rollback:1"))
+            try await queue.enqueue(makeRequest(dedupeKey: "rollback:1"))
             Issue.record("Expected persistence failure")
         } catch {
             // Expected: the parent path is a file, so the atomic write cannot run.
@@ -154,30 +154,30 @@ struct ActionApprovalQueueTests {
         #expect(queue.pending.isEmpty)
     }
 
-    @Test func validatesAmountsAndTouches() throws {
+    @Test func validatesAmountsAndTouches() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
-        let queue = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let queue = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
 
         var missingCurrency = makeRequest(dedupeKey: "bad:currency")
         missingCurrency.amountMinor = 1_250
         missingCurrency.currency = nil
-        #expect(throws: ApprovalQueueError.invalidRequest("Currency is required when an amount is present.")) {
-            try queue.enqueue(missingCurrency)
+        await #expect(throws: ApprovalQueueError.invalidRequest("Currency is required when an amount is present.")) {
+            try await queue.enqueue(missingCurrency)
         }
 
         var negativeAmount = makeRequest(dedupeKey: "bad:amount")
         negativeAmount.amountMinor = -1
         negativeAmount.currency = "USD"
-        #expect(throws: ApprovalQueueError.invalidRequest("Amount cannot be negative.")) {
-            try queue.enqueue(negativeAmount)
+        await #expect(throws: ApprovalQueueError.invalidRequest("Amount cannot be negative.")) {
+            try await queue.enqueue(negativeAmount)
         }
 
         var noTouches = makeRequest(dedupeKey: "bad:touches")
         noTouches.touches = []
-        #expect(throws: ApprovalQueueError.invalidRequest("Approval must list what the action touches.")) {
-            try queue.enqueue(noTouches)
+        await #expect(throws: ApprovalQueueError.invalidRequest("Approval must list what the action touches.")) {
+            try await queue.enqueue(noTouches)
         }
 
         #expect(ActionApprovalPolicy.requiresExplicitApproval(makeRequest(dedupeKey: "risk:low", risk: .low)) == false)
@@ -187,12 +187,42 @@ struct ActionApprovalQueueTests {
         ) == true)
     }
 
-    @Test func missingFileStartsEmpty() throws {
+    @Test func missingFileStartsEmpty() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("approvals-\(UUID().uuidString).json")
-        let queue = try ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
+        let queue = try await ActionApprovalQueue(store: ActionApprovalQueueStore(url: url))
         #expect(queue.requests.isEmpty)
         #expect(queue.pending.isEmpty)
+    }
+
+    @Test func keepsLatestDecisionAtCapacityAndAcrossReload() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("approvals-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ActionApprovalQueueStore(url: url)
+        let initial = (0..<200).map { index -> ActionApprovalRequest in
+            var request = makeRequest(dedupeKey: "old:\(index)")
+            request.status = .approved
+            request.resolvedAt = Date(timeIntervalSince1970: TimeInterval(index + 1))
+            return request
+        }
+        try store.save(initial)
+        let queue = try await ActionApprovalQueue(store: store)
+        let pending = try await queue.enqueue(makeRequest(dedupeKey: "incoming"))
+        let reloaded = try await ActionApprovalQueue(store: store)
+        #expect(reloaded.requests.count == 200)
+        #expect(!reloaded.requests.contains { $0.id == initial[0].id })
+        #expect(reloaded.pending.map(\.id) == [pending.id])
+        let retained = try await reloaded.enqueue(makeRequest(dedupeKey: "old:199"))
+        #expect(retained.id == initial[199].id)
+        #expect(retained.status == .approved)
+    }
+
+    @Test func formatsZeroTwoAndThreeDecimalCurrenciesExactly() {
+        #expect(makeRequest(dedupeKey: "j", amountMinor: 10_000, currency: "JPY").amountText == "JPY 10000")
+        #expect(makeRequest(dedupeKey: "u", amountMinor: 1_250, currency: "USD").amountText == "USD 12.50")
+        #expect(makeRequest(dedupeKey: "k", amountMinor: 1_250, currency: "KWD").amountText == "KWD 1.250")
+        #expect(ActionApprovalPolicy.validate(makeRequest(dedupeKey: "x", amountMinor: 1, currency: "XYZ")) != nil)
     }
 
     private func makeRequest(
