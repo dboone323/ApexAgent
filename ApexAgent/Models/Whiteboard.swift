@@ -133,6 +133,7 @@ public struct WhiteboardEdit: Sendable, Equatable {
 }
 
 public enum WhiteboardError: Error, Equatable, LocalizedError {
+    case duplicateItem(UUID)
     case emptyText
     case invalidFrame
     case notFound(UUID)
@@ -149,6 +150,8 @@ public enum WhiteboardError: Error, Equatable, LocalizedError {
             return "Whiteboard item \(id.uuidString) was not found."
         case .alreadyDeleted(let id):
             return "Whiteboard item \(id.uuidString) is already deleted."
+        case .duplicateItem(let id):
+            return "Whiteboard item \(id.uuidString) already exists."
         case .staleSequence(let expected, let actual):
             return "Whiteboard operation sequence \(actual) is stale; expected \(expected)."
         }
@@ -207,6 +210,9 @@ public struct WhiteboardSession: Codable, Sendable, Equatable {
         now: Date = Date()
     ) throws -> WhiteboardEdit {
         try validate(item)
+        guard !items.contains(where: { $0.id == item.id }) else {
+            throw WhiteboardError.duplicateItem(item.id)
+        }
         let operation = WhiteboardOperation(
             sequence: nextSequence,
             timestamp: now,
@@ -364,7 +370,8 @@ public struct WhiteboardSession: Codable, Sendable, Equatable {
         let session = try applying(
             inverse,
             undoStack: Array(undoStack.dropLast()),
-            redoStack: redoStack + [previous]
+            redoStack: redoStack + [previous],
+            clearRedo: false
         )
         return WhiteboardEdit(session: session, operation: inverse)
     }
@@ -375,7 +382,7 @@ public struct WhiteboardSession: Codable, Sendable, Equatable {
     ) throws -> WhiteboardEdit? {
         guard let previous = redoStack.last else { return nil }
         let replayed = WhiteboardOperation(
-            id: previous.id,
+            id: UUID(),
             sequence: nextSequence,
             timestamp: now,
             actor: actor,
@@ -387,7 +394,8 @@ public struct WhiteboardSession: Codable, Sendable, Equatable {
         let session = try applying(
             replayed,
             undoStack: undoStack + [replayed],
-            redoStack: Array(redoStack.dropLast())
+            redoStack: Array(redoStack.dropLast()),
+            clearRedo: false
         )
         return WhiteboardEdit(session: session, operation: replayed)
     }
@@ -412,7 +420,8 @@ public struct WhiteboardSession: Codable, Sendable, Equatable {
         let session = try applying(
             operation,
             undoStack: undoStack + [operation],
-            redoStack: redoStack
+            redoStack: redoStack,
+            clearRedo: true
         )
         return WhiteboardEdit(session: session, operation: operation)
     }
@@ -420,7 +429,8 @@ public struct WhiteboardSession: Codable, Sendable, Equatable {
     private func applying(
         _ operation: WhiteboardOperation,
         undoStack: [WhiteboardOperation],
-        redoStack: [WhiteboardOperation]
+        redoStack: [WhiteboardOperation],
+        clearRedo: Bool = true
     ) throws -> WhiteboardSession {
         guard operation.sequence == nextSequence else {
             throw WhiteboardError.staleSequence(expected: nextSequence, actual: operation.sequence)
@@ -441,7 +451,7 @@ public struct WhiteboardSession: Codable, Sendable, Equatable {
             items: updatedItems,
             history: updatedHistory,
             undoStack: undoStack,
-            redoStack: redoStack,
+            redoStack: clearRedo ? [] : redoStack,
             nextSequence: nextSequence + 1
         )
     }

@@ -101,6 +101,44 @@ final class WhiteboardTests: XCTestCase {
         XCTAssertEqual(session.history.count, 6) 
     }
 
+    func testDuplicateAddFailsAndNewEditClearsRedo() throws {
+        let actor = WhiteboardActor(id: "user-1", name: "Daniel")
+        var session = WhiteboardSession.empty(spaceID: spaceID, title: "Redo Safety")
+        let item = textItem()
+        let added = try session.adding(item, actor: actor, now: Date(timeIntervalSince1970: 1_800_000_000))
+        session = added.session
+        let originalHistory = session.history
+
+        XCTAssertThrowsError(try session.adding(item, actor: actor)) { error in
+            XCTAssertEqual(error as? WhiteboardError, .duplicateItem(item.id))
+        }
+        XCTAssertEqual(session.history, originalHistory)
+
+        let undone = try XCTUnwrap(session.undoing(actor: actor, now: Date(timeIntervalSince1970: 1_800_000_100)))
+        session = undone.session
+        XCTAssertEqual(session.redoCount, 1)
+
+        let fresh = textItem(id: UUID(), text: "new")
+        let appended = try session.adding(fresh, actor: actor, now: Date(timeIntervalSince1970: 1_800_000_200))
+        session = appended.session
+        XCTAssertEqual(session.redoCount, 0)
+        XCTAssertNil(try session.redoing(actor: actor))
+
+        let moved = try session.moving(
+            id: fresh.id,
+            to: frame(30, 40, 50, 50),
+            actor: actor,
+            now: Date(timeIntervalSince1970: 1_800_000_300)
+        )
+        session = moved.session
+        let undoneMove = try XCTUnwrap(session.undoing(actor: actor, now: Date(timeIntervalSince1970: 1_800_000_400)))
+        session = undoneMove.session
+        let redoID = try XCTUnwrap(session.redoStack.last?.id)
+        let redone = try XCTUnwrap(session.redoing(actor: actor, now: Date(timeIntervalSince1970: 1_800_000_500)))
+        XCTAssertEqual(redone.operation.id != redoID, true)
+        XCTAssertEqual(redone.operation.kind, .move)
+    }
+
     func testInvalidItemsAndMissingOperationsFailWithoutMutation() throws {
         let actor = WhiteboardActor(id: "user-1", name: "Daniel")
         var session = WhiteboardSession.empty(spaceID: spaceID, title: "Validation")
