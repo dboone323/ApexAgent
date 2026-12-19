@@ -210,6 +210,7 @@
 		3F33BAE753973438137CEA09 /* ApexAgentCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BF959C9824A399A7C6398153 /* ApexAgentCore.framework */; };
 		3F3F6695AB48FC66D09EEFD0 /* ApexAgentCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BF959C9824A399A7C6398153 /* ApexAgentCore.framework */; };
 		3F76C8704A6CFFEA7C5D6CBE /* ApexAgentIntents.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 9A131F909A44858DAE6CCE10 /* ApexAgentIntents.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		3F781244E9C075EFAFD493E9 /* WhiteboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDAACE6DB3D0A5684E4D7617 /* WhiteboardTests.swift */; };
 		3FD557F17A99B82B3E3B3DEE /* MLXAgentEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20FF00E342751CE33CDFBDC /* MLXAgentEngine.swift */; };
 		3FF568281C386A2B9B6A970A /* GateJobReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF63F730AB165271767CD0D9 /* GateJobReport.swift */; };
 		4015EEC2C5EF89ED90240BC6 /* DiscordWebhookSecurityAuditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 768AAA702A1F7D6BE24BCB56 /* DiscordWebhookSecurityAuditor.swift */; };
@@ -480,6 +481,7 @@
 		9B1DDB66711F254A82F2BCF9 /* TerminalSecurityGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA656489C535BB5491488CD4 /* TerminalSecurityGate.swift */; };
 		9B62C3A139076FC6BA0E0F58 /* ApexAgentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CA7F601E86FD17476FCD003 /* ApexAgentTests.swift */; };
 		9BAECDC041E14C1234A737E7 /* ModelRetirementLiveVerifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8656AE21117F98E466CBEAD6 /* ModelRetirementLiveVerifier.swift */; };
+		9C1F3DD003251B47632B0A5F /* Whiteboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAF9B1A3C74CDF15D881376 /* Whiteboard.swift */; };
 		9C9B9019D1F07D2A231D1D9E /* DaemonAndPeerGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D37200B382453196FCE2722 /* DaemonAndPeerGateTests.swift */; };
 		9C9D6D083A29DF2E5AB5B46E /* PlanTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90F846649CFDC6FA77C1BFF6 /* PlanTools.swift */; };
 		9C9F9486F76B934A15596D8C /* CreateRoutineSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8384767A8FF764FAE2B9C90A /* CreateRoutineSheet.swift */; };
@@ -1605,6 +1607,7 @@
 		BD0394B2675C1661BE2AC59D /* AgentProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentProfiles.swift; sourceTree = "<group>"; };
 		BD1C04DA82D92BFFD8F70417 /* UITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITests.swift; sourceTree = "<group>"; };
 		BD82451CB46E062606319742 /* PrivacyManifestInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyManifestInspector.swift; sourceTree = "<group>"; };
+		BDAACE6DB3D0A5684E4D7617 /* WhiteboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhiteboardTests.swift; sourceTree = "<group>"; };
 		BE507AE557C7858C6CE9739A /* DotResourceAuditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DotResourceAuditor.swift; sourceTree = "<group>"; };
 		BEBDD2E1BE7227175F6E00F9 /* Enums.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Enums.swift; sourceTree = "<group>"; };
 		BED4FD27120E7CDB12012858 /* benchmark-repro */ = {isa = PBXFileReference; includeInIndex = 0; path = "benchmark-repro"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1699,6 +1702,7 @@
 		D955F9053CBEA47C64833342 /* ContextCompactor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextCompactor.swift; sourceTree = "<group>"; };
 		D9E7CB783A177E2CCB9AB6A3 /* ProjectManagementTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectManagementTools.swift; sourceTree = "<group>"; };
 		DA00CFFBD69C023A7BB1167E /* FreeTierModelManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreeTierModelManager.swift; sourceTree = "<group>"; };
+		DAAF9B1A3C74CDF15D881376 /* Whiteboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whiteboard.swift; sourceTree = "<group>"; };
 		DAE3DE8836902FA21FC0278D /* AutomationWorkflowEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationWorkflowEngines.swift; sourceTree = "<group>"; };
 		DB29AD9C983689B9E69938B3 /* PlaybookCollaborationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybookCollaborationTests.swift; sourceTree = "<group>"; };
 		DB49EF6B9F915AB53E7690F6 /* FileSearchToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileSearchToolTests.swift; sourceTree = "<group>"; };
@@ -2513,6 +2517,7 @@
 				ABA3F3C0A6C1C53A4AC18150 /* WebhookServer.swift */,
 				E96F71F584B17B7CACC9093B /* WebSearchHelper.swift */,
 				CC816014A875377AB08C6513 /* WeeklyReflection.swift */,
+				DAAF9B1A3C74CDF15D881376 /* Whiteboard.swift */,
 				5BEB2AD115746E2729123037 /* WorkspaceReadProjection.swift */,
 				728EA0E727F11B1B0D9B4F02 /* XCResultTrendAnalyzer.swift */,
 			);
@@ -3022,6 +3027,7 @@
 				7FDE2847AC5C337B843FFEB7 /* WebhookSignatureAuditorTests.swift */,
 				C391063E2E55A4F69F3241C7 /* WebReaderToolTests.swift */,
 				E29D3A2DC17366CA6C750FA3 /* WeeklyReflectionToolTests.swift */,
+				BDAACE6DB3D0A5684E4D7617 /* WhiteboardTests.swift */,
 				C544EB02F6C6A9B7DE8939FA /* Workflows71to80Tests.swift */,
 				C62632FB07B3C8C691A44087 /* Workflows81to90Tests.swift */,
 				9474D458072CA8BE7F37D631 /* WorkspaceProactiveAuditorTests.swift */,
@@ -3845,6 +3851,7 @@
 				41DC723F26F11802E58DEDBB /* WeeklyReflection.swift in Sources */,
 				A5563BDE3900736E18214475 /* WeeklyReflectionTool.swift in Sources */,
 				131F5AABF1EC36EF9169C779 /* WelcomeView.swift in Sources */,
+				9C1F3DD003251B47632B0A5F /* Whiteboard.swift in Sources */,
 				C15B5CC5B2DC99D02F46B0C3 /* WorkspaceProactiveAuditor.swift in Sources */,
 				070C0D1093B353F9E6156C22 /* WorkspaceReadProjection.swift in Sources */,
 				FB0AC566754F55D09954443B /* WorkspaceSecurityManager.swift in Sources */,
@@ -4246,6 +4253,7 @@
 				F3732F21B9A4C68A7B873756 /* WebhookReceiverTests.swift in Sources */,
 				498BAEDD67B16DB783A3F4E1 /* WebhookSignatureAuditorTests.swift in Sources */,
 				3A4EE3DA57090BD82524EAAF /* WeeklyReflectionToolTests.swift in Sources */,
+				3F781244E9C075EFAFD493E9 /* WhiteboardTests.swift in Sources */,
 				BAFCAD8E148C4148CE1C0D3C /* Workflows71to80Tests.swift in Sources */,
 				BE0961108F883B6ABA9A6BDA /* Workflows81to90Tests.swift in Sources */,
 				378130D4FA4D67E50E36250F /* WorkspaceProactiveAuditorTests.swift in Sources */,
