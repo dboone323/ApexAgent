@@ -43,6 +43,7 @@ struct RoutineRunStep: Identifiable, Codable, Equatable, Sendable {
     let prompt: String
     let botName: String?
     let botID: UUID?
+    var usesSyntheticBot: Bool? = nil
     var status: RoutineRunStepStatus
     var startedAt: Date?
     var finishedAt: Date?
@@ -55,6 +56,7 @@ struct RoutineRunStep: Identifiable, Codable, Equatable, Sendable {
         prompt: String,
         botName: String? = nil,
         botID: UUID? = nil,
+        usesSyntheticBot: Bool? = nil,
         status: RoutineRunStepStatus = .pending,
         startedAt: Date? = nil,
         finishedAt: Date? = nil,
@@ -66,6 +68,7 @@ struct RoutineRunStep: Identifiable, Codable, Equatable, Sendable {
         self.prompt = prompt
         self.botName = botName
         self.botID = botID
+        self.usesSyntheticBot = usesSyntheticBot
         self.status = status
         self.startedAt = startedAt
         self.finishedAt = finishedAt
@@ -85,6 +88,15 @@ struct RoutineStepRunner {
         startIndex: Int,
         persist: ((RoutineRun) async -> Void)? = nil
     ) async -> RoutineRun {
+        await runWithCheckpoints(initial, startIndex: startIndex, checkpoint: nil, persist: persist)
+    }
+
+    func runWithCheckpoints(
+        _ initial: RoutineRun,
+        startIndex: Int,
+        checkpoint: ((RoutineRun) async -> Bool)?,
+        persist: ((RoutineRun) async -> Void)? = nil
+    ) async -> RoutineRun {
         var run = initial
         guard var steps = run.steps, !steps.isEmpty else {
             run.status = .failed
@@ -93,6 +105,7 @@ struct RoutineStepRunner {
             return run
         }
 
+        run.tracksInFlightSteps = true
         let lower = max(0, min(startIndex, steps.count))
         for index in lower..<steps.count {
             var step = steps[index]
@@ -102,6 +115,11 @@ struct RoutineStepRunner {
             step.output = nil
             step.error = nil
 
+            steps[index] = step
+            run.steps = steps
+            if let checkpoint, !(await checkpoint(run)) {
+                return run.pausedForPersistenceFailure(at: index, outcomeUnknown: false)
+            }
             let outcome = await execute(step)
             switch outcome {
             case .emptyPrompt:
@@ -150,14 +168,20 @@ struct RoutineStepRunner {
 
             steps[index] = step
             run.steps = steps
-            await persist?(run)
+            if step.status == .completed, let checkpoint, !(await checkpoint(run)) {
+                return run.pausedForPersistenceFailure(at: index, outcomeUnknown: true)
+            }
 
+            await persist?(run)
             guard step.status == .completed else {
                 run.status = step.status == .paused ? .paused : (step.status == .cancelled ? .cancelled : .failed)
                 run.pausedAtStep = step.status == .paused ? index : nil
                 run.finishedAt = step.status == .paused ? nil : Date()
                 run.output = step.output ?? steps.last?.output
                 run.error = step.error
+                if let checkpoint, !(await checkpoint(run)) {
+                    return run.pausedForPersistenceFailure(at: index, outcomeUnknown: true)
+                }
                 return run
             }
         }
@@ -168,6 +192,9 @@ struct RoutineStepRunner {
         run.error = nil
         run.pausedAtStep = nil
         await persist?(run)
+        if let checkpoint, !(await checkpoint(run)) {
+            return run.pausedForPersistenceFailure(at: nil, outcomeUnknown: false)
+        }
         return run
     }
 }
@@ -204,6 +231,8 @@ struct RoutineRun: Identifiable, Codable, Equatable, Sendable {
     var steps: [RoutineRunStep]? = nil
     var doneCriterion: String? = nil
     var pausedAtStep: Int? = nil
+    var tracksInFlightSteps: Bool? = nil
+    var interruptedStepNeedsReview: Bool? = nil
 
     init(
         id: UUID = UUID(),
@@ -237,6 +266,43 @@ struct RoutineRun: Identifiable, Codable, Equatable, Sendable {
         self.steps = steps
         self.doneCriterion = doneCriterion
         self.pausedAtStep = pausedAtStep
+    }
+
+    /// Recovery is applied only to receipts loaded by a new manager. An
+    /// in-process run is never made resumable by this transformation.
+    func recoveredAfterRestart() -> RoutineRun {
+        guard status == .running else { return self }
+        var recovered = self
+        if let steps, !steps.isEmpty, steps.allSatisfy({ $0.status == .completed }) {
+            recovered.status = .completed
+            recovered.finishedAt = steps.last?.finishedAt ?? startedAt
+            recovered.output = steps.last?.output
+            recovered.error = nil
+            recovered.pausedAtStep = nil
+            return recovered
+        }
+        let index = steps?.firstIndex { $0.status != .completed }
+        let uncertain = tracksInFlightSteps != true || index.map { steps?[$0].status == .running } == true
+        recovered.status = .paused
+        recovered.pausedAtStep = index
+        recovered.interruptedStepNeedsReview = uncertain
+        recovered.error = uncertain
+            ? "The interrupted step may have run. Check its effects before retrying."
+            : "The routine stopped before its next step and can be resumed."
+        return recovered
+    }
+
+    func pausedForPersistenceFailure(at index: Int?, outcomeUnknown: Bool) -> RoutineRun {
+        var blocked = self
+        blocked.status = .paused
+        blocked.finishedAt = nil
+        blocked.output = nil
+        blocked.pausedAtStep = index
+        blocked.interruptedStepNeedsReview = outcomeUnknown
+        blocked.error = outcomeUnknown
+            ? "Step outcome could not be saved. Check its effects before retrying."
+            : "Routine progress could not be saved. No subsequent step was started."
+        return blocked
     }
 
     var originLabel: String { origin?.rawValue ?? "Not recorded" }

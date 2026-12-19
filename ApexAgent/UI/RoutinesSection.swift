@@ -401,6 +401,8 @@ struct RoutineRunDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(RoutineManager.self) private var routineManager: RoutineManager?
     @State private var isResuming = false
+    @State private var showRetryConfirmation = false
+    @State private var pendingRetry: RoutineRun?
     let initialRun: RoutineRun
 
     /// Keep the sheet bound to the manager's current receipt so resuming
@@ -430,13 +432,13 @@ struct RoutineRunDetailSheet: View {
                         }
                         Spacer()
                         if run.status == .paused, !isResuming {
-                            Button("Resume Run") {
-                                isResuming = true
-                                Task { @MainActor in
-                                    if let manager = routineManager {
-                                        _ = await manager.resumeRun(run)
-                                    }
-                                    isResuming = false
+                            Button(run.interruptedStepNeedsReview == true ? "Retry Interrupted Step" : "Resume Run") {
+                                let snapshot = run
+                                if snapshot.interruptedStepNeedsReview == true {
+                                    pendingRetry = snapshot
+                                    showRetryConfirmation = true
+                                } else {
+                                    resume(snapshot, confirmed: false)
                                 }
                             }
                             .buttonStyle(.bordered)
@@ -538,6 +540,25 @@ struct RoutineRunDetailSheet: View {
             }
         }
         .frame(minWidth: 480, minHeight: 400)
+        .confirmationDialog("Retry this interrupted step?", isPresented: $showRetryConfirmation) {
+            Button("Retry Step") {
+                if let pendingRetry { resume(pendingRetry, confirmed: true) }
+                pendingRetry = nil
+            }
+            Button("Cancel", role: .cancel) { pendingRetry = nil }
+        } message: {
+            Text("Check whether the step already took effect. Retrying can repeat its actions.")
+        }
+    }
+
+    private func resume(_ snapshot: RoutineRun, confirmed: Bool) {
+        isResuming = true
+        Task { @MainActor in
+            defer { isResuming = false }
+            if let manager = routineManager {
+                _ = await manager.resumeRun(snapshot, confirmInterruptedStep: confirmed)
+            }
+        }
     }
 }
 

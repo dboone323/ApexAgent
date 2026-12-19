@@ -177,6 +177,115 @@ struct RoutineTests {
     }
 
     @Test @MainActor
+    func routineRecoveryUsesDiskReceiptAndRequiresReviewOfUnknownOutcome() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("runs.json")
+        let routine = Routine(name: "Recover safely", descriptionText: "test", trigger: .manual)
+        let beforeRestart = RoutineManager(runsFileURL: url)
+        let bot = UUID()
+        var run = RoutineRun(
+            routineId: routine.stableUUID, routineName: routine.name, prompt: "first", status: .running,
+            steps: [
+                RoutineRunStep(index: 0, prompt: "first", status: .completed, output: "saved"),
+                RoutineRunStep(index: 1, prompt: "retry", botName: "Apex", botID: bot,
+                               usesSyntheticBot: true, status: .running)
+            ]
+        )
+        run.tracksInFlightSteps = true
+        #expect(beforeRestart.recordRun(run))
+
+        let reopened = RoutineManager(runsFileURL: url)
+        let botManager = BotManager(orchestrator: AgentOrchestrator())
+        reopened.botManager = botManager
+        var delivered: [String] = []
+        reopened.stepExecutor = { step in
+            delivered.append(step.prompt)
+            return .routed(.completed(output: "retried"))
+        }
+        let paused = try #require(reopened.recentRuns.first)
+        #expect(paused.interruptedStepNeedsReview == true)
+        #expect(paused.steps?.first?.output == "saved")
+        await reopened.runNow(routine)
+        #expect(delivered.isEmpty)
+        let output = await reopened.resumeRun(paused, confirmInterruptedStep: true)
+        #expect(output == "retried")
+        let stale = await reopened.resumeRun(paused, confirmInterruptedStep: true)
+        #expect(stale == nil)
+        #expect(delivered == ["retry"])
+        #expect(reopened.recentRuns.first?.id == run.id)
+        #expect(reopened.recentRuns.first?.status == .completed)
+    }
+
+    @Test @MainActor
+    func routineCheckpointFailurePreventsLaterStepsAndPreservesUncertainReceipt() async {
+        let run = RoutineRun(
+            routineId: UUID(), routineName: "Preserve checkpoint", prompt: "first", status: .running,
+            steps: [RoutineRunStep(index: 0, prompt: "first"), RoutineRunStep(index: 1, prompt: "second")]
+        )
+        var observed: [String] = []
+        let runner = RoutineStepRunner { step in
+            observed.append(step.prompt)
+            return .routed(.completed(output: "finished"))
+        }
+        let result = await runner.runWithCheckpoints(run, startIndex: 0, checkpoint: { snapshot in
+            snapshot.steps?.first?.status != .completed
+        })
+        #expect(observed == ["first"])
+        #expect(result.status == .paused)
+        #expect(result.interruptedStepNeedsReview == true)
+    }
+
+    @Test @MainActor
+    func routineDiskFailureRefusesToStartAnyStep() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let manager = RoutineManager(runsFileURL: file.appendingPathComponent("runs.json"))
+        let bots = BotManager(orchestrator: AgentOrchestrator())
+        manager.botManager = bots
+        var calls = 0
+        manager.stepExecutor = { _ in
+            calls += 1
+            return .routed(.completed(output: "unexpected"))
+        }
+        let output = await manager.execute(Routine(name: "Test", descriptionText: "Fixture"))
+        #expect(output == nil)
+        #expect(calls == 0)
+        #expect(manager.recentRuns.isEmpty)
+    }
+
+    @Test @MainActor
+    func routineHistoryRetainsPausedReceiptAtCapacity() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let paused = RoutineRun(routineId: UUID(), routineName: "Paused", prompt: "keep", status: .paused)
+        let completed = (0..<200).map { index in
+            RoutineRun(routineId: UUID(), routineName: "Finished \(index)", prompt: "done", status: .completed)
+        }
+        try JSONEncoder().encode(completed + [paused]).write(to: url)
+        let manager = RoutineManager(runsFileURL: url)
+        #expect(manager.recordRun(RoutineRun(routineId: UUID(), routineName: "New", prompt: "done", status: .completed)))
+        let reopened = RoutineManager(runsFileURL: url)
+        #expect(reopened.recentRuns.contains { $0.id == paused.id })
+        #expect(reopened.recentRuns.filter { $0.status == .completed }.count == 200)
+    }
+
+    @Test @MainActor
+    func routinePersistedBotNeverFallsBackToReplacementWithSameName() throws {
+        let bots = BotManager(orchestrator: AgentOrchestrator())
+        _ = bots.createBot(name: "Replacement-184", title: "", descriptionText: "replacement")
+        let fallback = BotProfile(name: "Apex")
+        let savedID = UUID()
+        let replacement = RoutineRunStep(index: 0, prompt: "test", botName: "Replacement-184", botID: savedID)
+        #expect(RoutineManager.resolvedBot(for: replacement, botManager: bots, fallbackBot: fallback) == nil)
+        let synthetic = RoutineRunStep(
+            index: 0, prompt: "test", botName: "Apex", botID: savedID, usesSyntheticBot: true
+        )
+        #expect(RoutineManager.resolvedBot(for: synthetic, botManager: bots, fallbackBot: fallback)?.id == savedID)
+    }
+
+    @Test @MainActor
     func routineStepRunnerRejectsEmptyCompletedOutput() async {
         let steps = [
             RoutineRunStep(index: 0, prompt: "one"),

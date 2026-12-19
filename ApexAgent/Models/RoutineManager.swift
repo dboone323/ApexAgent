@@ -58,39 +58,48 @@ final class RoutineManager: Observable {
         do {
             let data = try Data(contentsOf: file)
             let decoded = try JSONDecoder().decode([RoutineRun].self, from: data)
-            recentRuns = decoded
+            recentRuns = decoded.map { $0.recoveredAfterRestart() }
         } catch {
             AppLog.error(.routine, "⚠️ Failed to load routine runs: \(error)")
         }
     }
 
-    func saveRuns() {
+    /// Stage the proposed ledger before publishing it to observers.
+    private func persistRuns(_ proposed: [RoutineRun]) -> Bool {
         let file = runsFileURL
-        let dir = file.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         do {
-            let data = try JSONEncoder().encode(recentRuns)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(proposed)
             try data.write(to: file, options: [.atomic])
+            return true
         } catch {
-            AppLog.error(.routine, "⚠️ Failed to save routine runs: \(error)")
+            AppLog.error(.routine, "Failed to save routine runs: \(error)")
+            return false
         }
     }
 
-    func recordRun(_ run: RoutineRun) {
-        if let idx = recentRuns.firstIndex(where: { $0.id == run.id }) {
-            recentRuns[idx] = run
+    @discardableResult
+    func recordRun(_ run: RoutineRun) -> Bool {
+        var next = recentRuns
+        if let index = next.firstIndex(where: { $0.id == run.id }) {
+            next[index] = run
         } else {
-            recentRuns.insert(run, at: 0)
-            if recentRuns.count > Self.maxRunsRetained {
-                recentRuns.removeLast(recentRuns.count - Self.maxRunsRetained)
-            }
+            next.insert(run, at: 0)
         }
-        saveRuns()
+        var terminalCount = 0
+        next = next.filter { receipt in
+            if receipt.status.isActive { return true }
+            terminalCount += 1
+            return terminalCount <= Self.maxRunsRetained
+        }
+        guard persistRuns(next) else { return false }
+        recentRuns = next
+        return true
     }
 
     func clearRuns() {
-        recentRuns.removeAll()
-        saveRuns()
+        let active = recentRuns.filter { $0.status.isActive }
+        if persistRuns(active) { recentRuns = active }
     }
 
     func runReceipts(for routineId: UUID? = nil) -> [RoutineRun] {
@@ -211,9 +220,9 @@ final class RoutineManager: Observable {
 
     // MARK: - Execution
 
-    private func makeStepRunner(botManager: BotManager, defaultBot: BotProfile) -> RoutineStepRunner {
+    private func makeStepRunner(botManager: BotManager) -> RoutineStepRunner {
         let executorBotManager = botManager
-        let fallbackBot = defaultBot
+        let fallbackBot = Self.defaultApexBot()
         return RoutineStepRunner { [weak self] step in
             if let stepExecutor = self?.stepExecutor {
                 return await stepExecutor(step)
@@ -232,17 +241,14 @@ final class RoutineManager: Observable {
         botManager: BotManager,
         fallbackBot: BotProfile
     ) -> BotProfile? {
-        if let botID = step.botID, let bot = botManager.bot(byId: botID) {
-            return bot
+        if step.usesSyntheticBot == true, let id = step.botID {
+            return defaultApexBot(id: id)
         }
-        if let configured = step.botName, !configured.isEmpty,
-           let bot = botManager.botByName(configured) {
-            return bot
+        if let id = step.botID {
+            return botManager.bot(byId: id) ?? (id == fallbackBot.id ? fallbackBot : nil)
         }
-        if step.botID == fallbackBot.id {
-            return fallbackBot
-        }
-        return nil
+        guard let name = step.botName, !name.isEmpty else { return nil }
+        return botManager.botByName(name)
     }
 
     private func botBinding(
@@ -287,8 +293,13 @@ final class RoutineManager: Observable {
                 botManager: botManager
             )
             let resolvedBot = botManager.botByName(botName)
-            let botID = resolvedBot?.id ?? (botName == defaultBot.name ? defaultBot.id : nil)
-            return RoutineRunStep(index: index, prompt: prompt, botName: botName, botID: botID)
+            let missingExplicit = !legacy && step.botName?.isEmpty == false && resolvedBot == nil
+            let synthetic = !missingExplicit && resolvedBot == nil && botManager.allBots.isEmpty
+            let botID = resolvedBot?.id ?? (synthetic ? defaultBot.id : nil)
+            return RoutineRunStep(
+                index: index, prompt: prompt, botName: botName, botID: botID,
+                usesSyntheticBot: synthetic ? true : nil
+            )
         }
     }
 
@@ -302,6 +313,10 @@ final class RoutineManager: Observable {
     /// - Parameter routine: the routine to run.
     /// - Returns: the final step output, or `nil` if execution paused/failed.
     func execute(_ routine: Routine, origin: RoutineRunOrigin? = nil, scheduledID: UUID? = nil) async -> String? {
+        let ids = Set([scheduledID, routine.scheduleID, routine.stableUUID].compactMap { $0 })
+        guard !recentRuns.contains(where: { $0.status.isActive && ids.contains($0.routineId) }) else {
+            return nil
+        }
         guard let botManager = botManager else {
             AppLog.error(.routine, "⚠️ No BotManager — cannot execute routine '\(routine.name)'")
             let failedRun = RoutineRun(
@@ -320,7 +335,7 @@ final class RoutineManager: Observable {
             return nil
         }
 
-        let defaultBot = botManager.allBots.first ?? defaultApexBot()
+        let defaultBot = botManager.allBots.first ?? Self.defaultApexBot()
         let steps = makeRunSteps(for: routine, defaultBot: defaultBot, botManager: botManager)
         guard let first = steps.first, !first.prompt.isEmpty else {
             let failedRun = RoutineRun(
@@ -354,51 +369,43 @@ final class RoutineManager: Observable {
             steps: steps,
             doneCriterion: routine.doneCriterion
         )
-        recordRun(run)
-
-        let runner = makeStepRunner(botManager: botManager, defaultBot: defaultBot)
-        let finished = await runner.run(run, startIndex: 0) { [weak self] run in
-            self?.recordRun(run)
-        }
-        recordRun(finished)
-        return finished.output
+        guard recordRun(run) else { return nil }
+        return await runSteps(run, from: 0, botManager: botManager)
     }
 
-    /// Resumes a paused multi-step run from the first incomplete step.
+    private func runSteps(
+        _ run: RoutineRun, from index: Int, botManager: BotManager
+    ) async -> String? {
+        let runner = makeStepRunner(botManager: botManager)
+        let result = await runner.runWithCheckpoints(run, startIndex: index, checkpoint: { [weak self] snapshot in
+            self?.recordRun(snapshot) ?? false
+        })
+        if result.status == .paused, recentRuns.first(where: { $0.id == result.id }) != result,
+           !recordRun(result), let i = recentRuns.firstIndex(where: { $0.id == result.id }) {
+            // Keep this process fail-closed even while storage is unavailable.
+            // The disk's last in-flight marker independently protects restart.
+            recentRuns[i] = result
+        }
+        return result.output
+    }
+
+    /// Never trust an old sheet/caller snapshot or implicitly retry a step
+    /// whose external effects were not confirmed.
     @discardableResult
-    func resumeRun(_ running: RoutineRun) async -> String? {
-        guard let botManager = botManager else {
-            AppLog.error(.routine, "⚠️ No BotManager — cannot resume routine '\(running.routineName)'")
-            return nil
-        }
-        let steps = running.steps ?? []
-        let start: Int
-        if let pausedAt = running.pausedAtStep, pausedAt >= 0, pausedAt < steps.count {
-            // Retry the paused step; a busy/timeout/fallback pause may clear
-            // on the next attempt without losing the steps completed before it.
-            start = pausedAt
-        } else {
-            start = steps.firstIndex { $0.status != .completed && $0.status != .cancelled } ?? steps.count
-        }
-        var resumed = running
+    func resumeRun(_ supplied: RoutineRun, confirmInterruptedStep: Bool = false) async -> String? {
+        guard let current = recentRuns.first(where: { $0.id == supplied.id }),
+              current == supplied, current.status == .paused,
+              current.interruptedStepNeedsReview != true || confirmInterruptedStep,
+              let botManager, let steps = current.steps, !steps.isEmpty
+        else { return nil }
+        var resumed = current
         resumed.status = .running
         resumed.finishedAt = nil
         resumed.pausedAtStep = nil
-        guard start < steps.count else {
-            resumed.status = .completed
-            resumed.finishedAt = Date()
-            recordRun(resumed)
-            return resumed.output
-        }
-        recordRun(resumed)
-
-        let defaultBot = botManager.allBots.first ?? defaultApexBot()
-        let runner = makeStepRunner(botManager: botManager, defaultBot: defaultBot)
-        let finished = await runner.run(resumed, startIndex: start) { [weak self] run in
-            self?.recordRun(run)
-        }
-        recordRun(finished)
-        return finished.output
+        resumed.interruptedStepNeedsReview = nil
+        guard recordRun(resumed) else { return nil }
+        let start = steps.firstIndex { $0.status != .completed } ?? steps.count
+        return await runSteps(resumed, from: start, botManager: botManager)
     }
 
     /// Persist the router state independently of the text shown by conversation callers.
@@ -619,8 +626,9 @@ final class RoutineManager: Observable {
 
     // MARK: - Helpers
 
-    private func defaultApexBot() -> BotProfile {
+    private static func defaultApexBot(id: UUID = UUID()) -> BotProfile {
         BotProfile(
+            id: id,
             name: "Apex",
             title: "General Assistant",
             descriptionText: "You are Apex, a helpful AI assistant running on this Mac.",
