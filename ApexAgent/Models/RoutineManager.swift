@@ -32,6 +32,8 @@ final class RoutineManager: Observable {
     // MARK: - Durable Automation Receipts
 
     var recentRuns: [RoutineRun] = []
+    /// Test seam for step execution; production uses BotManager sessions.
+    var stepExecutor: ((RoutineRunStep) async -> IsolatedTurnOutcome)?
     private static let maxRunsRetained = 200
     private static var defaultRunsFileURL: URL {
         ApexAgentStoragePaths.directory("routine_runs").appendingPathComponent("runs.json")
@@ -56,39 +58,48 @@ final class RoutineManager: Observable {
         do {
             let data = try Data(contentsOf: file)
             let decoded = try JSONDecoder().decode([RoutineRun].self, from: data)
-            recentRuns = decoded
+            recentRuns = decoded.map { $0.recoveredAfterRestart() }
         } catch {
             AppLog.error(.routine, "⚠️ Failed to load routine runs: \(error)")
         }
     }
 
-    func saveRuns() {
+    /// Stage the proposed ledger before publishing it to observers.
+    private func persistRuns(_ proposed: [RoutineRun]) -> Bool {
         let file = runsFileURL
-        let dir = file.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         do {
-            let data = try JSONEncoder().encode(recentRuns)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(proposed)
             try data.write(to: file, options: [.atomic])
+            return true
         } catch {
-            AppLog.error(.routine, "⚠️ Failed to save routine runs: \(error)")
+            AppLog.error(.routine, "Failed to save routine runs: \(error)")
+            return false
         }
     }
 
-    func recordRun(_ run: RoutineRun) {
-        if let idx = recentRuns.firstIndex(where: { $0.id == run.id }) {
-            recentRuns[idx] = run
+    @discardableResult
+    func recordRun(_ run: RoutineRun) -> Bool {
+        var next = recentRuns
+        if let index = next.firstIndex(where: { $0.id == run.id }) {
+            next[index] = run
         } else {
-            recentRuns.insert(run, at: 0)
-            if recentRuns.count > Self.maxRunsRetained {
-                recentRuns.removeLast(recentRuns.count - Self.maxRunsRetained)
-            }
+            next.insert(run, at: 0)
         }
-        saveRuns()
+        var terminalCount = 0
+        next = next.filter { receipt in
+            if receipt.status.isActive { return true }
+            terminalCount += 1
+            return terminalCount <= Self.maxRunsRetained
+        }
+        guard persistRuns(next) else { return false }
+        recentRuns = next
+        return true
     }
 
     func clearRuns() {
-        recentRuns.removeAll()
-        saveRuns()
+        let active = recentRuns.filter { $0.status.isActive }
+        if persistRuns(active) { recentRuns = active }
     }
 
     func runReceipts(for routineId: UUID? = nil) -> [RoutineRun] {
@@ -209,15 +220,92 @@ final class RoutineManager: Observable {
 
     // MARK: - Execution
 
-    /// Executes a routine immediately by sending its prompt to the target Bot
-    /// and capturing the assistant's response.
+    private func makeStepRunner(botManager: BotManager) -> RoutineStepRunner {
+        let executorBotManager = botManager
+        let fallbackBot = Self.defaultApexBot()
+        return RoutineStepRunner { [weak self] step in
+            if let stepExecutor = self?.stepExecutor {
+                return await stepExecutor(step)
+            }
+            guard let bot = Self.resolvedBot(for: step, botManager: executorBotManager, fallbackBot: fallbackBot) else {
+                return .missingOrchestrator
+            }
+            return await executorBotManager.session(for: bot).executeIsolatedTurnOutcome(prompt: step.prompt)
+        }
+    }
+
+    /// Resolves a step target without rerouting explicit bot overrides. A
+    /// synthesized default (no persisted bots) is allowed through the fallback.
+    static func resolvedBot(
+        for step: RoutineRunStep,
+        botManager: BotManager,
+        fallbackBot: BotProfile
+    ) -> BotProfile? {
+        if step.usesSyntheticBot == true, let id = step.botID {
+            return defaultApexBot(id: id)
+        }
+        if let id = step.botID {
+            return botManager.bot(byId: id) ?? (id == fallbackBot.id ? fallbackBot : nil)
+        }
+        guard let name = step.botName, !name.isEmpty else { return nil }
+        return botManager.botByName(name)
+    }
+
+    private func botBinding(
+        for step: RoutineStep,
+        legacy: Bool,
+        defaultBot: BotProfile,
+        botManager: BotManager
+    ) -> (name: String, id: UUID?, prompt: String, synthetic: Bool?) {
+        if let configured = step.botName, !configured.isEmpty {
+            if let bot = botManager.botByName(configured) {
+                return (bot.name, bot.id, step.prompt, nil)
+            }
+            // Explicit multi-step targets must never fall back to another bot.
+            if !legacy { return (configured, nil, step.prompt, nil) }
+        }
+        if legacy, let colon = step.prompt.firstIndex(of: ":") {
+            let candidate = String(step.prompt[..<colon]).trimmingCharacters(in: .whitespaces)
+            if let bot = botManager.botByName(candidate) {
+                let prompt = String(step.prompt[step.prompt.index(after: colon)...])
+                    .trimmingCharacters(in: .whitespaces)
+                return (bot.name, bot.id, prompt, nil)
+            }
+        }
+        // allBots ranks the selected default; a second name lookup would
+        // substitute an unpinned namesake from a differently ordered list.
+        return (defaultBot.name, defaultBot.id, step.prompt, botManager.allBots.isEmpty ? true : nil)
+    }
+
+    private func makeRunSteps(
+        for routine: Routine,
+        defaultBot: BotProfile,
+        botManager: BotManager
+    ) -> [RoutineRunStep] {
+        let legacy = (routine.stepsJSON?.isEmpty ?? true)
+        return routine.stepList.enumerated().map { index, step in
+            let binding = botBinding(for: step, legacy: legacy, defaultBot: defaultBot, botManager: botManager)
+            return RoutineRunStep(
+                index: index, prompt: binding.prompt, botName: binding.name,
+                botID: binding.id, usesSyntheticBot: binding.synthetic
+            )
+        }
+    }
+
+    /// Executes a routine immediately by running its steps in order and
+    /// capturing each step's output in the run receipt.
     ///
-    /// The routine's `descriptionText` is treated as `<BotName>: <prompt>` when
-    /// it contains a colon; otherwise the default Apex Bot is used.
+    /// The routine's `descriptionText` is treated as `<BotName>: <prompt>` for
+    /// legacy single-step routines; multi-step routines carry explicit steps
+    /// and an optional per-step bot override.
     ///
     /// - Parameter routine: the routine to run.
-    /// - Returns: the assistant's response text, or `nil` if execution failed.
+    /// - Returns: the final step output, or `nil` if execution paused/failed.
     func execute(_ routine: Routine, origin: RoutineRunOrigin? = nil, scheduledID: UUID? = nil) async -> String? {
+        let ids = Set([scheduledID, routine.scheduleID, routine.stableUUID].compactMap { $0 })
+        guard !recentRuns.contains(where: { $0.status.isActive && ids.contains($0.routineId) }) else {
+            return nil
+        }
         guard let botManager = botManager else {
             AppLog.error(.routine, "⚠️ No BotManager — cannot execute routine '\(routine.name)'")
             let failedRun = RoutineRun(
@@ -236,37 +324,23 @@ final class RoutineManager: Observable {
             return nil
         }
 
-        // Parse "<BotName>: <prompt>" convention or fall back to default bot.
-        let (targetBot, prompt): (BotProfile, String)
-        if let colonIdx = routine.descriptionText.firstIndex(of: ":") {
-            let candidate = String(routine.descriptionText[..<colonIdx])
-                .trimmingCharacters(in: .whitespaces)
-            if let bot = botManager.botByName(candidate) {
-                targetBot = bot
-                prompt = String(routine.descriptionText[routine.descriptionText.index(after: colonIdx)...])
-                    .trimmingCharacters(in: .whitespaces)
-            } else {
-                targetBot = botManager.allBots.first ?? defaultApexBot()
-                prompt = routine.descriptionText
-            }
-        } else {
-            targetBot = botManager.allBots.first ?? defaultApexBot()
-            prompt = routine.descriptionText
-        }
-
-        guard !prompt.isEmpty else {
+        let defaultBot = botManager.allBots.first ?? Self.defaultApexBot()
+        let steps = makeRunSteps(for: routine, defaultBot: defaultBot, botManager: botManager)
+        guard let first = steps.first, !first.prompt.isEmpty else {
             let failedRun = RoutineRun(
                 routineId: scheduledID ?? routine.stableUUID,
                 routineName: routine.name,
                 prompt: "",
-                botId: targetBot.id,
+                botId: defaultBot.id,
                 trigger: routine.trigger,
                 origin: origin,
                 status: .failed,
                 startedAt: Date(),
                 finishedAt: Date(),
                 output: nil,
-                error: "Routine prompt is empty"
+                error: "Routine prompt is empty",
+                steps: steps,
+                doneCriterion: routine.doneCriterion
             )
             recordRun(failedRun)
             return nil
@@ -275,18 +349,69 @@ final class RoutineManager: Observable {
         let run = RoutineRun(
             routineId: scheduledID ?? routine.stableUUID,
             routineName: routine.name,
-            prompt: prompt,
-            botId: targetBot.id,
+            prompt: first.prompt,
+            botId: first.botID,
             trigger: routine.trigger,
             origin: origin,
             status: .running,
-            startedAt: Date()
+            startedAt: Date(),
+            steps: steps,
+            doneCriterion: routine.doneCriterion
         )
-        recordRun(run)
+        guard recordRun(run) else { return nil }
+        return await runSteps(run, from: 0, botManager: botManager)
+    }
 
-        let session = botManager.session(for: targetBot)
-        let outcome = await session.executeIsolatedTurnOutcome(prompt: prompt)
-        return finishRun(run, outcome: outcome)
+    private func runSteps(
+        _ run: RoutineRun, from index: Int, botManager: BotManager
+    ) async -> String? {
+        let runner = makeStepRunner(botManager: botManager)
+        let result = await runner.runWithCheckpoints(run, startIndex: index, checkpoint: { [weak self] snapshot in
+            self?.recordRun(snapshot) ?? false
+        })
+        if result.status == .paused, recentRuns.first(where: { $0.id == result.id }) != result,
+           !recordRun(result), let i = recentRuns.firstIndex(where: { $0.id == result.id }) {
+            // Keep this process fail-closed even while storage is unavailable.
+            // The disk's last in-flight marker independently protects restart.
+            recentRuns[i] = result
+        }
+        return result.output
+    }
+
+    /// Never trust an old sheet/caller snapshot or implicitly retry a step
+    /// whose external effects were not confirmed.
+    @discardableResult
+    func resumeRun(_ supplied: RoutineRun, confirmInterruptedStep: Bool = false) async -> String? {
+        guard let current = recentRuns.first(where: { $0.id == supplied.id }),
+              current == supplied, current.status == .paused,
+              current.interruptedStepNeedsReview != true || confirmInterruptedStep,
+              let botManager, let steps = current.steps, !steps.isEmpty
+        else { return nil }
+        var resumed = current
+        resumed.status = .running
+        resumed.finishedAt = nil
+        resumed.pausedAtStep = nil
+        resumed.interruptedStepNeedsReview = nil
+        guard recordRun(resumed) else { return nil }
+        let start = steps.firstIndex { $0.status != .completed } ?? steps.count
+        return await runSteps(resumed, from: start, botManager: botManager)
+    }
+
+    /// Older receipts do not include a step boundary. The user can close
+    /// that receipt without executing an action or deleting its evidence.
+    @discardableResult
+    func closeInterruptedLegacyReceipt(_ supplied: RoutineRun) -> Bool {
+        guard let current = recentRuns.first(where: { $0.id == supplied.id }),
+              current == supplied, current.status == .paused,
+              current.interruptedStepNeedsReview == true, current.steps?.isEmpty != false
+        else { return false }
+        var cancelled = current
+        cancelled.status = .cancelled
+        cancelled.finishedAt = Date()
+        cancelled.pausedAtStep = nil
+        cancelled.interruptedStepNeedsReview = nil
+        cancelled.error = "Closed without retrying the interrupted legacy run; its prior effects are unknown."
+        return recordRun(cancelled)
     }
 
     /// Persist the router state independently of the text shown by conversation callers.
@@ -320,7 +445,12 @@ final class RoutineManager: Observable {
     }
 
     func runNow(_ routine: Routine) async {
-        _ = await execute(routine, origin: .manual)
+        let runIDs: Set<UUID> = Set([routine.scheduleID, routine.stableUUID].compactMap { $0 })
+        if let paused = recentRuns.first(where: { $0.status == .paused && runIDs.contains($0.routineId) }) {
+            _ = await resumeRun(paused)
+        } else {
+            _ = await execute(routine, origin: .manual)
+        }
     }
 
     // MARK: - Scheduled execution
@@ -392,6 +522,11 @@ final class RoutineManager: Observable {
         if let id = routine.scheduleID, let entry = registrations[id] {
             await fire(entry, at: Date())
         } else if routine.cronExpression == nil {
+            let runID = routine.scheduleID ?? routine.stableUUID
+            if recentRuns.contains(where: { $0.routineId == runID && $0.status == .paused }) {
+                AppLog.error(.routine, "Cron run skipped: '\(routine.name)' has a paused run; resume it first.")
+                return
+            }
             _ = await execute(routine, origin: .cron)
         }
     }
@@ -415,6 +550,10 @@ final class RoutineManager: Observable {
             guard try claim(entry.id, at: occurrence) else { return }
         } catch {
             AppLog.error(.routine, "Scheduled occurrence could not be persisted: \(error)")
+            return
+        }
+        if recentRuns.contains(where: { $0.routineId == entry.id && $0.status == .paused }) {
+            AppLog.error(.routine, "Scheduled occurrence skipped: '\(routine.name)' has a paused run; resume it first.")
             return
         }
         _ = await execute(routine, origin: entry.trigger == .cron ? .cron : .interval, scheduledID: entry.id)
@@ -493,8 +632,9 @@ final class RoutineManager: Observable {
 
     // MARK: - Helpers
 
-    private func defaultApexBot() -> BotProfile {
+    private static func defaultApexBot(id: UUID = UUID()) -> BotProfile {
         BotProfile(
+            id: id,
             name: "Apex",
             title: "General Assistant",
             descriptionText: "You are Apex, a helpful AI assistant running on this Mac.",
@@ -537,6 +677,7 @@ final class RoutineManager: Observable {
             switch run.status {
             case .completed: statusBadge = "✅ Completed"
             case .failed: statusBadge = "❌ Failed"
+            case .paused: statusBadge = "⏸️ Paused"
             case .running: statusBadge = "⏳ Running"
             case .queued: statusBadge = "📋 Queued"
             case .cancelled: statusBadge = "⏹️ Cancelled"
