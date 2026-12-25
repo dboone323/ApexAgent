@@ -389,3 +389,106 @@ public actor LifecycleHookRunner {
         return .passed
     }
 }
+
+// MARK: - Gitleaks adapter (Campus Phase 0, #329)
+
+/// One Gitleaks finding, reduced to the fields the audit surface needs.
+public struct GitleaksFinding: Sendable, Codable, Equatable {
+    public let ruleID: String
+    public let description: String
+    public let file: String
+    public let startLine: Int?
+    public let commit: String?
+    public let match: String?
+}
+
+public enum GitleaksScanResult: Sendable {
+    case findings([GitleaksFinding])
+    case clean
+    /// The scan did not complete (timeout, launch failure, or missing report).
+    /// Deliberately distinct from `.clean` so partial coverage is never
+    /// reported as zero findings (the HabitQuest e0f46595 timeout failure mode).
+    case incomplete(reason: String)
+}
+
+public struct GitleaksAdapter: Sendable {
+    public let executableURL: URL
+    public let timeoutSeconds: TimeInterval
+
+    public init(
+        executableURL: URL = URL(fileURLWithPath: "/opt/homebrew/bin/gitleaks"),
+        timeoutSeconds: TimeInterval = 120
+    ) {
+        self.executableURL = executableURL
+        self.timeoutSeconds = timeoutSeconds
+    }
+
+    /// Scans a working tree (`gitleaks dir`) or a git revision
+    /// (`gitleaks detect --log-opts`). Secrets are redacted in the report.
+    public func scan(source: URL, revision: String? = nil) async -> GitleaksScanResult {
+        let report = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("gitleaks-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: report) }
+
+        var arguments: [String]
+        if let revision {
+            arguments = ["detect", source.path, "--log-opts", revision,
+                         "--report-format", "json", "--redact",
+                         "--exit-code", "0", "--report-path", report.path]
+        } else {
+            arguments = ["dir", source.path,
+                         "--report-format", "json", "--redact",
+                         "--exit-code", "0", "--report-path", report.path]
+        }
+
+        let result = await ProcessRunner.runProcessWithDeadline(
+            executableURL: executableURL,
+            arguments: arguments,
+            timeoutSeconds: timeoutSeconds
+        )
+
+        guard !result.didTimeOut else {
+            return .incomplete(reason: "gitleaks timed out after \(Int(timeoutSeconds))s; incomplete coverage, not zero findings")
+        }
+        guard let data = try? Data(contentsOf: report),
+              let raw = try? JSONSerialization.jsonObject(with: data) else {
+            return .incomplete(reason: "gitleaks exited \(result.exitCode) without a readable report: \(result.stderr.prefix(300))")
+        }
+
+        switch parseFindings(raw) {
+        case .parsed(let findings):
+            return findings.isEmpty ? .clean : .findings(findings)
+        case .unrecognized(let reason):
+            return .incomplete(reason: "unrecognized gitleaks report shape: \(reason)")
+        }
+    }
+
+    private enum ParsedFindings {
+        case parsed([GitleaksFinding])
+        case unrecognized(String)
+    }
+
+    private func parseFindings(_ raw: Any) -> ParsedFindings {
+        if let array = raw as? [Any] {
+            return .parsed(array.compactMap(Self.finding(from:)))
+        }
+        if let dict = raw as? [String: Any] {
+            if let findings = dict["Findings"] as? [Any] { return .parsed(findings.compactMap(Self.finding(from:))) }
+            if let results = dict["results"] as? [Any] { return .parsed(results.compactMap(Self.finding(from:))) }
+            return .unrecognized("object has neither Findings nor results")
+        }
+        return .unrecognized("top-level JSON is \(type(of: raw)), expected an array or object")
+    }
+
+    private static func finding(from item: Any) -> GitleaksFinding? {
+        guard let dict = item as? [String: Any] else { return nil }
+        return GitleaksFinding(
+            ruleID: dict["RuleID"] as? String ?? "",
+            description: dict["Description"] as? String ?? "",
+            file: dict["File"] as? String ?? "",
+            startLine: dict["StartLine"] as? Int,
+            commit: dict["Commit"] as? String,
+            match: dict["Match"] as? String
+        )
+    }
+}

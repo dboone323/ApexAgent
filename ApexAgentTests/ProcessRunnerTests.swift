@@ -233,3 +233,107 @@ func afterToolHookFiresWhenBodyThrows() async throws {
     #expect(result.hasPrefix("ERROR:"))
     #expect(try String(contentsOf: marker, encoding: .utf8) == "after_tool|write_file\n")
 }
+
+@Suite("Gitleaks adapter (#329)")
+struct GitleaksAdapterTests {
+    private func makeTempDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gitleaks-adapter-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test func detectsSecretInWorkingTree() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("token = \"a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2\"\n".utf8)
+            .write(to: dir.appendingPathComponent("app.json"))
+
+        let adapter = GitleaksAdapter(timeoutSeconds: 60)
+        let result = await adapter.scan(source: dir)
+        guard case .findings(let findings) = result else {
+            Issue.record("expected findings, got \(result)")
+            return
+        }
+        #expect(!findings.isEmpty)
+        #expect(findings.contains { $0.file.hasSuffix("app.json") && !$0.ruleID.isEmpty })
+    }
+
+    @Test func reportsCleanWhenNoSecrets() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("hello, this is a benign file\n".utf8)
+            .write(to: dir.appendingPathComponent("readme.txt"))
+
+        let adapter = GitleaksAdapter(timeoutSeconds: 60)
+        let result = await adapter.scan(source: dir)
+        let isClean: Bool
+        if case .clean = result { isClean = true } else { isClean = false }
+        #expect(isClean)
+    }
+
+    @Test func reportsIncompleteRatherThanCleanOnTimeout() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("slow-gitleaks")
+        try! "#!/bin/sh\nsleep 5\n".write(to: script, atomically: true, encoding: .utf8)
+        try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let adapter = GitleaksAdapter(executableURL: script, timeoutSeconds: 1)
+        let result = await adapter.scan(source: dir)
+        guard case .incomplete = result else {
+            Issue.record("expected incomplete on timeout, got \(result)")
+            return
+        }
+    }
+
+    private func makeFakeGitleaks(_ body: String) throws -> URL {
+        let dir = try makeTempDirectory()
+        let script = dir.appendingPathComponent("fake-gitleaks")
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return script
+    }
+
+    @Test func reportsIncompleteOnUnrecognizedReportShape() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = try makeFakeGitleaks("""
+        #!/bin/sh
+        for last; do :; done
+        printf '{"bogus":true}' > "$last"
+        exit 0
+        """)
+
+        let adapter = GitleaksAdapter(executableURL: script, timeoutSeconds: 30)
+        let result = await adapter.scan(source: dir)
+        guard case .incomplete = result else {
+            Issue.record("expected incomplete for unrecognized shape, got \(result)")
+            return
+        }
+    }
+
+    @Test func coversRevisionDetectPath() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let argsLog = dir.appendingPathComponent("args.log")
+        let script = try makeFakeGitleaks("""
+        #!/bin/sh
+        printf '%s\\n' "$@" > "\(argsLog.path)"
+        for last; do :; done
+        printf '[]' > "$last"
+        exit 0
+        """)
+
+        let adapter = GitleaksAdapter(executableURL: script, timeoutSeconds: 30)
+        let result = await adapter.scan(source: dir, revision: "HEAD~1")
+        let isClean: Bool
+        if case .clean = result { isClean = true } else { isClean = false }
+        #expect(isClean)
+
+        let args = try String(contentsOf: argsLog, encoding: .utf8)
+        #expect(args.contains("detect"))
+        #expect(args.contains("--log-opts"))
+        #expect(args.contains("HEAD~1"))
+    }
+}
