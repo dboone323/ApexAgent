@@ -31,7 +31,7 @@ import SharedModels
     }
     
     @Test func testWorkspaceProactiveAuditorScanning() async throws {
-        let auditor = WorkspaceProactiveAuditor.shared
+        let auditor = WorkspaceProactiveAuditor(workspacePath: AuditorFixture.root.path)
         let report = await auditor.performAudit()
         
         #expect(report.contains("Workspace Proactive Audit Report"))

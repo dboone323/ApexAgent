@@ -877,7 +877,7 @@ struct SecurityTests {
     }
 
     @Test func testWorkspaceProactiveAuditorSummaryTable() async {
-        let auditor = WorkspaceProactiveAuditor()
+        let auditor = WorkspaceProactiveAuditor(workspacePath: AuditorFixture.root.path)
         let table = await auditor.formatAuditSummaryTable()
 
         #expect(table.contains("### 📊 Workspace Proactive Audit Summary"))
