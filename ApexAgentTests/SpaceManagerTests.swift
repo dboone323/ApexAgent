@@ -790,6 +790,155 @@ final class SpaceManagerTests: XCTestCase {
         XCTAssertNil(receipt.phase(for: manager.activePage), "A newer version of the reviewed page requires a new review.")
     }
 
+    func testReviewerQueueFullRejectsBeyondSixteenPendingReviews() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let config = ModelConfiguration(schema: schema, url: folder.appendingPathComponent("review-full.store"))
+        let spaceID = UUID(), profile = UUID()
+        do {
+            let container = try ModelContainer(for: schema, configurations: [config])
+            let manager = SpaceManager()
+            manager.modelContext = container.mainContext
+            let space = SpaceModel(id: spaceID, name: "Queue Full Fixture", workspacePath: folder.path)
+            container.mainContext.insert(space)
+            manager.spaces = [space]
+            manager.activeSpaceId = spaceID
+            let reviewer = SpaceParticipant(displayName: "Queue Reviewer", kind: .botProfile,
+                                            role: .agentTeammate, botProfileId: profile)
+            let owner = SpaceParticipant(displayName: "Owner", kind: .humanLocal, role: .owner)
+            space.participants = [owner, reviewer]
+            let brief = SpaceTeammateDefinition(brief: "Check local links", tools: [], permission: .reviewOnly)
+            try manager.saveTeammateDefinition(brief, for: reviewer.id, in: space)
+
+            var pageIDs: [UUID] = []
+            for index in 0..<17 {
+                let page = manager.createPage(in: space, title: "Page \(index)", markdownBody: "Body \(index)")
+                pageIDs.append(page.id)
+            }
+            for index in 0..<16 {
+                try manager.queueTeammateLinkReview(pageID: pageIDs[index], memberID: reviewer.id, in: space)
+            }
+            XCTAssertEqual(reviewer.teammateLinkReviews.filter { $0.phase == .queued }.count, 16)
+            XCTAssertThrowsError(try manager.queueTeammateLinkReview(pageID: pageIDs[16], memberID: reviewer.id, in: space)) { error in
+                guard let te = error as? SpaceManager.TeammateLinkReviewError else {
+                    XCTFail("Expected TeammateLinkReviewError, got \(error)"); return
+                }
+                XCTAssertEqual(te, .queueFull)
+            }
+            XCTAssertEqual(reviewer.teammateLinkReviews.filter { $0.phase == .queued }.count, 16)
+        }
+    }
+
+    func testReviewerRetentionKeepsLastSixteenCompletedReports() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let config = ModelConfiguration(schema: schema, url: folder.appendingPathComponent("review-retention.store"))
+        let spaceID = UUID(), profile = UUID()
+        do {
+            let container = try ModelContainer(for: schema, configurations: [config])
+            let manager = SpaceManager()
+            manager.modelContext = container.mainContext
+            let space = SpaceModel(id: spaceID, name: "Retention Fixture", workspacePath: folder.path)
+            container.mainContext.insert(space)
+            manager.spaces = [space]
+            manager.activeSpaceId = spaceID
+            let reviewer = SpaceParticipant(displayName: "Retention Reviewer", kind: .botProfile,
+                                            role: .agentTeammate, botProfileId: profile)
+            let owner = SpaceParticipant(displayName: "Owner", kind: .humanLocal, role: .owner)
+            space.participants = [owner, reviewer]
+            let brief = SpaceTeammateDefinition(brief: "Check local links", tools: [], permission: .reviewOnly)
+            try manager.saveTeammateDefinition(brief, for: reviewer.id, in: space)
+
+            // Batch 1: queue 16 (the pending cap), then complete them all.
+            var batch1: [UUID] = []
+            for index in 0..<16 {
+                let page = manager.createPage(in: space, title: "Retention Page \(index)", markdownBody: "Retention body \(index)")
+                batch1.append(page.id)
+            }
+            for pageID in batch1 {
+                try manager.queueTeammateLinkReview(pageID: pageID, memberID: reviewer.id, in: space)
+            }
+            XCTAssertEqual(reviewer.teammateLinkReviews.filter { $0.phase == .queued }.count, 16)
+            manager.activePageId = batch1.first
+            await manager.resumeTeammateLinkReviews()
+            await manager.resumeTeammateLinkReviews()
+            XCTAssertEqual(reviewer.teammateLinkReviews.filter { $0.phase != .queued }.count, 16)
+
+            // Batch 2: queue 16 more. Prior batch is completed (not queued), so this is allowed.
+            var batch2: [UUID] = []
+            for index in 16..<32 {
+                let page = manager.createPage(in: space, title: "Retention Page \(index)", markdownBody: "Retention body \(index)")
+                batch2.append(page.id)
+            }
+            for pageID in batch2 {
+                try manager.queueTeammateLinkReview(pageID: pageID, memberID: reviewer.id, in: space)
+            }
+            XCTAssertEqual(reviewer.teammateLinkReviews.filter { $0.phase == .queued }.count, 16)
+            manager.activePageId = batch2.first
+            await manager.resumeTeammateLinkReviews()
+            await manager.resumeTeammateLinkReviews()
+
+            let allPageIDs = batch1 + batch2
+            let retained = reviewer.teammateLinkReviews
+            XCTAssertEqual(retained.count, 16, "Expected only the last 16 completed reports to be retained")
+            XCTAssertTrue(retained.allSatisfy { $0.phase != .queued })
+            let retainedPageIDs = Set(retained.map { $0.pageID })
+            let lastSixteenPageIDs = Set(allPageIDs.suffix(16).map { $0 })
+            XCTAssertEqual(retainedPageIDs, lastSixteenPageIDs)
+            let firstSixteenPageIDs = Set(batch1.map { $0 })
+            XCTAssertTrue(firstSixteenPageIDs.isDisjoint(with: retainedPageIDs))
+        }
+    }
+
+    func testReviewerInputChangedWhenPageModifiedBetweenQueueAndComplete() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let config = ModelConfiguration(schema: schema, url: folder.appendingPathComponent("review-inputchange.store"))
+        let spaceID = UUID(), profile = UUID()
+        do {
+            let container = try ModelContainer(for: schema, configurations: [config])
+            let manager = SpaceManager()
+            manager.modelContext = container.mainContext
+            let space = SpaceModel(id: spaceID, name: "Input Change Fixture", workspacePath: folder.path)
+            container.mainContext.insert(space)
+            manager.spaces = [space]
+            manager.activeSpaceId = spaceID
+            let reviewer = SpaceParticipant(displayName: "Input Change Reviewer", kind: .botProfile,
+                                            role: .agentTeammate, botProfileId: profile)
+            let owner = SpaceParticipant(displayName: "Owner", kind: .humanLocal, role: .owner)
+            space.participants = [owner, reviewer]
+            let brief = SpaceTeammateDefinition(brief: "Check local links", tools: [], permission: .reviewOnly)
+            try manager.saveTeammateDefinition(brief, for: reviewer.id, in: space)
+
+            let page = manager.createPage(in: space, title: "Input Change", markdownBody: "original")
+            try manager.queueTeammateLinkReview(pageID: page.id, memberID: reviewer.id, in: space)
+            let checkpoint = try XCTUnwrap(reviewer.teammateLinkReview)
+            XCTAssertEqual(checkpoint.phase, .queued)
+            XCTAssertEqual(checkpoint.pageVersion, page.updatedAt)
+
+            manager.updatePage(page, markdownBody: "modified after queue")
+            try container.mainContext.save()
+
+            manager.activePageId = page.id
+            await manager.resumeTeammateLinkReviews()
+
+            let reviews = reviewer.teammateLinkReviews
+            XCTAssertEqual(reviews.count, 1)
+            XCTAssertEqual(reviews.first?.phase, .inputChanged)
+            XCTAssertNil(reviews.first?.linkCount)
+            XCTAssertNil(reviews.first?.missingCount)
+        }
+    }
+
     func testSpaceTeammateDefinitionRejectsOtherMembershipAndInvalidBrief() throws {
         let container = try makeInMemoryContainer()
         let context = container.mainContext
