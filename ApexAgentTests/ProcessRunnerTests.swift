@@ -286,4 +286,54 @@ struct GitleaksAdapterTests {
             return
         }
     }
+
+    private func makeFakeGitleaks(_ body: String) throws -> URL {
+        let dir = try makeTempDirectory()
+        let script = dir.appendingPathComponent("fake-gitleaks")
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return script
+    }
+
+    @Test func reportsIncompleteOnUnrecognizedReportShape() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = try makeFakeGitleaks("""
+        #!/bin/sh
+        for last; do :; done
+        printf '{"bogus":true}' > "$last"
+        exit 0
+        """)
+
+        let adapter = GitleaksAdapter(executableURL: script, timeoutSeconds: 30)
+        let result = await adapter.scan(source: dir)
+        guard case .incomplete = result else {
+            Issue.record("expected incomplete for unrecognized shape, got \(result)")
+            return
+        }
+    }
+
+    @Test func coversRevisionDetectPath() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let argsLog = dir.appendingPathComponent("args.log")
+        let script = try makeFakeGitleaks("""
+        #!/bin/sh
+        printf '%s\\n' "$@" > "\(argsLog.path)"
+        for last; do :; done
+        printf '[]' > "$last"
+        exit 0
+        """)
+
+        let adapter = GitleaksAdapter(executableURL: script, timeoutSeconds: 30)
+        let result = await adapter.scan(source: dir, revision: "HEAD~1")
+        let isClean: Bool
+        if case .clean = result { isClean = true } else { isClean = false }
+        #expect(isClean)
+
+        let args = try String(contentsOf: argsLog, encoding: .utf8)
+        #expect(args.contains("detect"))
+        #expect(args.contains("--log-opts"))
+        #expect(args.contains("HEAD~1"))
+    }
 }

@@ -455,32 +455,40 @@ public struct GitleaksAdapter: Sendable {
             return .incomplete(reason: "gitleaks exited \(result.exitCode) without a readable report: \(result.stderr.prefix(300))")
         }
 
-        let findings = parseFindings(raw)
-        return findings.isEmpty ? .clean : .findings(findings)
+        switch parseFindings(raw) {
+        case .parsed(let findings):
+            return findings.isEmpty ? .clean : .findings(findings)
+        case .unrecognized(let reason):
+            return .incomplete(reason: "unrecognized gitleaks report shape: \(reason)")
+        }
     }
 
-    private func parseFindings(_ raw: Any) -> [GitleaksFinding] {
-        let objects: [Any]
-        if let array = raw as? [Any] {
-            objects = array
-        } else if let dict = raw as? [String: Any] {
-            if let findings = dict["Findings"] as? [Any] { objects = findings }
-            else if let results = dict["results"] as? [Any] { objects = results }
-            else { return [] }
-        } else {
-            return []
-        }
+    private enum ParsedFindings {
+        case parsed([GitleaksFinding])
+        case unrecognized(String)
+    }
 
-        return objects.compactMap { item in
-            guard let dict = item as? [String: Any] else { return nil }
-            return GitleaksFinding(
-                ruleID: dict["RuleID"] as? String ?? "",
-                description: dict["Description"] as? String ?? "",
-                file: dict["File"] as? String ?? "",
-                startLine: dict["StartLine"] as? Int,
-                commit: dict["Commit"] as? String,
-                match: dict["Match"] as? String
-            )
+    private func parseFindings(_ raw: Any) -> ParsedFindings {
+        if let array = raw as? [Any] {
+            return .parsed(array.compactMap(Self.finding(from:)))
         }
+        if let dict = raw as? [String: Any] {
+            if let findings = dict["Findings"] as? [Any] { return .parsed(findings.compactMap(Self.finding(from:))) }
+            if let results = dict["results"] as? [Any] { return .parsed(results.compactMap(Self.finding(from:))) }
+            return .unrecognized("object has neither Findings nor results")
+        }
+        return .unrecognized("top-level JSON is \(type(of: raw)), expected an array or object")
+    }
+
+    private static func finding(from item: Any) -> GitleaksFinding? {
+        guard let dict = item as? [String: Any] else { return nil }
+        return GitleaksFinding(
+            ruleID: dict["RuleID"] as? String ?? "",
+            description: dict["Description"] as? String ?? "",
+            file: dict["File"] as? String ?? "",
+            startLine: dict["StartLine"] as? Int,
+            commit: dict["Commit"] as? String,
+            match: dict["Match"] as? String
+        )
     }
 }
