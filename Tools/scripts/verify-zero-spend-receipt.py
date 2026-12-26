@@ -34,7 +34,7 @@ def case_identity(node):
     if not isinstance(url, str) or not url.startswith(prefix):
         raise ValueError("test case has no valid Xcode identifier URL")
     target, sep, _ = url[len(prefix):].partition("/")
-    if not sep or not target or not isinstance(identifier, str) or "/" not in identifier:
+    if not sep or not target or not isinstance(identifier, str) or not identifier:
         raise ValueError("test case has no valid Xcode method identifier")
     if any(not part or part in (".", "..") for part in identifier.split("/")):
         raise ValueError("invalid Xcode method identifier components")
