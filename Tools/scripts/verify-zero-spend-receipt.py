@@ -75,29 +75,66 @@ def check_equal(actual, expected, label):
         )
 
 
-def verify(args):
-    canonical = unique_ids(json.loads(args.expected_roster.read_text()), "canonical plan")
-    observed = {label: extract(getattr(args, label), label) for label in PARTITIONS}
-    check_equal(observed["public"], PUBLIC, "public exception group")
+def load_exclusions(path):
+    if path is None:
+        return set()
+    data = json.loads(Path(path).read_text())
+    entries = data.get("exclusions", []) if isinstance(data, dict) else data
+    identifiers = set()
+    for entry in entries:
+        identifier = entry["id"] if isinstance(entry, dict) else entry
+        if not isinstance(identifier, str) or not identifier.startswith("test://"):
+            raise ValueError("policy exclusion: missing or invalid test:// ID")
+        identifiers.add(identifier)
+    if len(identifiers) != len(entries):
+        raise ValueError("policy exclusions contain duplicate IDs")
+    return identifiers
+
+
+def check_roster(canonical, observed, merged, excluded=()):
+    """Require the partitions to cover the roster minus declared policy exclusions.
+
+    Policy exclusions are owner-approved removals from the default isolated run,
+    never roster edits: the canonical roster stays complete, and an excluded case
+    that nevertheless executes is a hard failure.
+    """
+    excluded = set(excluded)
+    if not excluded <= canonical:
+        raise ValueError(f"policy exclusions not in canonical roster: {sorted(excluded - canonical)}")
+    allowed = canonical - excluded
+    check_equal(observed["public"], PUBLIC - excluded, "public exception group")
     check_equal(
         observed["seatbelt"],
-        {identifier for identifier in canonical if identifier.startswith(SEATBELT)},
+        {identifier for identifier in canonical if identifier.startswith(SEATBELT)} - excluded,
         "native Seatbelt exception group",
     )
     union = set().union(*observed.values())
     if len(union) != sum(map(len, observed.values())):
         raise ValueError("duplicate test across execution partitions")
-    check_equal(union, canonical, "canonical roster")
-    check_equal(extract(args.merged, "merged"), canonical, "merged receipt")
+    if union & excluded:
+        raise ValueError(f"policy-excluded case executed: {sorted(union & excluded)}")
+    check_equal(union, allowed, "canonical roster minus policy exclusions")
+    check_equal(merged, allowed, "merged receipt minus policy exclusions")
     return {name: len(cases) for name, cases in observed.items()} | {
-        "canonical": len(canonical)
+        "canonical": len(canonical),
+        "excluded": len(excluded),
+        "executed": len(allowed),
     }
+
+
+def verify(args):
+    canonical = unique_ids(json.loads(args.expected_roster.read_text()), "canonical plan")
+    observed = {label: extract(getattr(args, label), label) for label in PARTITIONS}
+    excluded = load_exclusions(args.excluded)
+    return check_roster(canonical, observed, extract(args.merged, "merged"), excluded)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--expected-roster", type=Path, required=True,
                         help="case IDs independently enumerated from the canonical plan")
+    parser.add_argument("--excluded", type=Path,
+                        help="JSON of owner-approved policy exclusions from the default isolated run")
     for name in (*PARTITIONS, "merged"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     try:

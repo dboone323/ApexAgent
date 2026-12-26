@@ -89,6 +89,15 @@ clean=(/usr/bin/env -i HOME="$HOME" USER="$(id -un)" TMPDIR="${TMPDIR:-/tmp}" PA
        APEX_MODEL_PROVIDER=appleOnDevice)
 "${clean[@]}" "${inputs[@]}" cache "$warm" "$cache" "$roster" "$tree"
 "${inputs[@]}" roster "$roster" "$out/expected-roster.json"
+exclusions_cfg="Tools/scripts/zero-spend-default-exclusions.json"
+EXCLUDED_SKIPS=()
+EXCLUDED_VERIFY_ARG=()
+if [[ "${APEX_ZERO_SPEND_INCLUDE_KEYCHAIN_EXCLUSIONS:-0}" != "1" ]]; then
+    while IFS= read -r skip; do
+        [[ -n "$skip" ]] && EXCLUDED_SKIPS+=("$skip")
+    done < <("$py" Tools/scripts/zero-spend-gate-inputs.py exclusion-skips "$out/expected-roster.json" "$exclusions_cfg")
+    EXCLUDED_VERIFY_ARG=(--excluded "$exclusions_cfg")
+fi
 "${inputs[@]}" profile "$out/runtime.sb" "$HOME"
 [[ "$mode" == full ]] || { echo 'Real cache, roster, lock and sandbox preflight passed; no tests ran.'; exit 0; }
 
@@ -155,7 +164,8 @@ run_test 900 "${clean[@]}" TEST_RUNNER_APEX_MODEL_PROVIDER=appleOnDevice \
     TEST_RUNNER_npm_config_logs_max=0 TEST_RUNNER_GH_PROMPT_DISABLED=1 \
     /usr/bin/sandbox-exec -f "$out/runtime.sb" "$x" test-without-building -xctestrun "$unit_plan" \
     "${common[@]}" -resultBundlePath "$out/ordinary.xcresult" \
-    "-skip-testing:$pub_search" "-skip-testing:$pub_registry" "-skip-testing:$seat"
+    "-skip-testing:$pub_search" "-skip-testing:$pub_registry" "-skip-testing:$seat" \
+    "${EXCLUDED_SKIPS[@]+"${EXCLUDED_SKIPS[@]}"}"
 run_test 120 "${clean[@]}" "$x" test-without-building -xctestrun "$unit_plan" \
     "${common[@]}" -resultBundlePath "$out/seatbelt.xcresult" "-only-testing:$seat"
 run_test 120 "${clean[@]}" "$x" test-without-building -xctestrun "$pub_plan" \
@@ -166,7 +176,8 @@ merged="$out/ApexAgent-UnitTests.xcresult"
 "$xr" merge --output-path "$merged" "$out/ordinary.xcresult" "$out/seatbelt.xcresult" "$out/public.xcresult"
 "$py" Tools/scripts/verify-zero-spend-receipt.py --expected-roster "$out/expected-roster.json" \
     --ordinary "$out/ordinary.xcresult" --seatbelt "$out/seatbelt.xcresult" \
-    --public "$out/public.xcresult" --merged "$merged"
+    --public "$out/public.xcresult" --merged "$merged" \
+    "${EXCLUDED_VERIFY_ARG[@]+"${EXCLUDED_VERIFY_ARG[@]}"}"
 "$xr" get test-results summary --path "$merged" >"$out/unit-summary.json"
 "${inputs[@]}" summary unit "$out/unit-summary.json" "$out/unit-build.json"
 ./Tools/scripts/xcresult-report.sh "$merged" --strict

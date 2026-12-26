@@ -1,0 +1,13 @@
+{
+  "reason": "Daniel keychain opt-in ruling 2026-12-26 2:54 AM CT: the default zero-spend gate is keychain default-off/fail-closed with no dialog. These connector tests require login-keychain read/write and must not run under the default boundary; they stay in the normal gate and explicit opt-in runs. Tracking: #374.",
+  "exclusions": [
+    {
+      "id": "test://com.apple.xcode/ApexAgent/ApexAgentTests/GitHubSpaceConnectorTests/realDeviceFlowRoundTripsScopedKeychainReadAndComment()",
+      "reason": "Requires login-keychain read/write for the synthetic per-space credential; the default gate denies Keychain and must fail closed without a dialog (#374)."
+    },
+    {
+      "id": "test://com.apple.xcode/ApexAgent/ApexAgentTests/GoogleSpaceConnectorTests/realCallbackAndTokenExchangeKeepCalendarReadsScopedToOneSpace()",
+      "reason": "Requires login-keychain read/write for the synthetic per-space credential; the default gate denies Keychain and must fail closed without a dialog (#374)."
+    }
+  ]
+}

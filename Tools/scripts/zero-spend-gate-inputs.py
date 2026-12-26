@@ -295,6 +295,23 @@ def main():
     elif mode == "run":
         wall_seconds, *argv = args
         sys.exit(run_test(int(wall_seconds), argv))
+    elif mode == "exclusion-skips":
+        roster = set(json.loads(Path(args[0]).read_text())["case_ids"])
+        data = json.loads(Path(args[1]).read_text())
+        entries = data.get("exclusions", []) if isinstance(data, dict) else data
+        identifiers = set()
+        for entry in entries:
+            identifier = entry["id"] if isinstance(entry, dict) else entry
+            if not isinstance(identifier, str) or not identifier.startswith("test://"):
+                raise ValueError("policy exclusion: missing or invalid test:// ID")
+            identifiers.add(identifier)
+        if len(identifiers) != len(entries):
+            raise ValueError("policy exclusions contain duplicate IDs")
+        unknown = sorted(identifiers - roster)
+        if unknown:
+            raise ValueError(f"policy exclusions not in canonical roster: {unknown}")
+        for identifier in sorted(identifiers):
+            print("-skip-testing:" + identifier[len("test://com.apple.xcode/ApexAgent/"):])
     elif mode == "roster":
         cases = json.loads(Path(args[0]).read_text())["case_ids"]
         Path(args[1]).write_text(json.dumps(cases) + "\n")
