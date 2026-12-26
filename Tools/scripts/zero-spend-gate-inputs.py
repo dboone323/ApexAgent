@@ -296,7 +296,8 @@ def main():
         wall_seconds, *argv = args
         sys.exit(run_test(int(wall_seconds), argv))
     elif mode == "exclusion-skips":
-        roster = set(json.loads(Path(args[0]).read_text())["case_ids"])
+        roster_data = json.loads(Path(args[0]).read_text())
+        roster = set(roster_data["case_ids"] if isinstance(roster_data, dict) else roster_data)
         data = json.loads(Path(args[1]).read_text())
         entries = data.get("exclusions", []) if isinstance(data, dict) else data
         identifiers = set()
