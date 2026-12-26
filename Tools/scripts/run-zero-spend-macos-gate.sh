@@ -33,7 +33,10 @@ check_tree() {
     test "$(g write-tree)" = "$tree"
 }
 idle() {
-    for cmd in xcodebuild xctest ollama; do
+    # xcodebuild/xctest mean a build/test is running and must not overlap the
+    # zero-spend measurement. Local Ollama is a local model only — zero spend per
+    # Daniel's 2026-12-25 ruling — so it is allowed to run (not treated as spend).
+    for cmd in xcodebuild xctest; do
         if /usr/bin/pgrep -x "$cmd"; then
             echo "Gate refused while $cmd is active." >&2
             return 75
