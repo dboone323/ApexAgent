@@ -102,7 +102,10 @@ def build_profile(owner_home, listeners=(), gh_paths=(), keychain_allow=()):
         lines.append(f"(allow file-read* file-write* (literal {json.dumps(str(allow_path))}))")
     for p in sorted(set(gh_paths)):
         lines.append(f"(deny process-exec (literal {json.dumps(str(p))}))")
-    for port in sorted(set(listeners) | {11434, 18789}):
+    # Local Ollama (11434) is a local model only — zero spend per Daniel's
+    # 2026-12-25 ruling — so its listener is allowlisted; every other listener
+    # and the gateway port remain denied.
+    for port in sorted((set(listeners) | {18789}) - {11434}):
         lines.append(f"(deny network-outbound (remote ip \"localhost:{port}\"))")
     return "\n".join(lines) + "\n"
 
@@ -116,7 +119,9 @@ def profile(path, owner_home):
         raise ValueError("could not verify current local listeners")
     listeners = {int(p) for p in re.findall(r"^n.*:(\d+)$", lsof.stdout, re.M)}
     if 11434 in listeners:
-        raise ValueError("Ollama listener is active")
+        # Local Ollama is zero spend (Daniel's 2026-12-25 ruling): allow its
+        # listener rather than refusing the gate.
+        print("Local Ollama listener allowed (zero spend)")
     gh = shutil.which("gh")
     gh_paths = {Path(gh), Path(gh).resolve(strict=True)} if gh else set()
     keychain_allow = tuple(
