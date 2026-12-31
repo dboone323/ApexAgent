@@ -332,6 +332,7 @@ struct SettingsView: View {
     @AppStorage("apex.reasoningBudget") private var reasoningBudget: String = "moderate"
     @AppStorage("apex.maxResponseTokens") private var maxResponseTokens: Int = 4096
     @AppStorage("apex.autoApproveToolCalls") private var autoApproveToolCalls: Bool = false
+    @AppStorage(KeychainOptIn.defaultsKey) private var keychainOptIn: Bool = false
     @State private var isDaemonInstalled: Bool = false
     @State private var proactiveScheduler = ProactiveScheduler.shared
     @State private var alwaysAllowKeys: [String] = []
@@ -430,9 +431,9 @@ struct SettingsView: View {
                 }
             }
             .onAppear {
-                 braveAPIKey = KeychainManager.get(key: "braveSearchAPIKey") ?? ""
-                 tavilyAPIKey = KeychainManager.get(key: "tavilyAPIKey") ?? ""
-                 geminiAPIKey = ModelRegistry.geminiAPIKey()
+                braveAPIKey = keychainOptIn ? (KeychainManager.get(key: "braveSearchAPIKey") ?? "") : ""
+                tavilyAPIKey = keychainOptIn ? (KeychainManager.get(key: "tavilyAPIKey") ?? "") : ""
+                geminiAPIKey = keychainOptIn ? ModelRegistry.geminiAPIKey() : ""
                  autoTieringStrategy = ModelRegistry.activeTieringStrategy()
                  geminiModel = ModelRegistry.geminiModel()
                  copilotModel = ModelRegistry.copilotModel()
@@ -583,7 +584,15 @@ struct SettingsView: View {
     @ViewBuilder
     private var apiCredentialsSection: some View {
         Section("API Credentials (Keychain)") {
+            Toggle("Use macOS Keychain", isOn: $keychainOptIn)
+                .help("Off by default. When off, ApexAgent never reads or writes Keychain items and shows no system prompts. Turning this off does not delete saved credentials, and turning it on does not restore them.")
+            if !keychainOptIn {
+                Text("Keychain access is off. Enable it to enter or save API keys. Saved credentials are not deleted.")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.Palette.textSecondary)
+            }
             SecureField("Brave Search API Key", text: $braveAPIKey)
+                .disabled(!keychainOptIn)
                 .font(AppTheme.Font.mono(13))
                 .accessibilityLabel("Brave Search API Key")
                 .onChange(of: braveAPIKey) {
@@ -601,6 +610,7 @@ struct SettingsView: View {
                 }
 
             SecureField("Tavily Search API Key", text: $tavilyAPIKey)
+                .disabled(!keychainOptIn)
                 .font(AppTheme.Font.mono(13))
                 .accessibilityLabel("Tavily Search API Key")
                 .onChange(of: tavilyAPIKey) {
@@ -618,6 +628,7 @@ struct SettingsView: View {
                 }
 
             SecureField("Gemini API Key", text: $geminiAPIKey)
+                .disabled(!keychainOptIn)
                 .font(AppTheme.Font.mono(13))
                 .accessibilityLabel("Gemini API Key")
                 .onChange(of: geminiAPIKey) {

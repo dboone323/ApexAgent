@@ -6,6 +6,10 @@
       "reason": "Requires login-keychain read/write for the synthetic per-space credential; the default gate denies Keychain and must fail closed without a dialog (#374)."
     },
     {
+      "id": "test://com.apple.xcode/ApexAgent/ApexAgentTests/GitHubSpaceConnectorTests/liveKeychainOptInAppliesToReadsAndWritesWithoutReset()",
+      "reason": "Requires login-keychain read/write and toggles the live opt-in for the synthetic per-space credential; the default gate denies Keychain and must fail closed without a dialog (#374)."
+    },
+    {
       "id": "test://com.apple.xcode/ApexAgent/ApexAgentTests/GoogleSpaceConnectorTests/realCallbackAndTokenExchangeKeepCalendarReadsScopedToOneSpace()",
       "reason": "Requires login-keychain read/write for the synthetic per-space credential; the default gate denies Keychain and must fail closed without a dialog (#374)."
     }

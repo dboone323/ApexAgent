@@ -139,6 +139,8 @@ public struct ModelRegistry: Sendable {
 
     private static let migrateLegacyGeminiCredentials: Void = {
         guard !KeychainManager.isTestProcess else { return }
+        // Never migrate secrets into the Keychain without explicit opt-in.
+        guard KeychainOptIn.effectiveIsEnabled else { return }
         let defaults = UserDefaults.standard
         let legacyDefaultsKeys = [geminiAPIKeyKey, "apex.geminiKey", "geminiAPIKey"]
         let legacyFile = ApexAgentStoragePaths.apex.appendingPathComponent("gemini_key")
