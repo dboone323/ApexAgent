@@ -81,6 +81,17 @@ if [ "$AUDIT_STATUS" -ne 0 ]; then
   exit "$AUDIT_STATUS"
 fi
 
+# Every skip / expected failure in the plan must be classified in the registry,
+# so the gate log explains its own "99%" instead of hiding an unexplained skip.
+run_logged_phase "skips" python3 -B Tools/scripts/skip-report.py \
+  --xcresult build/ApexAgent-UnitTests.xcresult
+SKIPS_STATUS=$?
+if [ "$SKIPS_STATUS" -ne 0 ]; then
+  run_logged_phase "coverage-finish" python3 -B Tools/scripts/coverage_receipt.py finish build/ApexAgent-UnitTests.xcresult || true
+  printf 'GATE RESULT: FAIL phase=skips exit=%d\n' "$SKIPS_STATUS" | tee -a "$LOG"
+  exit "$SKIPS_STATUS"
+fi
+
 run_logged_phase "coverage-finish" python3 -B Tools/scripts/coverage_receipt.py finish build/ApexAgent-UnitTests.xcresult
 FINISH_STATUS=$?
 if [ "$FINISH_STATUS" -ne 0 ]; then
