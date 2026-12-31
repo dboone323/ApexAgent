@@ -42,7 +42,8 @@ import Testing
         defer { fixture.stop() }
 
         let port = try #require(URL(string: fixture.origin)?.port)
-        let connector = GitHubSpaceConnector.loopbackFixture(port: UInt16(port))
+        // The real-device flow writes a Keychain item; it requires the explicit opt-in.
+        let connector = GitHubSpaceConnector.loopbackFixture(port: UInt16(port), keychainEnabled: true)
         let a = UUID(), b = UUID()
         do {
             let device = try await connector.begin(in: a, clientID: "Iv1.fixtureclient99", repository: GitHubRepository("Fixtures/Cover"))
@@ -51,7 +52,7 @@ import Testing
             try await connector.finish(device.attempt, in: a)
 
             // A new service instance reads the persistent record, never the pending device state.
-            let reopened = GitHubSpaceConnector.loopbackFixture(port: UInt16(port))
+            let reopened = GitHubSpaceConnector.loopbackFixture(port: UInt16(port), keychainEnabled: true)
             #expect(try await reopened.status(in: a) == .init(repository: "fixtures/cover", enabled: false, expired: false))
             #expect(try await reopened.status(in: b) == nil)
             let initial = fixture.requests.count
@@ -97,7 +98,7 @@ import Testing
         }
         defer { origin.stop() }
         let port = try #require(URL(string: origin.origin)?.port)
-        let connector = GitHubSpaceConnector.loopbackFixture(port: UInt16(port))
+        let connector = GitHubSpaceConnector.loopbackFixture(port: UInt16(port), keychainEnabled: true)
         let space = UUID()
         for value in ["../repo", "owner/..", "owner/repo?next=other", "owner/repo/nested", "owner/%2e%2e"] {
             #expect(throws: GitHubConnectorError.self) { try GitHubRepository(value) }
@@ -114,5 +115,23 @@ import Testing
         #expect(origin.requests.count == 1)
         #expect(destination.requests.isEmpty)
         #expect(try await connector.status(in: space) == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func githubConnectorOffPathFailsClosedWithoutTouchingKeychainOrNetwork() async throws {
+        let fixture = try await ReaderOriginFixture.start { _ in
+            .init(status: "590 Broken", headers: [], body: "must not be contacted")
+        }
+        defer { fixture.stop() }
+        let port = try #require(URL(string: fixture.origin)?.port)
+        let connector = GitHubSpaceConnector.loopbackFixture(port: UInt16(port), keychainEnabled: false)
+        let space = UUID()
+        await #expect(throws: GitHubConnectorError.keychainDisabled) {
+            try await connector.status(in: space)
+        }
+        await #expect(throws: GitHubConnectorError.keychainDisabled) {
+            try await connector.begin(in: space, clientID: "Iv1.fixtureclient99", repository: GitHubRepository("owner/repo"))
+        }
+        #expect(fixture.requests.isEmpty)
     }
 }

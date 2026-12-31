@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 enum GitHubConnectorError: LocalizedError {
-    case setup, disabled, notConnected, expired, authorization, refused, unavailable, keychain
+    case setup, disabled, notConnected, expired, authorization, refused, unavailable, keychain, keychainDisabled
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +14,7 @@ enum GitHubConnectorError: LocalizedError {
         case .refused: "GitHub refused access, or the selected repository or issue changed."
         case .unavailable: "GitHub is unavailable. Check the connection before trying again."
         case .keychain: "This Space’s GitHub credential could not be accessed in Keychain."
+        case .keychainDisabled: "Keychain access is off in Settings → API Credentials (Keychain). Enable it to use GitHub."
         }
     }
 }
@@ -56,6 +57,12 @@ private struct GitHubSpaceGrant: Codable {
 private struct GitHubSpaceKeychain: Sendable {
     static let service = "com.apexagent.connectors.github.workspace.v1"
 
+    let enabled: Bool
+
+    init(enabled: Bool) {
+        self.enabled = enabled
+    }
+
     func query(_ spaceID: UUID) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
@@ -66,6 +73,7 @@ private struct GitHubSpaceKeychain: Sendable {
     }
 
     func load(_ spaceID: UUID) throws -> GitHubSpaceGrant? {
+        guard enabled else { throw GitHubConnectorError.keychainDisabled }
         var q = query(spaceID)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -80,6 +88,7 @@ private struct GitHubSpaceKeychain: Sendable {
     }
 
     func save(_ grant: GitHubSpaceGrant, for spaceID: UUID) throws {
+        guard enabled else { throw GitHubConnectorError.keychainDisabled }
         let data = try JSONEncoder().encode(grant)
         let q = query(spaceID)
         var status = SecItemUpdate(q as CFDictionary, [kSecValueData as String: data] as CFDictionary)
@@ -93,6 +102,7 @@ private struct GitHubSpaceKeychain: Sendable {
     }
 
     func remove(_ spaceID: UUID) throws {
+        guard enabled else { throw GitHubConnectorError.keychainDisabled }
         let status = SecItemDelete(query(spaceID) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw GitHubConnectorError.keychain }
     }
@@ -168,14 +178,19 @@ actor GitHubSpaceConnector {
 
     private struct CommentReply: Decodable { let id: Int64 }
 
-    private let vault = GitHubSpaceKeychain()
+    private let vault: GitHubSpaceKeychain
+    private let keychainEnabled: Bool
     private let session: URLSession
     private let loginBase: URL
     private let apiBase: URL
     private var attempts: [UUID: UUID] = [:]
     private var pending: [UUID: Pending] = [:]
 
-    private init(login: URL = URL(string: "https://github.com")!, api: URL = URL(string: "https://api.github.com")!) {
+    private init(login: URL = URL(string: "https://github.com")!,
+                 api: URL = URL(string: "https://api.github.com")!,
+                 keychainEnabled: Bool = KeychainOptIn.isEnabled) {
+        self.keychainEnabled = keychainEnabled
+        self.vault = GitHubSpaceKeychain(enabled: keychainEnabled)
         loginBase = login
         apiBase = api
         let config = URLSessionConfiguration.ephemeral
@@ -191,9 +206,10 @@ actor GitHubSpaceConnector {
 
     #if DEBUG
     /// A real port-zero loopback HTTP server can exercise the production wire flow with synthetic authorization.
-    static func loopbackFixture(port: UInt16) -> GitHubSpaceConnector {
+    static func loopbackFixture(port: UInt16, keychainEnabled: Bool? = nil) -> GitHubSpaceConnector {
         let origin = URL(string: "http://127.0.0.1:\(port)")!
-        return GitHubSpaceConnector(login: origin, api: origin)
+        return GitHubSpaceConnector(login: origin, api: origin,
+                                    keychainEnabled: keychainEnabled ?? KeychainOptIn.isEnabled)
     }
     #endif
 
@@ -216,6 +232,7 @@ actor GitHubSpaceConnector {
     }
 
     func begin(in space: UUID, clientID: String, repository: GitHubRepository) async throws -> DeviceCode {
+        guard keychainEnabled else { throw GitHubConnectorError.keychainDisabled }
         // GitHub App IDs include undotted IDs and dotted forms such as Iv1.<id>.
         guard (8...100).contains(clientID.utf8.count),
               clientID.wholeMatch(of: #/[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?/#) != nil else {

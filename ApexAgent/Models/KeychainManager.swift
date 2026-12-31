@@ -19,6 +19,35 @@ private final class FallbackStorage: Sendable {
     }
 }
 
+/// Explicit, user-side opt-in for macOS Keychain access.
+///
+/// The default is off. When off, KeychainManager and the GitHub Space connector
+/// fail closed without reading or writing the login Keychain and without any
+/// system authentication prompt. Turning the setting off never deletes items.
+struct KeychainOptIn {
+    static let defaultsKey = "apex.security.keychainOptIn"
+
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: defaultsKey)
+    }
+
+    static var isEnabled: Bool { isEnabled() }
+
+    static func setEnabled(_ enabled: Bool, in defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: defaultsKey)
+    }
+
+    static var effectiveIsEnabled: Bool { isEnabled }
+}
+
+/// Injectable Keychain backend. Production uses Security; tests inject a fake
+/// so the opt-in boundary can be proven without touching the login keychain.
+protocol KeychainBackend: Sendable {
+    func save(key: String, value: String) -> Bool
+    func get(key: String) -> String?
+    func delete(key: String) -> Bool
+}
+
 struct KeychainManager {
     static let serviceName = "com.apexagent.ApexAgent"
 
@@ -32,6 +61,13 @@ struct KeychainManager {
     static var activeServiceName: String {
         guard isTestProcess else { return serviceName }
         return "\(serviceName).test.\(ProcessInfo.processInfo.processIdentifier)"
+    }
+
+    /// Real Keychain access requires the user opt-in. Test mode uses an
+    /// in-memory double that never touches the login Keychain. Tests can pass an
+    /// explicit backend/opt-in to exercise the same gate without globals.
+    static func keychainAccessAllowed(optIn: Bool?) -> Bool {
+        optIn ?? (isTestProcess || KeychainOptIn.effectiveIsEnabled)
     }
 
     /// One-time migration of legacy plaintext "secure.*" UserDefaults values
@@ -116,7 +152,13 @@ struct KeychainManager {
     }
     
     @discardableResult
-    static func save(key: String, value: String) -> Bool {
+    static func save(key: String, value: String,
+                    backend: KeychainBackend? = nil,
+                    optIn: Bool? = nil) -> Bool {
+        guard keychainAccessAllowed(optIn: optIn) else { return false }
+        if let backend {
+            return value.isEmpty ? backend.delete(key: key) : backend.save(key: key, value: value)
+        }
         if isTestProcess {
             if value.isEmpty {
                 FallbackStorage.shared.remove(key)
@@ -138,7 +180,11 @@ struct KeychainManager {
         return success
     }
 
-    static func get(key: String) -> String? {
+    static func get(key: String,
+                    backend: KeychainBackend? = nil,
+                    optIn: Bool? = nil) -> String? {
+        guard keychainAccessAllowed(optIn: optIn) else { return nil }
+        if let backend { return backend.get(key: key) }
         if isTestProcess {
             return FallbackStorage.shared.get(key)
         }
@@ -187,7 +233,11 @@ struct KeychainManager {
     }
 
     @discardableResult
-    static func delete(key: String) -> Bool {
+    static func delete(key: String,
+                       backend: KeychainBackend? = nil,
+                       optIn: Bool? = nil) -> Bool {
+        guard keychainAccessAllowed(optIn: optIn) else { return false }
+        if let backend { return backend.delete(key: key) }
         if isTestProcess {
             FallbackStorage.shared.remove(key)
             return true

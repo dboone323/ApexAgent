@@ -149,7 +149,14 @@ struct GitHubSpaceConnectorView: View {
     }
 
     private func refresh() async {
-        do { status = try await GitHubSpaceConnector.shared.status(in: spaceID) }
-        catch { status = nil; message = GitHubConnectorError.keychain.localizedDescription }
+        do {
+            status = try await GitHubSpaceConnector.shared.status(in: spaceID)
+        } catch let error as GitHubConnectorError {
+            status = nil
+            message = error.localizedDescription
+        } catch {
+            status = nil
+            message = GitHubConnectorError.unavailable.localizedDescription
+        }
     }
 }
