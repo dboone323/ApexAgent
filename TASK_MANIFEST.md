@@ -17,7 +17,7 @@
 | **Total** | **103 files** | **Mixed** | **669 `@Test`** | **23 `XCTestCase`** | **6 module targets covered** | 🟢 **VERIFIED** |
 
 - **Code Coverage Targets** (`ApexAgent-UnitTests.xctestplan`): `ApexAgentCore`, `SharedKit`, `MCPKit`, `SharedModels`, `SharedLogging`, `ApexAgentIntents`.
-- **Zero Skipped Tests**: `Makefile` runs `xcrun swift test --parallel --enable-code-coverage` with no `--skip` flags (`testBrowserAutomation` and `testRealToolsGrepAndGitMCP` both pass standalone and in parallel).
+- **No Unexplained Skips**: the canonical gate is `make lint` then `make test-deep`. `test-deep.sh` runs a `skips` phase that enumerates every skipped / expected-failing test from the xcresult and requires each one in `Tools/scripts/known-skips.json` with its reason, source file:line, and an accepted-by-design / real-gap classification; the phase fails on an unregistered skip, a stale entry (test gone, renamed, or moved), a `TODO` reason, or a count mismatch against the xcresult summary. A log that says "99% passing" must therefore say which tests did not run and why. The plan intentionally contains env-gated live lanes and on-device benchmarks that do not run by default; the gate reports them instead of claiming "zero skips".
 
 ---
 

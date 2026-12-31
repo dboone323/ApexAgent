@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "note": "Every skipped / expected-failing test in the canonical ApexAgent-UnitTests plan, with the reason and source location. Tools/scripts/skip-report.py fails the gate when an observed skip/expected failure is not listed here, when an entry's test no longer appears, or when the count disagrees with the xcresult summary. Add-only: do not add a skip to reach green; if a test starts skipping for a real reason, that is a finding.",
+  "entries": [
+    {
+      "id": "ApexAgentTests/LiveBotCommunicationTests/specialist bot answers a direct hand-off through the live model",
+      "kinds": [
+        "skip"
+      ],
+      "file": "ApexAgentTests/LiveBotCommunicationTests.swift",
+      "line": 39,
+      "name": "specialist bot answers a direct hand-off through the live model",
+      "reason": "Requires a dedicated live lane (APEX_LIVE_BOTS=1) with on-device Apple Intelligence assets",
+      "classification": "accepted-by-design",
+      "note": "Live bot lane. Runs only with APEX_LIVE_BOTS=1 plus on-device Apple Intelligence assets; the default gate does not set it. Exercises the real BotManager/engine path, so it is not a mock stand-in for the default suite."
+    },
+    {
+      "id": "ApexAgentTests/LiveBotCommunicationTests/peer-gated chief hand-off unblocks after approval and gets a reply",
+      "kinds": [
+        "skip"
+      ],
+      "file": "ApexAgentTests/LiveBotCommunicationTests.swift",
+      "line": 62,
+      "name": "peer-gated chief hand-off unblocks after approval and gets a reply",
+      "reason": "Requires a dedicated live lane (APEX_LIVE_BOTS=1) with on-device Apple Intelligence assets",
+      "classification": "accepted-by-design",
+      "note": "Live bot lane, same gate as the other LiveBotCommunicationTests cases. Runs only with APEX_LIVE_BOTS=1 plus on-device Apple Intelligence assets."
+    },
+    {
+      "id": "ApexAgentTests/LiveBotCommunicationTests/bot check: specialist agents verify readiness and report status through the live model",
+      "kinds": [
+        "skip"
+      ],
+      "file": "ApexAgentTests/LiveBotCommunicationTests.swift",
+      "line": 100,
+      "name": "bot check: specialist agents verify readiness and report status through the live model",
+      "reason": "Requires a dedicated live lane (APEX_LIVE_BOTS=1) with on-device Apple Intelligence assets",
+      "classification": "accepted-by-design",
+      "note": "Live bot lane, same gate as the other LiveBotCommunicationTests cases. Runs only with APEX_LIVE_BOTS=1 plus on-device Apple Intelligence assets."
+    },
+    {
+      "id": "ApexAgentTests/LiveBotCommunicationTests/two live Space agent turns resolve explicit curated facts without crossing Spaces",
+      "kinds": [
+        "skip"
+      ],
+      "file": "ApexAgentTests/LiveBotCommunicationTests.swift",
+      "line": 135,
+      "name": "two live Space agent turns resolve explicit curated facts without crossing Spaces",
+      "reason": "Requires the isolated live Space lookup lane (APEX_LIVE_CURATED_KNOWLEDGE=1)",
+      "classification": "accepted-by-design",
+      "note": "Live curated-knowledge lane. Runs only with APEX_LIVE_CURATED_KNOWLEDGE=1 plus on-device Apple Intelligence assets; it is a separate lane variable from APEX_LIVE_BOTS, so it skips independently of the other live cases."
+    },
+    {
+      "id": "ApexAgentTests/Model Output Evaluation Gate/Native behavior gate: actual default prompt and shipped index-notes skill",
+      "kinds": [
+        "skip"
+      ],
+      "file": "ApexAgentTests/ModelEvaluationsTests.swift",
+      "line": 371,
+      "name": "Native behavior gate: actual default prompt and shipped index-notes skill",
+      "reason": "Requires explicit APEX_BEHAVIOR_GATE=1 and installed Apple on-device model assets",
+      "classification": "accepted-by-design",
+      "note": "Opt-in behavior gate, not a default-suite test. Runs only with APEX_BEHAVIOR_GATE=1 plus installed Apple on-device model assets; a separate lane variable from the live bot checks."
+    },
+    {
+      "id": "ApexAgentTests/SeatbeltRoutingLiveTests/seatbelt routing live smoke",
+      "kinds": [
+        "skip"
+      ],
+      "file": "ApexAgentTests/SeatbeltRoutingLiveTests.swift",
+      "line": 8,
+      "name": "seatbelt routing live smoke",
+      "reason": "Requires a native runner permitted to apply a child Seatbelt profile and compile a scratch Swift package (APEX_LIVE_SEATBELT=1)",
+      "classification": "accepted-by-design",
+      "note": "Live Seatbelt lane. Runs only with APEX_LIVE_SEATBELT=1 on a native runner that can apply a child profile and compile a scratch package."
+    },
+    {
+      "id": "ApexAgentIntelligenceTests/Foundation Models Benchmarks/Single-prompt generation latency (on-device)",
+      "kinds": [
+        "skip",
+        "expected-failure"
+      ],
+      "file": "ApexAgentIntelligenceTests/BenchmarkTests.swift",
+      "line": 88,
+      "name": "Single-prompt generation latency (on-device / PCC)",
+      "reason": "Requires downloaded and available Apple Intelligence on-device model assets",
+      "classification": "accepted-by-design",
+      "note": "Benchmark, not a behaviour test. Skipped when the on-device model assets are not installed; on an install where the session cannot answer, the transcript exceeds the model's context size and it reports as an expected failure. Either way the assertion is not part of the default gate signal."
+    },
+    {
+      "id": "ApexAgentIntelligenceTests/Foundation Models Benchmarks/Multi-turn conversation latency (on-device)",
+      "kinds": [
+        "skip",
+        "expected-failure"
+      ],
+      "file": "ApexAgentIntelligenceTests/BenchmarkTests.swift",
+      "line": 107,
+      "name": "Multi-turn conversation latency (on-device / PCC)",
+      "reason": "Requires downloaded and available Apple Intelligence on-device model assets",
+      "classification": "accepted-by-design",
+      "note": "Benchmark, not a behaviour test. Same on-device model asset precondition as the single-prompt benchmark; skipped when assets are absent, expected failure when the session cannot answer."
+    }
+  ]
+}
