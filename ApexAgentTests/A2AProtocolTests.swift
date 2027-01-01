@@ -530,8 +530,9 @@ final class SignedA2AAgentCardTests: XCTestCase {
         let wrongKeyResult = await A2APeerDiscovery.shared.fetchSignedAgentCard(from: peer, trustedKey: wrongKey)
         XCTAssertEqual(wrongKeyResult.map(\.name), .failure(.invalidSignature))
 
-        // Fail closed when signing key is removed (simulates Keychain opt-in off / no key)
+        // Fail closed when signing key is removed and Keychain opt-in is off
         server.signingKeyProvider = { nil }
+        server.keychainOptIn = false
         let rawResp = await server.processHttpBuffer(Data("GET \(SignedA2AAgentCard.wellKnownPath) HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8))
         let responseText = String(decoding: rawResp?.1 ?? Data(), as: UTF8.self)
         XCTAssertTrue(responseText.hasPrefix("HTTP/1.1 503 Service Unavailable"))
