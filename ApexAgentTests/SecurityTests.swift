@@ -401,6 +401,69 @@ struct SecurityTests {
         }
     }
 
+    @Test @MainActor func testSandboxBookmarkStoreStaysBoundedAfterRepeatedWrites() throws {
+        let suiteName = "apex.sandboxBookmarks.test.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("Could not create isolated UserDefaults suite \(suiteName)")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let auditor = SecurityAuditor(defaults: defaults)
+        let key = "apex.sandboxBookmarks"
+        let orderKey = "apex.sandboxBookmarks.order"
+
+        // Reproduce the #366 legacy key: 6,134 entries. Payloads are 512 bytes so
+        // the seed (~3.1 MiB) stays under the 4 MiB CFPrefs write threshold and
+        // does not emit the warning this fix is meant to eliminate, while an
+        // unbounded store still ends up at ~3.9 MiB and trips the 1 MiB limit.
+        var legacy = [String: Data]()
+        for index in 0..<6134 {
+            legacy["legacy-\(index)"] = Data(count: 512)
+        }
+        defaults.set(legacy, forKey: key)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("sandbox-bound-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let writes = 1500
+        func serializedSize(_ dictionary: [String: Data]) -> Int {
+            guard let data = try? PropertyListSerialization.data(fromPropertyList: dictionary, format: .binary, options: 0) else {
+                return Int.max
+            }
+            return data.count
+        }
+        var exceededBound = false
+        var writesDone = 0
+        for index in 0..<writes {
+            let directory = root.appendingPathComponent(String(repeating: "w", count: 64) + "-\(index)")
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            auditor.saveSandboxBookmark(for: directory)
+            writesDone = index + 1
+            if index % 25 == 24 {
+                let current = defaults.dictionary(forKey: key) as? [String: Data] ?? [:]
+                if serializedSize(current) >= 1_048_576 {
+                    // Unbounded growth: stop early so the failure is the size
+                    // assertion, not the 60 s test limit.
+                    exceededBound = true
+                    break
+                }
+            }
+        }
+
+        let stored = defaults.dictionary(forKey: key) as? [String: Data] ?? [:]
+        let storedSize = serializedSize(stored)
+        #expect(!exceededBound,
+                "sandbox bookmark store passed 1 MiB after \(writesDone) writes (unbounded)")
+        #expect(stored.count <= SecurityAuditor.sandboxBookmarkLimit,
+                "sandbox bookmark store must be capped at \(SecurityAuditor.sandboxBookmarkLimit), got \(stored.count)")
+        #expect(storedSize < 1_048_576,
+                "sandbox bookmark store must stay under 1 MiB, got \(storedSize) bytes")
+        #expect(defaults.stringArray(forKey: orderKey)?.count == stored.count,
+                "bookmark order index must match the stored dictionary")
+    }
+
     @Test @MainActor func testProjectAuditorMarkdownFormatting() {
         let auditor = ProjectAuditor.shared
         let sampleReport = ProjectAuditReport(

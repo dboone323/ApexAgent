@@ -10,7 +10,21 @@ import AppKit
 final class SecurityAuditor {
     static let shared = SecurityAuditor()
 
-    init() {}
+    private static let sandboxBookmarksKey = "apex.sandboxBookmarks"
+    private static let sandboxBookmarksOrderKey = "apex.sandboxBookmarks.order"
+
+    /// Hard ceiling on remembered security-scoped bookmarks. The store is a
+    /// cache, so the oldest entries can be dropped when a new workspace is
+    /// audited; the workspace is re-saved on the next path check. Without this
+    /// ceiling the key grows without bound (issue #366: 6,134 entries / ~5.65 MB
+    /// and 543 CFPrefs >= 4 MiB warnings).
+    static let sandboxBookmarkLimit = 256
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
 
     func isFolderAccessRestricted(permissions: AppPermissions?) -> Bool {
         guard let permissions = permissions else {
@@ -26,13 +40,38 @@ final class SecurityAuditor {
         guard let bookmarkData = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) else {
             return
         }
-        var bookmarks = UserDefaults.standard.dictionary(forKey: "apex.sandboxBookmarks") as? [String: Data] ?? [:]
-        bookmarks[url.standardized.path] = bookmarkData
-        UserDefaults.standard.set(bookmarks, forKey: "apex.sandboxBookmarks")
+        let path = url.standardized.path
+        var bookmarks = defaults.dictionary(forKey: Self.sandboxBookmarksKey) as? [String: Data] ?? [:]
+        var order = defaults.stringArray(forKey: Self.sandboxBookmarksOrderKey) ?? []
+        // Rebuild the order index if it is missing or stale (e.g. a legacy key
+        // written before the index existed) so every bookmark has a slot.
+        var known = Set(order)
+        for bookmarkPath in bookmarks.keys where !known.contains(bookmarkPath) {
+            order.append(bookmarkPath)
+            known.insert(bookmarkPath)
+        }
+        order.removeAll { bookmarks[$0] == nil }
+        if bookmarks[path] == nil {
+            order.append(path)
+        }
+        bookmarks[path] = bookmarkData
+
+        // Head-drop: keep the most recent `sandboxBookmarkLimit` paths and
+        // evict the oldest bookmarks so the key cannot grow without bound.
+        if order.count > Self.sandboxBookmarkLimit {
+            let overflow = order.count - Self.sandboxBookmarkLimit
+            for evictedPath in order.prefix(overflow) {
+                bookmarks[evictedPath] = nil
+            }
+            order.removeFirst(overflow)
+        }
+
+        defaults.set(bookmarks, forKey: Self.sandboxBookmarksKey)
+        defaults.set(order, forKey: Self.sandboxBookmarksOrderKey)
     }
 
     func accessSandboxBookmark(for path: String) -> URL? {
-        guard let bookmarks = UserDefaults.standard.dictionary(forKey: "apex.sandboxBookmarks") as? [String: Data] else {
+        guard let bookmarks = self.defaults.dictionary(forKey: Self.sandboxBookmarksKey) as? [String: Data] else {
             return nil
         }
         var currentPath = URL(fileURLWithPath: path).standardized.path
