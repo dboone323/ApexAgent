@@ -1,0 +1,176 @@
+=== diff: scripts/incremental_audit.py (before -> after) ===
+--- runs/329-wiring/incremental_audit.py.before	2027-01-01 08:00:43
++++ scripts/incremental_audit.py	2027-01-01 08:01:09
+@@ -36,6 +36,15 @@
+     return hashlib.sha256(value.encode()).hexdigest()
+ 
+ 
++def scanner_result(exit_code: int) -> str:
++    """Map the adapter contract: 0 clean, 2 incomplete, any other nonzero failure."""
++    if exit_code == 0:
++        return "passed"
++    if exit_code == 2:
++        return "incomplete; scanner reported incomplete (timeout/unreadable/unrecognized report)"
++    return "failed"
++
++
+ def redact_and_bound(value: str) -> tuple[str, bool]:
+     lines = [SECRET.sub(r"\1[REDACTED]", line) for line in value.splitlines()]
+     truncated = len(lines) > MAX_LINES
+@@ -60,7 +69,7 @@
+     parser.add_argument("--repo", required=True, type=Path)
+     parser.add_argument("--name", required=True, help="Stable checkpoint name")
+     parser.add_argument("--checkpoint-dir", type=Path, default=Path.home() / "AI-Workspace/reports/audit-checkpoints")
+-    parser.add_argument("--scanner", help="Optional shell command; use {files} for shell-quoted changed paths")
++    parser.add_argument("--scanner", help="Optional shell command; use {files} for shell-quoted changed paths. Adapter exit 0 = clean, 2 = incomplete, other nonzero = failed")
+     parser.add_argument("--scanner-version", default="unspecified")
+     parser.add_argument("--config", type=Path, action="append", default=[])
+     parser.add_argument("--seed", action="store_true", help="Record an explicitly unverified baseline (never a verified checkpoint)")
+@@ -106,9 +115,15 @@
+             result = subprocess.run(command, shell=True, cwd=repo, text=True, capture_output=True, check=False)
+             after = git(repo, "status", "--porcelain=v1")
+             unchanged = before == after == "" and git(repo, "rev-parse", "HEAD").strip() == head
+-            report["scanner"] = {"exit_code": result.returncode, "output": "[suppressed to prevent credential disclosure]", "file_scoped": True}
++            report["scanner"] = {"exit_code": result.returncode, "incomplete": result.returncode == 2,
++                                 "output": "[suppressed to prevent credential disclosure]", "file_scoped": True}
+             report["coverage"]["baseline_tracked_file_count"] = len(tracked)
+-            report["result"] = "baseline passed" if result.returncode == 0 and unchanged and tracked else "incomplete; baseline failed, empty, or checkout changed"
++            if result.returncode == 0 and unchanged and tracked:
++                report["result"] = "baseline passed"
++            elif result.returncode == 2:
++                report["result"] = "incomplete; baseline incomplete (timeout/unreadable/unrecognized report)"
++            else:
++                report["result"] = "incomplete; baseline failed, empty, or checkout changed"
+     elif args.seed:
+         report["result"] = "incomplete; seed cannot establish verified coverage"
+     elif not previous:
+@@ -124,9 +139,10 @@
+         command = args.scanner.replace("{files}", file_args)
+         result = subprocess.run(command, shell=True, cwd=repo, text=True, capture_output=True, check=False)
+         report["scanner"] = {"command": args.scanner, "exit_code": result.returncode,
++                             "incomplete": result.returncode == 2,
+                              "output": "[suppressed to prevent credential disclosure]", "output_truncated": True,
+                              "file_scoped": "{files}" in args.scanner}
+-        report["result"] = "passed" if result.returncode == 0 else "failed"
++        report["result"] = scanner_result(result.returncode)
+     # This wrapper cannot prove scanner coverage or verify a working-tree snapshot.
+     # Never advance on a dirty tree, a failure, or an invalidated baseline.
+     if report["result"] in ("passed", "baseline passed") and not working:
+
+=== new file: scripts/329-gitleaks-adapter.sh ===
+--- /dev/null	2027-01-01 08:20:47
++++ scripts/329-gitleaks-adapter.sh	2027-01-01 08:18:40
+@@ -0,0 +1,101 @@
++#!/bin/sh
++# 329-gitleaks-adapter.sh — file-scoped gitleaks adapter for incremental_audit.py.
++#
++# Contract consumed by incremental_audit.py --scanner:
++#   0   clean: every target scanned, valid JSON report, zero findings
++#   27  leaks: at least one target produced a valid report with findings
++#   2   incomplete: timeout, unreadable/non-regular target, launcher failure,
++#       empty/unreadable report, or a report that is not a JSON array of
++#       objects with a non-empty RuleID
++#
++# Exit 2 is never treated as clean by the runner. gitleaks runs with
++# --redact=100 and its stdout/stderr are discarded, so secret values are not
++# emitted by the adapter.
++
++set -u
++
++scanner=${1-}
++config=${2-}
++shift 2 2>/dev/null || exit 2
++[ -n "$scanner" ] && [ -n "$config" ] || exit 2
++[ "$#" -gt 0 ] || exit 2
++
++budget=${GITLEAKS_ADAPTER_TIMEOUT:-30}
++case "$budget" in
++  ''|*[!0-9]*|0) exit 2 ;;
++esac
++
++tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/gitleaks-adapter.XXXXXX") || exit 2
++trap 'rm -rf "$tmpdir"' EXIT HUP INT TERM
++
++validate_report() {
++  python3 - "$1" <<'PY'
++import json
++import sys
++
++try:
++    with open(sys.argv[1], encoding="utf-8") as fh:
++        data = json.load(fh)
++except Exception:
++    sys.exit(2)
++
++if not isinstance(data, list):
++    sys.exit(2)
++
++for item in data:
++    if not isinstance(item, dict):
++        sys.exit(2)
++    rule_id = item.get("RuleID")
++    if not isinstance(rule_id, str) or not rule_id:
++        sys.exit(2)
++
++sys.exit(27 if data else 0)
++PY
++}
++
++for target in "$@"; do
++  case "$target" in
++    /*|../*|*/../*|..) exit 2 ;;
++  esac
++  [ -f "./$target" ] && [ ! -L "./$target" ] || exit 2
++
++  report="$tmpdir/report.json"
++  : > "$report" || exit 2
++
++  # Per-file scanning keeps the adapter file-scoped; gitleaks does not define
++  # unambiguous multi-positional path behavior for `dir`.
++  "$scanner" dir --config "$config" --redact=100 --timeout "$budget" \
++    --exit-code 27 --no-banner --no-color -f json -r "$report" "./$target" \
++    >/dev/null 2>&1 &
++  pid=$!
++
++  # Hard watchdog: a hanging scanner is incomplete, never a false clean.
++  # fds are detached so a watchdog left behind cannot hold a caller's pipe open.
++  ( sleep "$budget"; kill -9 "$pid" 2>/dev/null ) >/dev/null 2>&1 &
++  watchdog=$!
++
++  wait "$pid"
++  rc=$?
++  kill "$watchdog" 2>/dev/null
++  wait "$watchdog" 2>/dev/null
++
++  # gitleaks: 0 = clean, 27 = leaks. Anything else is a launcher/internal failure.
++  if [ "$rc" -ne 0 ] && [ "$rc" -ne 27 ]; then
++    exit 2
++  fi
++
++  validate_report "$report"
++  shape=$?
++  if [ "$shape" -eq 2 ]; then
++    exit 2
++  fi
++  if [ "$shape" -eq 27 ]; then
++    exit 27
++  fi
++  if [ "$rc" -eq 27 ]; then
++    # gitleaks reported leaks but the JSON report was empty: inconsistent, not clean.
++    exit 2
++  fi
++done
++
++exit 0
+\ No newline at end of file
+
+=== new file: scripts/329-gitleaks.toml ===
+--- /dev/null	2027-01-01 08:20:47
++++ scripts/329-gitleaks.toml	2027-01-01 08:00:59
+@@ -0,0 +1,5 @@
++# Gitleaks configuration used by the #329 incremental-audit wiring.
++# Extends the gitleaks defaults; the live proof plants a synthetic github-pat
++# token that the default github-pat rule detects. No real credentials are used.
++[extend]
++useDefault = true
+\ No newline at end of file
