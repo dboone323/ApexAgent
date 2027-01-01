@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import AppKit
@@ -26,6 +27,135 @@ public struct A2AAgentCard: Codable, Sendable {
         public let tags: [String]
         public let inputModes: [String]
         public let outputModes: [String]
+    }
+}
+
+// MARK: - Signed LAN A2A Agent Card (Ed25519, domain-separated from CLI offline card)
+public enum SignedA2AAgentCard {
+    public enum Failure: Error, Equatable, Sendable {
+        case keychainOptInDisabled
+        case signingKeyUnavailable
+        case malformedEnvelope
+        case invalidSignature
+        case malformedPayload
+    }
+
+    public struct Envelope: Codable, Sendable, Equatable {
+        public let formatVersion: Int
+        public let algorithm: String
+        public let keyId: String
+        public let payload: Data
+        public let signature: Data
+
+        public init(
+            formatVersion: Int,
+            algorithm: String,
+            keyId: String,
+            payload: Data,
+            signature: Data
+        ) {
+            self.formatVersion = formatVersion
+            self.algorithm = algorithm
+            self.keyId = keyId
+            self.payload = payload
+            self.signature = signature
+        }
+    }
+
+    public static let formatVersion = 1
+    public static let algorithm = "Ed25519"
+    public static let wellKnownPath = "/.well-known/agent-card.signed.json"
+    private static let domain = Data("ApexAgent.LANAgentCard.v1|".utf8)
+    private static let sizeLimit = 16_384
+
+    public static func keyId(for publicKey: Curve25519.Signing.PublicKey) -> String {
+        let digest = SHA256.hash(data: publicKey.rawRepresentation)
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func sign(_ card: A2AAgentCard, using privateKey: Curve25519.Signing.PrivateKey) throws -> Data {
+        let payloadEncoder = JSONEncoder()
+        payloadEncoder.outputFormatting = [.sortedKeys]
+        let payload = try payloadEncoder.encode(card)
+        let signature = try privateKey.signature(for: domain + payload)
+        let envelope = Envelope(
+            formatVersion: formatVersion,
+            algorithm: algorithm,
+            keyId: keyId(for: privateKey.publicKey),
+            payload: payload,
+            signature: signature
+        )
+        let envelopeEncoder = JSONEncoder()
+        envelopeEncoder.outputFormatting = [.sortedKeys]
+        return try envelopeEncoder.encode(envelope)
+    }
+
+    /// Verifies a signed LAN A2A Agent Card envelope against an independently
+    /// trusted Ed25519 public key. The envelope never grants trust by itself.
+    public static func verify(_ wire: Data, trustedKey: Curve25519.Signing.PublicKey) throws -> A2AAgentCard {
+        guard !wire.isEmpty, wire.count <= sizeLimit else {
+            throw Failure.malformedEnvelope
+        }
+        let envelope: Envelope
+        do {
+            envelope = try JSONDecoder().decode(Envelope.self, from: wire)
+        } catch {
+            throw Failure.malformedEnvelope
+        }
+        guard envelope.formatVersion == formatVersion,
+              envelope.algorithm == algorithm,
+              envelope.signature.count == 64 else {
+            throw Failure.malformedEnvelope
+        }
+        guard envelope.keyId == keyId(for: trustedKey),
+              trustedKey.isValidSignature(envelope.signature, for: domain + envelope.payload) else {
+            throw Failure.invalidSignature
+        }
+        do {
+            return try JSONDecoder().decode(A2AAgentCard.self, from: envelope.payload)
+        } catch {
+            throw Failure.malformedPayload
+        }
+    }
+}
+
+/// Keychain-opt-in-aware storage for the LAN A2A Ed25519 signing key.
+/// Always fails closed when Keychain opt-in is disabled; never falls back to
+/// UserDefaults or plaintext files on disk.
+public enum A2ASigningKeyStore {
+    public static let keychainAccount = "a2aAgentCardSigningKey"
+
+    static func loadExistingKey(
+        backend: KeychainBackend? = nil,
+        optIn: Bool? = nil
+    ) -> Curve25519.Signing.PrivateKey? {
+        guard KeychainManager.keychainAccessAllowed(optIn: optIn) else {
+            return nil
+        }
+        guard let encoded = KeychainManager.get(key: keychainAccount, backend: backend, optIn: optIn),
+              let raw = Data(base64Encoded: encoded),
+              raw.count == 32 else {
+            return nil
+        }
+        return try? Curve25519.Signing.PrivateKey(rawRepresentation: raw)
+    }
+
+    static func loadOrCreateKey(
+        backend: KeychainBackend? = nil,
+        optIn: Bool? = nil
+    ) -> Result<Curve25519.Signing.PrivateKey, SignedA2AAgentCard.Failure> {
+        guard KeychainManager.keychainAccessAllowed(optIn: optIn) else {
+            return .failure(.keychainOptInDisabled)
+        }
+        if let existing = loadExistingKey(backend: backend, optIn: optIn) {
+            return .success(existing)
+        }
+        let generated = Curve25519.Signing.PrivateKey()
+        let encoded = generated.rawRepresentation.base64EncodedString()
+        guard KeychainManager.save(key: keychainAccount, value: encoded, backend: backend, optIn: optIn) else {
+            return .failure(.signingKeyUnavailable)
+        }
+        return .success(generated)
     }
 }
 
@@ -87,6 +217,11 @@ public final class A2AServer {
     private var listener: NWListener?
     weak var orchestrator: AgentOrchestrator?
     weak var botManager: BotManager?
+    /// Optional explicit signing key provider (used by callers/tests that manage
+    /// an Ed25519 key outside Keychain). When nil, falls back to
+    /// `A2ASigningKeyStore.loadExistingKey()`, which fails closed when Keychain
+    /// opt-in is disabled.
+    public var signingKeyProvider: (@Sendable () -> Curve25519.Signing.PrivateKey?)?
     
     public private(set) var isRunning: Bool = false
     
@@ -183,7 +318,7 @@ public final class A2AServer {
                 
                 Task {
                     if let (_, responseData) = await self.processHttpBuffer(currentBuffer) {
-                        connection.send(content: responseData, completion: .contentProcessed({ _ in
+                        connection.send(content: responseData, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed({ _ in
                             connection.cancel()
                         }))
                     } else if !isComplete {
@@ -263,25 +398,37 @@ public final class A2AServer {
         }
         
         let bodyData = buffer.subdata(in: bodyStartIndex..<bodyStartIndex + contentLength)
-        let response = await self.handleRequest(method: method, path: path, body: bodyData)
-        
-        let responseString = """
-        HTTP/1.1 200 OK\r
-        Content-Length: \(response.count)\r
-        Content-Type: application/json\r
-        Connection: close\r
-        \r
-        
-        """
-        
+        let httpResponse = await self.handleHttpRequest(method: method, path: path, body: bodyData)
+
+        var headerLines = [
+            "HTTP/1.1 \(httpResponse.status)",
+            "Content-Length: \(httpResponse.body.count)",
+            "Content-Type: application/json"
+        ]
+        for (name, value) in httpResponse.headers {
+            headerLines.append("\(name): \(value)")
+        }
+        headerLines.append("Connection: close")
+        let responseString = headerLines.joined(separator: "\r\n") + "\r\n\r\n"
+
         var fullResponse = Data(responseString.utf8)
-        fullResponse.append(response)
-        
+        fullResponse.append(httpResponse.body)
+
         return (buffer, fullResponse)
     }
 
+    private struct HttpResponse: Sendable {
+        let status: String
+        let headers: [(String, String)]
+        let body: Data
+
+        static func ok(_ body: Data, headers: [(String, String)] = []) -> HttpResponse {
+            HttpResponse(status: "200 OK", headers: headers, body: body)
+        }
+    }
+
     // Handle incoming A2A requests
-    private func handleRequest(method: String, path: String, body: Data) async -> Data {
+    private func handleHttpRequest(method: String, path: String, body: Data) async -> HttpResponse {
         if method == "GET" && (path == "/health" || path == "/api/status") {
             let botCount = botManager?.allBots.count ?? 0
             let payload: [String: Any] = [
@@ -292,27 +439,44 @@ public final class A2AServer {
                 "activeBotsCount": botCount
             ]
             if let d = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
-                return d
+                return .ok(d)
             }
-            return Data("{\"status\":\"healthy\"}".utf8)
+            return .ok(Data("{\"status\":\"healthy\"}".utf8))
         }
 
         if method == "GET" && path == "/.well-known/agent.json" {
             let card = buildAgentCard()
             let encoder = JSONEncoder()
-            return (try? encoder.encode(card)) ?? Data()
+            return .ok((try? encoder.encode(card)) ?? Data())
         }
-        
+
+        if method == "GET" && path == SignedA2AAgentCard.wellKnownPath {
+            let signingKey = signingKeyProvider?() ?? A2ASigningKeyStore.loadExistingKey()
+            guard let key = signingKey else {
+                let errBody = Data("{\"error\":\"signing_key_unavailable\",\"reason\":\"Keychain opt-in is disabled or no A2A signing key is configured.\"}\n".utf8)
+                return HttpResponse(status: "503 Service Unavailable", headers: [], body: errBody)
+            }
+            let card = buildAgentCard()
+            guard let envelope = try? SignedA2AAgentCard.sign(card, using: key) else {
+                let errBody = Data("{\"error\":\"signing_failed\"}\n".utf8)
+                return HttpResponse(status: "500 Internal Server Error", headers: [], body: errBody)
+            }
+            return .ok(envelope, headers: [
+                ("X-Apex-Card-Algorithm", SignedA2AAgentCard.algorithm),
+                ("X-Apex-Card-Key-Id", SignedA2AAgentCard.keyId(for: key.publicKey))
+            ])
+        }
+
         if method == "POST" && path == "/a2a" {
             let decoder = JSONDecoder()
             if let req = try? decoder.decode(A2ARequest.self, from: body) {
                 let res = await processJsonRpc(req)
                 let encoder = JSONEncoder()
-                return (try? encoder.encode(res)) ?? Data()
+                return .ok((try? encoder.encode(res)) ?? Data())
             }
         }
-        
-        return Data()
+
+        return HttpResponse(status: "404 Not Found", headers: [], body: Data("{\"error\":\"not_found\"}\n".utf8))
     }
     
     private func processJsonRpc(_ req: A2ARequest) async -> A2AResponse {

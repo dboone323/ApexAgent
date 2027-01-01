@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import Observation
@@ -163,6 +164,121 @@ public final class A2APeerDiscovery {
             }
             
             connection.start(queue: DispatchQueue.global(qos: .userInitiated))
+        }
+    }
+
+    /// Fetch and verify a signed LAN A2A Agent Card from a discovered peer.
+    /// Requires an independently trusted Ed25519 public key; fails closed on
+    /// non-200 responses, malformed envelopes, tampered payloads, or wrong keys.
+    public func fetchSignedAgentCard(
+        from peer: DiscoveredPeer,
+        trustedKey: Curve25519.Signing.PublicKey
+    ) async -> Result<A2AAgentCard, SignedA2AAgentCard.Failure> {
+        let connection = NWConnection(to: peer.endpoint, using: .tcp)
+
+        return await withCheckedContinuation { continuation in
+            let resumedLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+            let resumeOnce: @Sendable (Result<A2AAgentCard, SignedA2AAgentCard.Failure>) -> Void = { result in
+                let alreadyResumed = resumedLock.withLock { isResumed in
+                    let prev = isResumed
+                    isResumed = true
+                    return prev
+                }
+                if !alreadyResumed {
+                    continuation.resume(returning: result)
+                }
+            }
+
+            @Sendable func contentLength(from headerText: String) -> Int? {
+                for line in headerText.components(separatedBy: "\r\n").dropFirst() {
+                    let parts = line.split(separator: ":", maxSplits: 1)
+                    if parts.count == 2,
+                       parts[0].trimmingCharacters(in: .whitespaces).lowercased() == "content-length",
+                       let length = Int(parts[1].trimmingCharacters(in: .whitespaces)) {
+                        return length
+                    }
+                }
+                return nil
+            }
+
+            @Sendable func parseAndResume(buffer: Data) {
+                guard let separator = buffer.range(of: Data([13, 10, 13, 10])) else {
+                    resumeOnce(.failure(.malformedEnvelope))
+                    return
+                }
+                let headerData = buffer.subdata(in: 0..<separator.lowerBound)
+                let headerText = String(data: headerData, encoding: .utf8) ?? ""
+                let statusLine = headerText.components(separatedBy: "\r\n").first ?? ""
+                if statusLine.contains(" 503 ") {
+                    resumeOnce(.failure(.signingKeyUnavailable))
+                    return
+                }
+                guard statusLine.contains(" 200 ") else {
+                    resumeOnce(.failure(.malformedEnvelope))
+                    return
+                }
+                var bodyData = buffer.subdata(in: separator.upperBound..<buffer.endIndex)
+                if let expectedLength = contentLength(from: headerText), bodyData.count > expectedLength {
+                    bodyData = bodyData.prefix(expectedLength)
+                }
+                do {
+                    let card = try SignedA2AAgentCard.verify(bodyData, trustedKey: trustedKey)
+                    resumeOnce(.success(card))
+                } catch let failure as SignedA2AAgentCard.Failure {
+                    resumeOnce(.failure(failure))
+                } catch {
+                    resumeOnce(.failure(.malformedEnvelope))
+                }
+            }
+
+            @Sendable func hasCompleteHttpBody(_ buffer: Data) -> Bool {
+                guard let separator = buffer.range(of: Data([13, 10, 13, 10])) else {
+                    return false
+                }
+                let headerData = buffer.subdata(in: 0..<separator.lowerBound)
+                guard let headerText = String(data: headerData, encoding: .utf8),
+                      let length = contentLength(from: headerText) else {
+                    return false
+                }
+                return buffer.count - separator.upperBound >= length
+            }
+
+            @Sendable func readAll(accumulated: Data) {
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+                    var buffer = accumulated
+                    if let data = data {
+                        buffer.append(data)
+                    }
+                    if hasCompleteHttpBody(buffer) || error != nil || isComplete || buffer.count > 65536 {
+                        connection.cancel()
+                        parseAndResume(buffer: buffer)
+                        return
+                    }
+                    readAll(accumulated: buffer)
+                }
+            }
+
+            let fetchQueue = DispatchQueue(label: "com.apexagent.a2a.fetch")
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    let request = "GET \(SignedA2AAgentCard.wellKnownPath) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                    connection.send(content: Data(request.utf8), completion: .contentProcessed({ error in
+                        if error != nil {
+                            connection.cancel()
+                            resumeOnce(.failure(.malformedEnvelope))
+                            return
+                        }
+                        readAll(accumulated: Data())
+                    }))
+                case .failed, .cancelled:
+                    resumeOnce(.failure(.malformedEnvelope))
+                default:
+                    break
+                }
+            }
+
+            connection.start(queue: fetchQueue)
         }
     }
 
