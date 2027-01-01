@@ -542,4 +542,52 @@ final class SignedA2AAgentCardTests: XCTestCase {
         let notFoundText = String(decoding: notFoundResp?.1 ?? Data(), as: UTF8.self)
         XCTAssertTrue(notFoundText.hasPrefix("HTTP/1.1 404 Not Found"))
     }
+
+    func testStartEnrollsKeyWhenOptInEnabledAndFailsClosed503WhenDisabled() async throws {
+        // Case 1: Opt-in enabled with empty backend and NO signingKeyProvider ->
+        // local start enrolls & persists key; signed route serves 200 verifiable card.
+        let optedInKeychain = InMemoryKeychain()
+        let optedInPort: UInt16 = 13390
+        let optedInServer = A2AServer(port: optedInPort)
+        optedInServer.keychainBackend = optedInKeychain
+        optedInServer.keychainOptIn = true
+        try optedInServer.start()
+        defer { optedInServer.stop() }
+
+        XCTAssertEqual(optedInKeychain.writeCount, 1)
+        let persistedKey = try XCTUnwrap(A2ASigningKeyStore.loadExistingKey(backend: optedInKeychain, optIn: true))
+
+        try await Task.sleep(for: .milliseconds(250))
+
+        let optedInURL = URL(string: "http://127.0.0.1:\(optedInPort)\(SignedA2AAgentCard.wellKnownPath)")!
+        let (okData, okResponse) = try await URLSession.shared.data(from: optedInURL)
+        let okHTTP = try XCTUnwrap(okResponse as? HTTPURLResponse)
+        XCTAssertEqual(okHTTP.statusCode, 200)
+        XCTAssertEqual(okHTTP.value(forHTTPHeaderField: "X-Apex-Card-Algorithm"), SignedA2AAgentCard.algorithm)
+        XCTAssertEqual(okHTTP.value(forHTTPHeaderField: "X-Apex-Card-Key-Id"), SignedA2AAgentCard.keyId(for: persistedKey.publicKey))
+
+        let verified = try SignedA2AAgentCard.verify(okData, trustedKey: persistedKey.publicKey)
+        XCTAssertEqual(verified.name, "ApexAgent")
+        XCTAssertEqual(verified.url, "http://localhost:\(optedInPort)")
+
+        // Case 2: Opt-in disabled with empty backend and NO signingKeyProvider ->
+        // zero Keychain reads/writes; signed route fails closed with 503.
+        let optedOutKeychain = InMemoryKeychain()
+        let optedOutPort: UInt16 = 13391
+        let optedOutServer = A2AServer(port: optedOutPort)
+        optedOutServer.keychainBackend = optedOutKeychain
+        optedOutServer.keychainOptIn = false
+        try optedOutServer.start()
+        defer { optedOutServer.stop() }
+
+        try await Task.sleep(for: .milliseconds(250))
+
+        let optedOutURL = URL(string: "http://127.0.0.1:\(optedOutPort)\(SignedA2AAgentCard.wellKnownPath)")!
+        let (errData, errResponse) = try await URLSession.shared.data(from: optedOutURL)
+        let errHTTP = try XCTUnwrap(errResponse as? HTTPURLResponse)
+        XCTAssertEqual(errHTTP.statusCode, 503)
+        XCTAssertTrue(String(decoding: errData, as: UTF8.self).contains("signing_key_unavailable"))
+        XCTAssertEqual(optedOutKeychain.readCount, 0)
+        XCTAssertEqual(optedOutKeychain.writeCount, 0)
+    }
 }

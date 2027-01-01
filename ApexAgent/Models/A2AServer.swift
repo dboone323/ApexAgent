@@ -219,9 +219,13 @@ public final class A2AServer {
     weak var botManager: BotManager?
     /// Optional explicit signing key provider (used by callers/tests that manage
     /// an Ed25519 key outside Keychain). When nil, falls back to
-    /// `A2ASigningKeyStore.loadExistingKey()`, which fails closed when Keychain
-    /// opt-in is disabled.
+    /// `A2ASigningKeyStore.loadExistingKey(backend:optIn:)`, which fails closed
+    /// when Keychain opt-in is disabled.
     public var signingKeyProvider: (@Sendable () -> Curve25519.Signing.PrivateKey?)?
+    /// Optional Keychain backend and opt-in overrides for isolated testing;
+    /// both default to nil (real KeychainManager and real KeychainOptIn).
+    var keychainBackend: KeychainBackend?
+    var keychainOptIn: Bool?
     
     public private(set) var isRunning: Bool = false
     
@@ -269,6 +273,19 @@ public final class A2AServer {
         listener?.start(queue: .main)
         // Mark running immediately upon successful start call so sync checks pass
         isRunning = true
+        // Local enrollment point: if Keychain opt-in is enabled, ensure a signing
+        // key exists on start rather than enrolling from an unauthenticated remote
+        // HTTP request. When opt-in is off, this fails closed with zero Keychain
+        // reads or writes.
+        _ = ensureSigningKeyEnrolled()
+    }
+
+    /// Local enrollment helper for the LAN A2A Ed25519 signing key.
+    /// Fails closed when Keychain opt-in is disabled without reading or writing
+    /// the Keychain. Returns the enrolled public key on success.
+    @discardableResult
+    public func ensureSigningKeyEnrolled() -> Result<Curve25519.Signing.PublicKey, SignedA2AAgentCard.Failure> {
+        A2ASigningKeyStore.loadOrCreateKey(backend: keychainBackend, optIn: keychainOptIn).map(\.publicKey)
     }
     
     // Stop the server
@@ -451,7 +468,7 @@ public final class A2AServer {
         }
 
         if method == "GET" && path == SignedA2AAgentCard.wellKnownPath {
-            let signingKey = signingKeyProvider?() ?? A2ASigningKeyStore.loadExistingKey()
+            let signingKey = signingKeyProvider?() ?? A2ASigningKeyStore.loadExistingKey(backend: keychainBackend, optIn: keychainOptIn)
             guard let key = signingKey else {
                 let errBody = Data("{\"error\":\"signing_key_unavailable\",\"reason\":\"Keychain opt-in is disabled or no A2A signing key is configured.\"}\n".utf8)
                 return HttpResponse(status: "503 Service Unavailable", headers: [], body: errBody)
