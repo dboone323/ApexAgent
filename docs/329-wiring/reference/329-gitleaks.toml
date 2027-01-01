@@ -1,0 +1,5 @@
+# Gitleaks configuration used by the #329 incremental-audit wiring.
+# Extends the gitleaks defaults; the live proof plants a synthetic github-pat
+# token that the default github-pat rule detects. No real credentials are used.
+[extend]
+useDefault = true
