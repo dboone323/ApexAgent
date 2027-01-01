@@ -533,12 +533,14 @@ public final class SpaceManager {
     }
 
     enum TeammateLinkReviewError: LocalizedError {
-        case unavailable, pending, queueFull, inputTooLarge
+        case unavailable, pending, alreadyClaimed, staleAuthorization, queueFull, inputTooLarge
 
         var errorDescription: String? {
             switch self {
             case .unavailable: "Select a page and a configured local Reviewer in your Space."
             case .pending: "This Reviewer already has a queued check for this page."
+            case .alreadyClaimed: "This review has already been claimed or completed."
+            case .staleAuthorization: "This review claim or authorization is stale."
             case .queueFull: "This Reviewer has 16 checks queued. Wait for a report before adding more."
             case .inputTooLarge: "The page or Space page list is too large for this local check."
             }
@@ -554,7 +556,7 @@ public final class SpaceManager {
             throw TeammateLinkReviewError.unavailable
         }
         var entries = try member.storedTeammateLinkReviews()
-        let pending = entries.filter { $0.phase == .queued }
+        let pending = entries.filter(\.isPending)
         guard !pending.contains(where: { $0.pageID == pageID }) else { throw TeammateLinkReviewError.pending }
         guard pending.count < 16 else { throw TeammateLinkReviewError.queueFull }
         guard page.markdownBody.utf8.count <= 65_536, space.pages.count <= 256 else {
@@ -562,6 +564,98 @@ public final class SpaceManager {
         }
         entries.append(.init(id: UUID(), spaceID: space.id, memberID: member.id, profileID: profile,
                              pageID: page.id, pageVersion: page.updatedAt))
+        try saveLinkReviews(entries, on: member)
+    }
+
+    /// Atomically marks a queued review as claimed once with a unique claim token.
+    /// Rejects duplicate claims on already-claimed or completed entries, and checks
+    /// persisted state across contexts when the store allows saves.
+    @discardableResult
+    func claimTeammateLinkReview(
+        reviewID: UUID, memberID: UUID, in space: SpaceModel
+    ) throws -> SpaceTeammateLinkReview {
+        guard let context = modelContext,
+              let member = linkReviewer(memberID: memberID, in: space) else {
+            throw TeammateLinkReviewError.unavailable
+        }
+        if context.container.configurations.contains(where: \.allowsSave) {
+            let reader = ModelContext(context.container)
+            let targetID = member.id
+            let fetched = try reader.fetch(FetchDescriptor<SpaceParticipant>(predicate: #Predicate { $0.id == targetID }))
+            guard let persisted = fetched.first, persisted.persistentModelID == member.persistentModelID,
+                  persisted.space?.id == space.id else {
+                throw TeammateLinkReviewError.staleAuthorization
+            }
+            if let persistedEntry = try persisted.storedTeammateLinkReviews().first(where: { $0.id == reviewID }),
+               persistedEntry.phase != .queued {
+                throw TeammateLinkReviewError.alreadyClaimed
+            }
+        }
+        var entries = try member.storedTeammateLinkReviews()
+        guard let index = entries.firstIndex(where: { $0.id == reviewID }) else {
+            throw TeammateLinkReviewError.unavailable
+        }
+        guard entries[index].phase == .queued else {
+            throw TeammateLinkReviewError.alreadyClaimed
+        }
+        var claimed = entries[index]
+        claimed.phase = .claimed
+        claimed.claimToken = UUID()
+        claimed.checkpointStep = 0
+        entries[index] = claimed
+        try saveLinkReviews(entries, on: member)
+        return claimed
+    }
+
+    /// Persists durable checkpoint progress for an active claimed review.
+    @discardableResult
+    func checkpointTeammateLinkReview(
+        reviewID: UUID,
+        claimToken: UUID,
+        step: Int,
+        linkCount: Int?,
+        missingCount: Int?,
+        memberID: UUID,
+        in space: SpaceModel
+    ) throws -> SpaceTeammateLinkReview {
+        guard let member = linkReviewer(memberID: memberID, in: space) else {
+            throw TeammateLinkReviewError.staleAuthorization
+        }
+        var entries = try member.storedTeammateLinkReviews()
+        guard let index = entries.firstIndex(where: { $0.id == reviewID }),
+              entries[index].phase == .claimed,
+              entries[index].claimToken == claimToken else {
+            throw TeammateLinkReviewError.staleAuthorization
+        }
+        var updated = entries[index]
+        updated.checkpointStep = step
+        updated.extractedLinkCount = linkCount
+        updated.extractedMissingCount = missingCount
+        entries[index] = updated
+        try saveLinkReviews(entries, on: member)
+        return updated
+    }
+
+    /// Explicitly marks a completed handback report as reviewed by the Space owner.
+    /// Never modifies any shared page or proposal.
+    func acknowledgeTeammateLinkReview(
+        reviewID: UUID, memberID: UUID, in space: SpaceModel
+    ) throws {
+        guard activeSpace === space, let human = activeHumanSender,
+              human.kind == .humanLocal, human.role == .owner,
+              let member = linkReviewer(memberID: memberID, in: space) else {
+            throw TeammateLinkReviewError.staleAuthorization
+        }
+        var entries = try member.storedTeammateLinkReviews()
+        guard let index = entries.firstIndex(where: { $0.id == reviewID }) else {
+            throw TeammateLinkReviewError.unavailable
+        }
+        guard entries[index].needsOwnerReview else {
+            throw TeammateLinkReviewError.staleAuthorization
+        }
+        entries[index].reviewRequired = false
+        entries[index].reviewedAt = Date()
+        entries[index].reviewedByID = human.id
         try saveLinkReviews(entries, on: member)
     }
 
@@ -581,12 +675,18 @@ public final class SpaceManager {
                 for member in space.participants {
                     if Task.isCancelled { return }
                     guard linkReviewer(memberID: member.id, in: space) === member else { continue }
-                    let pending = member.teammateLinkReviews.filter { $0.phase == .queued }
-                    for claim in pending {
+                    let pending = member.teammateLinkReviews.filter(\.isPending)
+                    for entry in pending {
                         if Task.isCancelled { return }
                         guard linkReviewer(memberID: member.id, in: space) === member,
-                              member.teammateLinkReviews.contains(claim) else { break }
+                              member.teammateLinkReviews.contains(entry) else { break }
                         do {
+                            let claim: SpaceTeammateLinkReview
+                            if entry.phase == .queued {
+                                claim = try claimTeammateLinkReview(reviewID: entry.id, memberID: member.id, in: space)
+                            } else {
+                                claim = entry
+                            }
                             try await completeLinkReview(claim, space: space, member: member)
                         } catch {
                             AppLog.error(.space, "Local Reviewer report could not be saved.")
@@ -600,32 +700,59 @@ public final class SpaceManager {
 
     private func completeLinkReview(_ claim: SpaceTeammateLinkReview, space: SpaceModel,
                                     member: SpaceParticipant) async throws {
+        guard let claimToken = claim.claimToken else {
+            throw TeammateLinkReviewError.staleAuthorization
+        }
         var report = claim
         guard let page = space.pages.first(where: { $0.id == claim.pageID && $0.space === space }),
               page.updatedAt == claim.pageVersion, page.markdownBody.utf8.count <= 65_536,
               space.pages.count <= 256 else {
             report.phase = .inputChanged
-            try saveLinkReview(report, on: member)
+            report.claimToken = nil
+            report.reviewRequired = false
+            try saveLinkReview(report, on: member, expectedClaimToken: claimToken)
             return
         }
         let title = page.title, body = page.markdownBody
         let titles = Set(space.pages.lazy.filter { $0.space === space }.map(\.title))
-        let counts = await Task.detached(priority: .utility) {
-            let links = SpacePageLinker.extractLinks(from: body, sourceTitle: title)
-            return (links.count, links.lazy.filter { !titles.contains($0.targetPageTitle) }.count)
-        }.value
-        guard !Task.isCancelled, linkReviewer(memberID: claim.memberID, in: space) === member,
-              member.teammateLinkReviews.contains(claim) else { return }
+        let counts: (Int, Int)
+        if claim.checkpointStep == 1,
+           let savedLinks = claim.extractedLinkCount,
+           let savedMissing = claim.extractedMissingCount {
+            // Resume directly from the durable checkpoint after an interruption.
+            counts = (savedLinks, savedMissing)
+        } else {
+            counts = await Task.detached(priority: .utility) {
+                let links = SpacePageLinker.extractLinks(from: body, sourceTitle: title)
+                return (links.count, links.lazy.filter { !titles.contains($0.targetPageTitle) }.count)
+            }.value
+            guard !Task.isCancelled, linkReviewer(memberID: claim.memberID, in: space) === member else { return }
+            report = try checkpointTeammateLinkReview(
+                reviewID: claim.id,
+                claimToken: claimToken,
+                step: 1,
+                linkCount: counts.0,
+                missingCount: counts.1,
+                memberID: member.id,
+                in: space
+            )
+        }
+        guard !Task.isCancelled, linkReviewer(memberID: claim.memberID, in: space) === member else { return }
         let currentTitles = Set(space.pages.lazy.filter { $0.space === space }.map(\.title))
         if space.pages.contains(where: { $0 === page }), page.space === space,
            page.updatedAt == claim.pageVersion, page.markdownBody == body, currentTitles == titles {
             report.phase = .completed
+            report.checkpointStep = 2
             report.linkCount = counts.0
             report.missingCount = counts.1
+            report.reviewRequired = true
+            report.claimToken = nil
         } else {
             report.phase = .inputChanged
+            report.claimToken = nil
+            report.reviewRequired = false
         }
-        try saveLinkReview(report, on: member)
+        try saveLinkReview(report, on: member, expectedClaimToken: claimToken)
     }
 
     private func linkReviewer(memberID: UUID, in space: SpaceModel) -> SpaceParticipant? {
@@ -636,17 +763,25 @@ public final class SpaceManager {
         return member
     }
 
-    private func saveLinkReview(_ report: SpaceTeammateLinkReview, on member: SpaceParticipant) throws {
+    private func saveLinkReview(
+        _ report: SpaceTeammateLinkReview,
+        on member: SpaceParticipant,
+        expectedClaimToken: UUID
+    ) throws {
         var entries = try member.storedTeammateLinkReviews()
-        guard let index = entries.firstIndex(where: { $0.id == report.id && $0.phase == .queued }) else { return }
+        guard let index = entries.firstIndex(where: {
+            $0.id == report.id && $0.phase == .claimed && $0.claimToken == expectedClaimToken
+        }) else {
+            throw TeammateLinkReviewError.staleAuthorization
+        }
         entries[index] = report
         try saveLinkReviews(entries, on: member)
     }
 
     private func saveLinkReviews(_ entries: [SpaceTeammateLinkReview], on member: SpaceParticipant) throws {
         guard let context = modelContext else { throw TeammateLinkReviewError.unavailable }
-        let retainedReportIDs = Set(entries.filter { $0.phase != .queued }.suffix(16).map(\.id))
-        let retained = entries.filter { $0.phase == .queued || retainedReportIDs.contains($0.id) }
+        let retainedReportIDs = Set(entries.filter { !$0.isPending }.suffix(16).map(\.id))
+        let retained = entries.filter { $0.isPending || retainedReportIDs.contains($0.id) }
         let encoded = try JSONEncoder().encode(retained)
         let previous = member.teammateLinkReviewData
         member.teammateLinkReviewData = encoded

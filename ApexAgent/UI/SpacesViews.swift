@@ -1619,7 +1619,7 @@ private struct SpaceTeammateDefinitionSheet: View {
                             }
                         }
                         .disabled(spaceManager.activePage?.space !== space || participant.teammateLinkReviews.contains {
-                            $0.pageID == spaceManager.activePage?.id && $0.phase == .queued
+                            $0.pageID == spaceManager.activePage?.id && $0.isPending
                         })
                         .accessibilityIdentifier("spaceReviewerQueueLinkReview")
                         if let review = participant.teammateLinkReviews.last(where: {
@@ -1628,9 +1628,34 @@ private struct SpaceTeammateDefinitionSheet: View {
                             switch phase {
                             case .queued:
                                 Text("Review queued").accessibilityIdentifier("spaceReviewerQueued")
+                            case .claimed:
+                                Text("Review in progress (checkpoint \(review.checkpointStep ?? 0))")
+                                    .accessibilityIdentifier("spaceReviewerClaimed")
                             case .completed:
                                 Text("Checked \(review.linkCount ?? 0) links; \(review.missingCount ?? 0) missing targets.")
                                     .accessibilityIdentifier("spaceReviewerLinkReport")
+                                if review.needsOwnerReview {
+                                    Text("Review required — no shared page changes were made.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("spaceReviewerReviewRequired")
+                                    Button("Mark Reviewed") {
+                                        do {
+                                            try spaceManager.acknowledgeTeammateLinkReview(
+                                                reviewID: review.id, memberID: participant.id, in: space
+                                            )
+                                            saveError = nil
+                                        } catch {
+                                            saveError = error.localizedDescription
+                                        }
+                                    }
+                                    .accessibilityIdentifier("spaceReviewerMarkReviewed")
+                                } else if review.reviewedAt != nil {
+                                    Text("Handback reviewed")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("spaceReviewerReviewed")
+                                }
                             case .inputChanged:
                                 Text("Page changed. Queue a new review.").accessibilityIdentifier("spaceReviewerInputChanged")
                             }
