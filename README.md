@@ -30,7 +30,7 @@ xcodebuild build -project ApexAgent.xcodeproj -scheme ApexAgent -destination "pl
 xcodebuild test -project ApexAgent.xcodeproj -scheme ApexAgent -testPlan ApexAgent-UnitTests -destination "platform=macOS"
 xcodebuild test -project ApexAgent.xcodeproj -scheme ApexAgent -testPlan ApexAgent-UITests -destination "platform=macOS"
 
-# Or Swift Package Manager (with code coverage and zero skipped tests):
+# Or Swift Package Manager (with code coverage):
 xcrun swift build
 xcrun swift test --parallel --enable-code-coverage
 ```
@@ -150,11 +150,9 @@ Or edit the **System Prompt** directly in Settings to customize Apex's behavior.
 
 ## 🧪 Testing
 
-Current verified test-target inventory (as of 2026-10-30 — 272 test files · 1543 `@Test` functions · 44 `XCTestCase` classes):
-- `ApexAgentTests`: 254 files (1465 `@Test` + 38 `XCTestCase`) — covering M1–M4 (`CreationSheetsTests`, `PlaybookCollaborationTests`, `R1R2AdversarialStressTests`, `ContainerIsolationSecurityTests`, `MCPServerDashboardTests`, `E2EFeatureMatrixTests`, `CognitiveMemoryTests`)
-- `ApexAgentContainerTests`: 1 file (7 `@Test`) — `ContainerManagerTests`
-- `ApexAgentIntelligenceTests`: 10 files (71 `@Test`) — on-device intelligence, vision, and runtime contracts
-- `ApexAgentUITests`: 7 files (6 `XCTestCase`) — real macOS UI e2e via XCUITest
+Current verified totals are generated in [STATUS.md](STATUS.md) from the last canonical gate (`make lint` → `make test-deep`, Xcode unit plan `ApexAgent-UnitTests`). This page deliberately carries no test counts so it cannot drift. The gate log, skip registry (`Tools/scripts/known-skips.json`), and coverage report are the evidence; STATUS.md states HEAD, exit codes, totals, classified skips, coverage, and CI state.
+
+`ApexAgentUITests` is a separate XCUITest plan (`ApexAgent-UITests`); the canonical gate runs the unit plan, and the zero-spend gate runs one isolated UI case. STATUS.md records what the last gate actually ran.
 
 ---
 
