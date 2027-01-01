@@ -258,9 +258,11 @@ def main() -> int:
     registry = Path(args.registry)
     out = Path(args.out)
 
-    for path in (lint_log, test_log, gate_log, xcresult, registry):
+    for path in (lint_log, test_log, gate_log, registry):
         if not path.is_file():
             die(f"missing required input: {path}")
+    if not xcresult.is_dir():
+        die(f"xcresult bundle is not a directory: {xcresult}")
 
     head = args.head or git("rev-parse", "HEAD")
     branch = args.branch or git("rev-parse", "--abbrev-ref", "HEAD")
