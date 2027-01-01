@@ -1181,4 +1181,275 @@ final class SpaceManagerTests: XCTestCase {
         XCTAssertTrue(snapshots[0].participants.contains(where: { $0.handle == "sam" }))
         XCTAssertTrue(snapshots[0].pages.contains(where: { $0.title == "Architecture ADR-01" }))
     }
+
+    // MARK: - #330 Teammate Background Queue: Claim-Once, Checkpoint Resume, Handback & Stale Auth
+
+    private func makeDiskSpaceFixture(
+        name: String
+    ) throws -> (URL, Schema, ModelConfiguration, ModelContainer, SpaceManager, SpaceModel, SpaceParticipant, SpaceParticipant) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("apex330-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let config = ModelConfiguration(schema: schema, url: folder.appendingPathComponent("\(name).store"))
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let manager = SpaceManager()
+        manager.modelContext = container.mainContext
+        let space = SpaceModel(name: "Fixture \(name)", workspacePath: folder.path)
+        container.mainContext.insert(space)
+        manager.spaces = [space]
+        manager.activeSpaceId = space.id
+        let owner = SpaceParticipant(displayName: "Owner", kind: .humanLocal, role: .owner)
+        let reviewer = SpaceParticipant(displayName: "Reviewer", kind: .botProfile,
+                                        role: .agentTeammate, botProfileId: UUID())
+        space.participants = [owner, reviewer]
+        let brief = SpaceTeammateDefinition(brief: "Verify links", tools: [], permission: .reviewOnly)
+        try manager.saveTeammateDefinition(brief, for: reviewer.id, in: space)
+        return (folder, schema, config, container, manager, space, owner, reviewer)
+    }
+
+    func testReviewerClaimOnceRejectsDuplicateAndCompletedClaims() async throws {
+        let (folder, schema, config, container, manager, space, _, reviewer) = try makeDiskSpaceFixture(name: "claim-once")
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let page = manager.createPage(in: space, title: "Claim Page", markdownBody: "[[Target]]")
+        _ = manager.createPage(in: space, title: "Target", markdownBody: "target body")
+        try manager.queueTeammateLinkReview(pageID: page.id, memberID: reviewer.id, in: space)
+        let queued = try XCTUnwrap(reviewer.teammateLinkReview)
+        XCTAssertEqual(queued.phase, .queued)
+        XCTAssertNil(queued.claimToken)
+
+        let claimed = try manager.claimTeammateLinkReview(reviewID: queued.id, memberID: reviewer.id, in: space)
+        XCTAssertEqual(claimed.phase, .claimed)
+        XCTAssertNotNil(claimed.claimToken)
+        XCTAssertEqual(claimed.checkpointStep, 0)
+        XCTAssertTrue(claimed.isPending)
+
+        // Duplicate claim on same context must fail with .alreadyClaimed.
+        XCTAssertThrowsError(try manager.claimTeammateLinkReview(reviewID: queued.id, memberID: reviewer.id, in: space)) { error in
+            XCTAssertEqual(error as? SpaceManager.TeammateLinkReviewError, .alreadyClaimed)
+        }
+
+        // Duplicate enqueue while claimed must fail with .pending.
+        XCTAssertThrowsError(try manager.queueTeammateLinkReview(pageID: page.id, memberID: reviewer.id, in: space)) { error in
+            XCTAssertEqual(error as? SpaceManager.TeammateLinkReviewError, .pending)
+        }
+
+        // Cross-context claim against persisted store must also fail with .alreadyClaimed.
+        let otherContainer = try ModelContainer(for: schema, configurations: [config])
+        let otherManager = SpaceManager()
+        otherManager.modelContext = otherContainer.mainContext
+        let otherSpaces = try otherContainer.mainContext.fetch(FetchDescriptor<SpaceModel>())
+        let otherSpace = try XCTUnwrap(otherSpaces.first { $0.id == space.id })
+        let otherReviewer = try XCTUnwrap(otherSpace.participants.first { $0.id == reviewer.id })
+        XCTAssertThrowsError(try otherManager.claimTeammateLinkReview(
+            reviewID: queued.id, memberID: otherReviewer.id, in: otherSpace
+        )) { error in
+            XCTAssertEqual(error as? SpaceManager.TeammateLinkReviewError, .alreadyClaimed)
+        }
+
+        // Complete the review, then verify claiming a completed review fails with .alreadyClaimed.
+        await manager.resumeTeammateLinkReviews()
+        let finished = try XCTUnwrap(reviewer.teammateLinkReviews.first { $0.id == queued.id })
+        XCTAssertEqual(finished.phase, .completed)
+        XCTAssertThrowsError(try manager.claimTeammateLinkReview(reviewID: queued.id, memberID: reviewer.id, in: space)) { error in
+            XCTAssertEqual(error as? SpaceManager.TeammateLinkReviewError, .alreadyClaimed)
+        }
+        XCTAssertNotNil(container.mainContext)
+    }
+
+    func testReviewerCheckpointResumeAfterDiskReopen() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("apex330-resume-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let schema = Schema([SpaceModel.self, SpaceParticipant.self, SpaceChannel.self,
+                             SpaceMessage.self, SpacePage.self, SpacePageProposal.self])
+        let config = ModelConfiguration(schema: schema, url: folder.appendingPathComponent("resume.store"))
+        let spaceID = UUID()
+        var reviewID: UUID?
+        var savedClaimToken: UUID?
+
+        do {
+            let container = try ModelContainer(for: schema, configurations: [config])
+            let manager = SpaceManager()
+            manager.modelContext = container.mainContext
+            let space = SpaceModel(id: spaceID, name: "Resume Fixture", workspacePath: folder.path)
+            container.mainContext.insert(space)
+            manager.spaces = [space]
+            manager.activeSpaceId = spaceID
+            let owner = SpaceParticipant(displayName: "Owner", kind: .humanLocal, role: .owner)
+            let reviewer = SpaceParticipant(displayName: "Reviewer", kind: .botProfile,
+                                            role: .agentTeammate, botProfileId: UUID())
+            space.participants = [owner, reviewer]
+            let brief = SpaceTeammateDefinition(brief: "Check links", tools: [], permission: .reviewOnly)
+            try manager.saveTeammateDefinition(brief, for: reviewer.id, in: space)
+
+            let page = manager.createPage(in: space, title: "Source", markdownBody: "[[Exists]] and [[Missing]]")
+            _ = manager.createPage(in: space, title: "Exists", markdownBody: "ok")
+            try manager.queueTeammateLinkReview(pageID: page.id, memberID: reviewer.id, in: space)
+            let queued = try XCTUnwrap(reviewer.teammateLinkReview)
+            reviewID = queued.id
+
+            let claimed = try manager.claimTeammateLinkReview(reviewID: queued.id, memberID: reviewer.id, in: space)
+            savedClaimToken = claimed.claimToken
+            let checkpointed = try manager.checkpointTeammateLinkReview(
+                reviewID: claimed.id,
+                claimToken: try XCTUnwrap(claimed.claimToken),
+                step: 1,
+                linkCount: 2,
+                missingCount: 1,
+                memberID: reviewer.id,
+                in: space
+            )
+            XCTAssertEqual(checkpointed.phase, .claimed)
+            XCTAssertEqual(checkpointed.checkpointStep, 1)
+            XCTAssertEqual(checkpointed.extractedLinkCount, 2)
+            XCTAssertEqual(checkpointed.extractedMissingCount, 1)
+        }
+
+        // Reopen fresh container simulating interruption/restart mid-run.
+        let reopened = try ModelContainer(for: schema, configurations: [config])
+        let resumedManager = SpaceManager()
+        resumedManager.modelContext = reopened.mainContext
+        resumedManager.spaces = try reopened.mainContext.fetch(FetchDescriptor<SpaceModel>())
+        let space = try XCTUnwrap(resumedManager.spaces.first { $0.id == spaceID })
+        let reviewer = try XCTUnwrap(space.agentParticipants.first)
+        let beforeResume = try XCTUnwrap(reviewer.teammateLinkReviews.first { $0.id == reviewID })
+        XCTAssertEqual(beforeResume.phase, .claimed)
+        XCTAssertEqual(beforeResume.claimToken, savedClaimToken)
+        XCTAssertEqual(beforeResume.checkpointStep, 1)
+
+        await resumedManager.resumeTeammateLinkReviews()
+        await resumedManager.resumeTeammateLinkReviews()
+
+        let reviews = reviewer.teammateLinkReviews
+        XCTAssertEqual(reviews.count, 1)
+        let completed = try XCTUnwrap(reviews.first)
+        XCTAssertEqual(completed.id, reviewID)
+        XCTAssertEqual(completed.phase, .completed)
+        XCTAssertEqual(completed.checkpointStep, 2)
+        XCTAssertEqual(completed.linkCount, 2)
+        XCTAssertEqual(completed.missingCount, 1)
+        XCTAssertNil(completed.claimToken)
+        XCTAssertTrue(completed.needsOwnerReview)
+    }
+
+    func testReviewerHandbackRequiresReviewAndNeverMutatesSharedWork() async throws {
+        let (folder, _, _, container, manager, space, owner, reviewer) = try makeDiskSpaceFixture(name: "handback")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        XCTAssertNotNil(container.mainContext)
+
+        let page = manager.createPage(
+            in: space,
+            title: "Shared Spec",
+            markdownBody: "Spec links [[Missing Target]]",
+            authorName: "Owner"
+        )
+        let originalTitle = page.title
+        let originalBody = page.markdownBody
+        let originalUpdatedAt = page.updatedAt
+        let originalEditor = page.lastEditedByName
+        let originalProposalCount = space.proposals.count
+
+        try manager.queueTeammateLinkReview(pageID: page.id, memberID: reviewer.id, in: space)
+        await manager.resumeTeammateLinkReviews()
+
+        let report = try XCTUnwrap(reviewer.teammateLinkReview)
+        XCTAssertEqual(report.phase, .completed)
+        XCTAssertEqual(report.linkCount, 1)
+        XCTAssertEqual(report.missingCount, 1)
+        XCTAssertTrue(report.needsOwnerReview)
+        XCTAssertNil(report.reviewedAt)
+        XCTAssertNil(report.reviewedByID)
+
+        // Shared page and proposals must be completely untouched.
+        XCTAssertEqual(page.title, originalTitle)
+        XCTAssertEqual(page.markdownBody, originalBody)
+        XCTAssertEqual(page.updatedAt, originalUpdatedAt)
+        XCTAssertEqual(page.lastEditedByName, originalEditor)
+        XCTAssertEqual(space.proposals.count, originalProposalCount)
+
+        // Explicit owner handback review acknowledges the report without changing shared work.
+        try manager.acknowledgeTeammateLinkReview(reviewID: report.id, memberID: reviewer.id, in: space)
+        let acknowledged = try XCTUnwrap(reviewer.teammateLinkReview)
+        XCTAssertFalse(acknowledged.needsOwnerReview)
+        XCTAssertNotNil(acknowledged.reviewedAt)
+        XCTAssertEqual(acknowledged.reviewedByID, owner.id)
+        XCTAssertEqual(page.title, originalTitle)
+        XCTAssertEqual(page.markdownBody, originalBody)
+        XCTAssertEqual(page.updatedAt, originalUpdatedAt)
+        XCTAssertEqual(page.lastEditedByName, originalEditor)
+        XCTAssertEqual(space.proposals.count, originalProposalCount)
+    }
+
+    func testReviewerStaleAuthorizationAndDuplicateAcknowledgeRejected() async throws {
+        let (folder, _, _, container, manager, space, _, reviewer) = try makeDiskSpaceFixture(name: "stale-auth")
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let page = manager.createPage(in: space, title: "Auth Page", markdownBody: "[[One]]")
+        try manager.queueTeammateLinkReview(pageID: page.id, memberID: reviewer.id, in: space)
+        let queued = try XCTUnwrap(reviewer.teammateLinkReview)
+
+        // Cannot acknowledge a queued review.
+        XCTAssertThrowsError(try manager.acknowledgeTeammateLinkReview(reviewID: queued.id, memberID: reviewer.id, in: space)) { error in
+            XCTAssertEqual(error as? SpaceManager.TeammateLinkReviewError, .staleAuthorization)
+        }
+
+        let claimed = try manager.claimTeammateLinkReview(reviewID: queued.id, memberID: reviewer.id, in: space)
+        // Wrong claim token rejected.
+        XCTAssertThrowsError(try manager.checkpointTeammateLinkReview(
+            reviewID: claimed.id,
+            claimToken: UUID(),
+            step: 1,
+            linkCount: 1,
+            missingCount: 1,
+            memberID: reviewer.id,
+            in: space
+        )) { error in
+            XCTAssertEqual(error as? SpaceManager.TeammateLinkReviewError, .staleAuthorization)
+        }
+
+        // Cannot acknowledge a claimed review before handback.
+        XCTAssertThrowsError(try manager.acknowledgeTeammateLinkReview(reviewID: claimed.id, memberID: reviewer.id, in: space)) { error in
+            XCTAssertEqual(error as? SpaceManager.TeammateLinkReviewError, .staleAuthorization)
+        }
+
+        // Clearing teammate definition invalidates checkpoint authorization.
+        let savedDefinition = reviewer.teammateDefinitionData
+        reviewer.teammateDefinitionData = nil
+        try container.mainContext.save()
+        XCTAssertThrowsError(try manager.checkpointTeammateLinkReview(
+            reviewID: claimed.id,
+            claimToken: try XCTUnwrap(claimed.claimToken),
+            step: 1,
+            linkCount: 1,
+            missingCount: 1,
+            memberID: reviewer.id,
+            in: space
+        )) { error in
+            XCTAssertEqual(error as? SpaceManager.TeammateLinkReviewError, .staleAuthorization)
+        }
+        reviewer.teammateDefinitionData = savedDefinition
+        try container.mainContext.save()
+
+        await manager.resumeTeammateLinkReviews()
+        let report = try XCTUnwrap(reviewer.teammateLinkReview)
+        XCTAssertEqual(report.phase, .completed)
+
+        // Wrong activeSpace rejects acknowledge.
+        let otherSpace = SpaceModel(name: "Other Space", workspacePath: folder.path)
+        container.mainContext.insert(otherSpace)
+        manager.spaces.append(otherSpace)
+        manager.activeSpaceId = otherSpace.id
+        XCTAssertThrowsError(try manager.acknowledgeTeammateLinkReview(reviewID: report.id, memberID: reviewer.id, in: space)) { error in
+            XCTAssertEqual(error as? SpaceManager.TeammateLinkReviewError, .staleAuthorization)
+        }
+        manager.activeSpaceId = space.id
+
+        // Valid owner acknowledge succeeds once; duplicate acknowledge is rejected.
+        try manager.acknowledgeTeammateLinkReview(reviewID: report.id, memberID: reviewer.id, in: space)
+        XCTAssertThrowsError(try manager.acknowledgeTeammateLinkReview(reviewID: report.id, memberID: reviewer.id, in: space)) { error in
+            XCTAssertEqual(error as? SpaceManager.TeammateLinkReviewError, .staleAuthorization)
+        }
+    }
 }

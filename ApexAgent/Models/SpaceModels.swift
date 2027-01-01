@@ -158,7 +158,7 @@ struct SpaceTeammateDefinition: Codable, Equatable, Sendable {
 /// NO first-party main-thread wait in this path. The guard test
 /// `PriorityInversionEditPathGuardTests` fails if a first-party block is reintroduced.
 struct SpaceTeammateLinkReview: Codable, Equatable, Sendable {
-    enum Phase: String, Codable, Sendable { case queued, completed, inputChanged }
+    enum Phase: String, Codable, Sendable { case queued, claimed, completed, inputChanged }
     let id: UUID
     let spaceID: UUID
     let memberID: UUID
@@ -166,8 +166,18 @@ struct SpaceTeammateLinkReview: Codable, Equatable, Sendable {
     let pageID: UUID
     let pageVersion: Date
     var phase: Phase = .queued
+    var claimToken: UUID?
+    var checkpointStep: Int?
+    var extractedLinkCount: Int?
+    var extractedMissingCount: Int?
     var linkCount: Int?
     var missingCount: Int?
+    var reviewRequired: Bool?
+    var reviewedAt: Date?
+    var reviewedByID: UUID?
+
+    var isPending: Bool { phase == .queued || phase == .claimed }
+    var needsOwnerReview: Bool { phase == .completed && (reviewRequired ?? true) && reviewedAt == nil }
 
     func phase(for selectedPage: SpacePage?) -> Phase? {
         guard let selectedPage, selectedPage.space?.id == spaceID, selectedPage.id == pageID else { return nil }
