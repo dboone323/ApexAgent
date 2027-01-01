@@ -474,6 +474,7 @@ public final class A2AServer {
                 let encoder = JSONEncoder()
                 return .ok((try? encoder.encode(res)) ?? Data())
             }
+            return .ok(Data())
         }
 
         return HttpResponse(status: "404 Not Found", headers: [], body: Data("{\"error\":\"not_found\"}\n".utf8))
