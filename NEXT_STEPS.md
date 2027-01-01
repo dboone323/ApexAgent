@@ -1,20 +1,14 @@
 # ApexAgent — NEXT STEPS (Reconciled, Policy-Pruned Roadmap)
 
-> **Authoritative source of truth:** `TASK_MANIFEST.md` (90+ items across 5 tiers, all marked `[x]` done). It supersedes all prior audit reports. This document does NOT modify it.
+> **Current status:** [STATUS.md](STATUS.md) — generated from the last canonical gate. `TASK_MANIFEST.md` is now a pointer to STATUS.md and retains only historical audit provenance. This document is the policy roadmap, not a status report; it does not modify the manifest.
 > **`IMPLEMENTATION_PLAN.md` is a CANDIDATE backlog only** — not authoritative. Its `[ ]` checkboxes and "Ready for Execution" status are aspirational proposals, not verified facts. Treat its workstreams below as *recommendations to be approved*, pruned against the user's policy.
 > **Policy basis:** strict scope = ApexAgent + Shared-kit only · free-tier-only (no paid plugins/services) · privacy-first / on-device · credentials in Keychain, never on disk.
 
 ---
 
-## 0. Verified Test Status (4 test targets + 1 app executable)
+## 0. Current Status
 
-| Target | Status | Notes |
-|--------|--------|-------|
-| `ApexAgentTests` | 🟢 GREEN | 85 files · 591 `@Test` functions · 17 `XCTestCase` classes (incl. `PlaybookCollaborationTests`, `R1R2AdversarialStressTests`, `CognitiveMemoryTests`). Zero tests skipped. |
-| `ApexAgentContainerTests` | 🟢 GREEN | 1 file · 7 `@Test` functions (`ContainerManagerTests`). |
-| `ApexAgentIntelligenceTests` | 🟢 GREEN | 10 files · 71 `@Test` functions. |
-| `ApexAgentUITests` | ✅ ACTIVE | 7 files · 6 `XCTestCase` UI test classes (XCUITest via `ApexAgent-UITests.xctestplan`). |
-| `ApexAgentRuntime` (`ApexAgent`) | n/a | **The app executable** (`.executableTarget`, path `ApexAgentRuntime`), not a test target. |
+Current verified totals, classified skips, coverage, and CI state are generated in [STATUS.md](STATUS.md) from the last canonical gate. This section intentionally carries no counts. The former P0 blocker (hanging `ApexAgentTests`) was resolved by PR #370 (`b0055f8e`, green gate) and is not outstanding work.
 
 ---
 
@@ -84,7 +78,7 @@ Under the otherwise-deferred WS5, these are on-device + free + privacy/security-
 
 ## 4. Execution Order (decision-ready)
 
-1. **P0** — un-hang `ApexAgentTests` → full green gate.
+1. **Gate discipline** — every change lands on a green exact-head gate (`make lint` → `make test-deep`); the last recorded gate is in STATUS.md. Treat an older green as historical, not current.
 2. **WS4** Observability → enables debugging of everything after.
 3. **WS6** MCP Resilience → reliability.
 4. **WS1** Generic Multi-Agent (pure-Swift pieces) → product value (1.6 dashboard after WS4).
@@ -92,4 +86,4 @@ Under the otherwise-deferred WS5, these are on-device + free + privacy/security-
 6. **Cherry-pick** WS5.5 / 5.6 / 5.7 as standalone, policy-aligned improvements.
 7. **Defer** WS3, WS5.1/5.2/5.3/5.4, CI.1, CI.4 — require explicit user approval of paid/external service before any work begins.
 
-*No items above modify `TASK_MANIFEST.md`. Nothing has been committed.*
+*This roadmap does not modify STATUS.md; status changes only through a gate run and regeneration.*
